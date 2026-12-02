@@ -28,6 +28,10 @@ record and is not upgraded. **Allocate from saved covariance** runs
 `hierarchical-risk-parity` or `maximum-diversification` on the covariance
 inside a saved Ledoit-Wolf record and pins that matrix. The weights remain
 a research estimate. `POST /api/v1/analytics/<kind>` still reads no dataset.
+`heston-calibration` can bind 8–24 explicitly selected contract IDs from a
+saved options run. It pins only admitted European quote midpoints, synchronous
+spot, and the run's rate and dividend assumptions; replay uses the pinned
+inputs and does not reread the options run.
 
 | Kind | Method | Independent reference in `tests/test_quant_analytics.py` |
 | --- | --- | --- |
@@ -56,6 +60,7 @@ a research estimate. `POST /api/v1/analytics/<kind>` still reads no dataset.
 | `trade-bars` | time, tick, volume and dollar bars from ordered prints | pandas group-by; conservation of prints |
 | `bar-quality` | structural errors and statistical warnings for a bar series | one planted defect of each kind |
 | `heston-option` | Heston (1993) European value, one Fourier integral | Black-Scholes limit as the variance of variance vanishes; seeded full-truncation Monte Carlo |
+| `heston-calibration` | bounded five-parameter least-squares price fit with a fixed 60-evaluation budget | recovery of five generating parameters from a synthetic multi-strike, multi-expiry Heston strip |
 | `barrier-option` | Reiner-Rubinstein single barrier; Broadie-Glasserman-Kou discrete shift | Brownian-bridge Monte Carlo for every up/down, in/out, call/put branch |
 | `option-strategy` | exact piecewise-linear expiry profit | hand-computed bull call spread, covered call and long call |
 | `conditional-stress` | zero-mean joint-normal shock propagation | two-asset regression formula and a chi-squared tail probability |
@@ -95,6 +100,10 @@ a research estimate. `POST /api/v1/analytics/<kind>` still reads no dataset.
   multiple-testing correction.
 - `heston-option` integrates caller-supplied parameters. It does not calibrate
   them, and a failed integral is refused rather than returned.
+- `heston-calibration` fits one underlying's caller-supplied European prices.
+  It requires at least five strikes and three maturities, reports fit errors
+  rather than market performance, does not enforce the Feller condition, and
+  rejects nonconvergent fits.
 - `barrier-option` has constant volatility, one barrier and no rebate. Discrete
   monitoring uses a barrier shift, not an exact discrete-barrier price.
 - `option-strategy` values one shared expiry only. It is not a mark-to-market.

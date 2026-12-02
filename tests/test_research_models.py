@@ -79,6 +79,30 @@ class OptionModelTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 exotics.heston(100, 100, .02, 0, 1, True, **{**base, **bad})
 
+    def test_heston_calibration_recovers_a_synthetic_surface_and_refuses_underidentified_quotes(self):
+        parameters = {"initial_variance": .04, "mean_reversion": 1.8, "long_run_variance": .06,
+                      "vol_of_variance": .45, "correlation": -.55}
+        quotes = [
+            {"strike": strike, "ttm": ttm, "call": True,
+             "price": exotics.heston(100, strike, .02, .01, ttm, True, **parameters)["price"]}
+            for ttm in (.25, .75, 1.5) for strike in (80., 90., 100., 110., 120.)
+            if (strike, ttm) not in {(80., 1.5), (120., .25)}
+        ]
+        result = exotics.calibrate_heston(100, quotes, .02, .01)
+        self.assertEqual(result["quotes_used"], 13)
+        self.assertEqual(result["fit_status"], "CONVERGED")
+        self.assertLessEqual(result["iterations"], result["evaluation_budget"])
+        self.assertLess(result["rms_price_error"], 1e-7)
+        self.assertLess(result["maximum_absolute_price_error"], 1e-6)
+        for key, expected in parameters.items():
+            self.assertAlmostEqual(result["parameters"][key], expected, places=5)
+        self.assertTrue(result["feller_condition_satisfied"])
+        self.assertLessEqual(result["iterations"], 60)
+        with self.assertRaisesRegex(ValueError, "at least 5 strikes and 3 maturities"):
+            exotics.calibrate_heston(100, quotes[:8], .02, .01)
+        with self.assertRaisesRegex(ValueError, "no-arbitrage bounds"):
+            exotics.calibrate_heston(100, [{**quote, "price": 1000.} for quote in quotes], .02, .01)
+
     def test_every_barrier_branch_agrees_with_a_brownian_bridge(self):
         shift = -zeta(.5)/math.sqrt(2*math.pi)
         self.assertAlmostEqual(exotics.DISCRETE_MONITORING_SHIFT, shift, places=12)
