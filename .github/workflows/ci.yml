@@ -41,6 +41,23 @@ jobs:
           pip install -e ".[web,research,calendar,sequence,boosting,dev]" pyflakes
       - name: Build optional C++20 rolling kernel
         run: CXX=g++ python scripts/build_native.py
+      - name: Installed wheel includes both native kernels
+        run: |
+          CXX=g++ CC=gcc python setup.py bdist_wheel --dist-dir /tmp/gig-ci-wheels
+          python -m pip install --no-deps --target /tmp/gig-ci-installed /tmp/gig-ci-wheels/*.whl
+          cd /tmp
+          export PYTHONPATH="/tmp/gig-ci-installed:$GITHUB_WORKSPACE/tests"
+          python - <<'PY'
+          from pathlib import Path
+          import gig
+          import gig._speed
+          from gig.native import available
+          root = Path('/tmp/gig-ci-installed')
+          assert Path(gig.__file__).is_relative_to(root)
+          assert Path(gig._speed.__file__).is_relative_to(root)
+          assert available(), 'installed wheel omitted the rolling C ABI kernel'
+          PY
+          python -m pytest -p no:cacheprovider --import-mode=importlib -rs "$GITHUB_WORKSPACE/tests/test_native_neutralize.py" "$GITHUB_WORKSPACE/tests/test_native_operations.py" "$GITHUB_WORKSPACE/tests/test_native_wheel_paths.py"
       - name: Ruff
         run: ruff check src tests scripts/build_native.py
       - name: Pyflakes

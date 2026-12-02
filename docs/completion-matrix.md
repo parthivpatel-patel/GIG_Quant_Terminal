@@ -520,3 +520,14 @@ not an observed print. Replay preserves pinned inputs and original source text.
 No broker activity, economic validation, production promotion or certification.
 Docker daemon observation unavailable; physicalARM64/Ampere unverified;
 Family34blocked;fully_funded_certified=false;T4_NOT_CERTIFIED;§139UNSUPPLIED.
+
+## Installed native wheel boundary
+
+The wheel build now compiles and includes the private C ABI rolling library
+alongside the sector-neutralization extension. Loading remains explicit and
+package-local; imports never compile code or search system library paths.
+One optional extension failure no longer discards another successful build.
+An independently installed x86_64 wheel passes25native/operations tests and
+11subtests with no skips. CI now asserts both installed kernels before running
+their numerical, missing-library, recovery and lookup tests. This verifies
+wheel behavior, not Docker startup or physicalARM64/Ampere acceptance.
