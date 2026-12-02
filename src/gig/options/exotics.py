@@ -13,6 +13,7 @@ import math
 
 import numpy as np
 from scipy.integrate import quad
+from scipy.optimize import least_squares
 from scipy.stats import norm
 
 from gig import checks
@@ -77,6 +78,80 @@ def heston(spot, strike, rate=0., div=0., ttm=1., call=True, *, initial_variance
             "feller_condition_satisfied": 2*kappa*theta >= xi*xi,
             "expected_average_variance": theta+(v0-theta)*(1-math.exp(-kappa*ttm))/(kappa*ttm),
             "parameter_limits": "CALLER_PARAMETERS_NOT_CALIBRATED_TO_ANY_QUOTE", "classification": "MODEL_ESTIMATE"}
+
+
+def calibrate_heston(spot, quotes, rate=0., div=0.) -> dict:
+    """Fit bounded Heston parameters to a caller-supplied, one-underlying option strip."""
+    spot = checks.number(spot, "spot", positive=True, high=1e12)
+    rate = checks.number(rate, "rate", low=-10., high=10.)
+    div = checks.number(div, "div", low=-10., high=10.)
+    if not isinstance(quotes, list) or not 8 <= len(quotes) <= 24:
+        raise ValueError("quotes must contain 8 to 24 options")
+    parsed = []
+    identities = set()
+    for row in quotes:
+        if not isinstance(row, dict) or set(row) != {"strike", "ttm", "call", "price"} or not isinstance(row["call"], bool):
+            raise ValueError("each quote needs only strike, ttm, call and price")
+        strike = checks.number(row["strike"], "strike", positive=True, high=1e12)
+        ttm = checks.number(row["ttm"], "ttm", low=1e-3, high=30.)
+        price = checks.number(row["price"], "price", low=0., high=1e12)
+        identity = (strike, ttm, row["call"])
+        if identity in identities:
+            raise ValueError("quotes must not repeat a strike, maturity and right")
+        identities.add(identity)
+        discounted_spot = spot*math.exp(-div*ttm)
+        discounted_strike = strike*math.exp(-rate*ttm)
+        lower = max(discounted_spot-discounted_strike, 0.) if row["call"] else max(discounted_strike-discounted_spot, 0.)
+        upper = discounted_spot if row["call"] else discounted_strike
+        tolerance = 1e-8*max(spot, strike)
+        if not lower-tolerance <= price <= upper+tolerance:
+            raise ValueError("quote price is outside European no-arbitrage bounds")
+        parsed.append((strike, ttm, row["call"], price))
+    if len({row[0] for row in parsed}) < 5 or len({row[1] for row in parsed}) < 3:
+        raise ValueError("Heston calibration needs at least 5 strikes and 3 maturities")
+
+    def model_prices(parameters):
+        v0, kappa, theta, xi, rho = parameters
+        return np.asarray([
+            heston(spot, strike, rate, div, ttm, call, initial_variance=v0, mean_reversion=kappa,
+                   long_run_variance=theta, vol_of_variance=xi, correlation=rho)["price"]
+            for strike, ttm, call, _ in parsed
+        ])
+
+    observed = np.asarray([row[3] for row in parsed])
+    fitted = least_squares(
+        lambda parameters: (model_prices(parameters)-observed)/spot,
+        x0=np.asarray([.04, 2., .04, .5, -.3]),
+        bounds=(np.asarray([1e-4, .05, 1e-4, .02, -.99]), np.asarray([4., 20., 4., 5., .99])),
+        x_scale="jac", max_nfev=60, ftol=1e-10, xtol=1e-10, gtol=1e-10,
+    )
+    if not fitted.success:
+        raise ValueError("Heston calibration did not converge within its 60-evaluation budget")
+    prices = model_prices(fitted.x)
+    errors = prices-observed
+    v0, kappa, theta, xi, rho = (float(value) for value in fitted.x)
+    return {
+        "method": "HESTON_1993_BOUNDED_LEAST_SQUARES",
+        "optimizer": "SCIPY_TRUST_REGION_REFLECTIVE",
+        "objective": "UNWEIGHTED_SQUARED_PRICE_ERROR_NORMALIZED_BY_SPOT",
+        "fit_status": "CONVERGED",
+        "parameters": {
+            "initial_variance": v0, "mean_reversion": kappa, "long_run_variance": theta,
+            "vol_of_variance": xi, "correlation": rho,
+        },
+        "quotes_used": len(parsed),
+        "rms_price_error": float(np.sqrt(np.mean(errors**2))),
+        "maximum_absolute_price_error": float(np.max(np.abs(errors))),
+        "feller_condition_satisfied": 2*kappa*theta >= xi*xi,
+        "iterations": int(fitted.nfev), "evaluation_budget": 60,
+        "quote_fits": [
+            {"strike": strike, "ttm": ttm, "call": call, "observed_price": observed_price,
+             "fitted_price": float(model_price), "price_error": float(model_price-observed_price)}
+            for (strike, ttm, call, observed_price), model_price in zip(parsed, prices, strict=True)
+        ],
+        "limits": "SINGLE_UNDERLYING_CALLER_QUOTES_BOUNDED_LOCAL_FIT_NO_MARKET_OR_PORTFOLIO_CLAIM",
+        "classification": "MODEL_ESTIMATE",
+    }
 
 
 def barrier(spot, strike, barrier_level, rate=0., div=0., vol=.2, ttm=1., call=True, *, direction, knock,

@@ -39,7 +39,7 @@ SIZE_BINDINGS = frozenset({
 })
 SCREEN_BINDINGS = frozenset({"black-litterman", "risk-parity", "hierarchical-risk-parity"})
 SIZE_WEIGHT_KINDS = frozenset({"risk-parity", "hierarchical-risk-parity", "maximum-diversification"})
-OPTIONS_BINDINGS = frozenset({"svi-smile", "option-greeks-advanced"})
+OPTIONS_BINDINGS = frozenset({"svi-smile", "option-greeks-advanced", "heston-calibration"})
 SIZE_RECORD_BINDINGS = frozenset({"conditional-stress"})
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS records(
@@ -635,13 +635,14 @@ class CalculatorJournalWorkspace:
         return self.journal.save(kind, bound, source=source)
 
     def _from_options(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Bind a saved options research run into SVI or higher-order Greeks.
+        """Bind a saved options research run into SVI, Greeks or Heston calibration.
 
         SVI uses admitted CALL rows with finite IV and log-forward moneyness;
         total variance is ``iv**2 * ttm``. Greeks bind one admitted contract's
-        inverted IV. Research-only; no OPRA or trading path.
+        inverted IV. Heston uses explicitly selected admitted European quote
+        midpoints across maturities. Research-only; no OPRA or trading path.
         """
-        fields = _fields(payload, {"operation", "options_run_id", "kind", "expiry", "contract_id", "inputs"},
+        fields = _fields(payload, {"operation", "options_run_id", "kind", "expiry", "contract_id", "contract_ids", "inputs"},
                          {"operation", "options_run_id", "kind", "inputs"})
         kind = fields["kind"]
         if not isinstance(kind, str) or kind not in OPTIONS_BINDINGS:
@@ -651,6 +652,49 @@ class CalculatorJournalWorkspace:
             raise ValueError("calculator inputs must be an object")
         from gig.service.options_workspace import OptionsWorkspace
         options = OptionsWorkspace(self.directory).load(fields["options_run_id"])
+        if kind == "heston-calibration":
+            if any(key in inputs for key in ("spot", "rate", "div", "quotes")):
+                raise ValueError("calculator inputs must leave spot, rate, div and quotes unbound")
+            if "expiry" in fields or "contract_id" in fields:
+                raise ValueError("Heston calibration binds contract_ids, not one expiry or contract")
+            contract_ids = fields.get("contract_ids")
+            if not isinstance(contract_ids, list) or not 8 <= len(contract_ids) <= 24 \
+                    or any(not isinstance(item, str) or not item or len(item) > 128 for item in contract_ids) \
+                    or len(set(contract_ids)) != len(contract_ids):
+                raise ValueError("Heston calibration needs 8 to 24 distinct contract_ids")
+            by_id = {row.get("contract_id"): row for row in options.get("rows", []) if isinstance(row, dict)}
+            selected_contracts = []
+            for contract_id in contract_ids:
+                row = by_id.get(contract_id)
+                if row is None:
+                    raise ValueError("options run does not contain every selected contract")
+                if row.get("state") != "AVAILABLE" or row.get("style") != "EUROPEAN" \
+                        or row.get("midpoint") is None or row.get("ttm") is None:
+                    raise ValueError("Heston calibration needs admitted European quote midpoints")
+                selected_contracts.append(row)
+            bound = {
+                "spot": float(options["spot"]),
+                "rate": float((options.get("request") or {}).get("rate", 0.0)),
+                "div": float((options.get("request") or {}).get("dividend_yield", 0.0)),
+                "quotes": [
+                    {"strike": float(row["strike"]), "ttm": float(row["ttm"]),
+                     "call": row.get("right") == "CALL", "price": float(row["midpoint"])}
+                    for row in selected_contracts
+                ],
+                **inputs,
+            }
+            source = {
+                "options_run_id": options["run_id"],
+                "underlying_id": options["underlying_id"],
+                "options_input_classification": options["input_classification"],
+                "source_snapshot_id": options["source_snapshot_id"],
+                "contract_ids": contract_ids,
+                "argument": "spot/rate/div/quotes",
+                "extraction": "ADMITTED_EUROPEAN_OPTION_MIDPOINTS_HESTON",
+                "trading_approved": False,
+                "options_trading_approved": False,
+            }
+            return self.journal.save(kind, bound, source=source)
         if kind == "option-greeks-advanced":
             if any(key in inputs for key in ("spot", "strike", "vol", "ttm", "call", "rate", "div")):
                 raise ValueError(

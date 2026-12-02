@@ -360,6 +360,58 @@ class DatasetBindingTests(unittest.TestCase):
         self.assertEqual(greeks["data"]["source"]["extraction"],
                          "ADMITTED_OPTION_IV_HIGHER_ORDER_GREEKS")
 
+    def test_from_options_calibrates_heston_only_on_selected_admitted_contracts(self):
+        from datetime import timedelta
+
+        from gig.options import exotics
+        from gig.service.options_workspace import OptionsWorkspace
+        from gig.timestamps import aware_timestamp
+        from test_options_workspace import option_fixture, option_request
+
+        options = OptionsWorkspace(self.root)
+        fixture = option_fixture(underlying_id="US:HESTON", source="authored-heston-bind")
+        event = aware_timestamp(fixture["event_at"])
+        parameters = {"initial_variance": .04, "mean_reversion": 1.8, "long_run_variance": .06,
+                      "vol_of_variance": .45, "correlation": -.55}
+        fixture["quotes"] = []
+        for days in (91, 273, 547):
+            expiry = (event+timedelta(days=days)).isoformat()
+            ttm = days/365
+            for strike in (80., 90., 100., 110., 120.):
+                if (strike, days) in {(80., 547), (120., 91)}:
+                    continue
+                price = exotics.heston(100, strike, .02, .01, ttm, True, **parameters)["price"]
+                fixture["quotes"].append({
+                    "contract_id": f"HESTON-{days}-{strike}", "expiry": expiry, "strike": strike,
+                    "right": "CALL", "multiplier": 100, "style": "EUROPEAN",
+                    "bid": price-.005, "ask": price+.005, "volume": 10, "open_interest": 100,
+                })
+        options.ingest(fixture)
+        run = options.run(option_request(
+            underlying_id="US:HESTON", source=fixture["source"], classification="SYNTHETIC", positions=[],
+        )).to_dict()
+        self.assertEqual(run["state"], "AVAILABLE", run)
+        contract_ids = [quote["contract_id"] for quote in fixture["quotes"]]
+        fitted = self.workspace.run({
+            "operation": "from-options", "options_run_id": run["data"]["run_id"],
+            "kind": "heston-calibration", "contract_ids": contract_ids, "inputs": {},
+        }).to_dict()
+        self.assertEqual(fitted["state"], "AVAILABLE", fitted)
+        self.assertFalse(fitted["data"]["trading_approved"])
+        self.assertEqual(fitted["data"]["source"]["options_input_classification"], "SYNTHETIC")
+        self.assertEqual(fitted["data"]["source"]["extraction"],
+                         "ADMITTED_EUROPEAN_OPTION_MIDPOINTS_HESTON")
+        self.assertLess(fitted["data"]["result"]["rms_price_error"], .006)
+        replayed = self.workspace.run({
+            "operation": "replay", "record_id": fitted["data"]["record_id"],
+        }).to_dict()
+        self.assertEqual(replayed["data"]["result"], fitted["data"]["result"])
+        with self.assertRaisesRegex(ValueError, "distinct contract_ids"):
+            self.workspace.run({
+                "operation": "from-options", "options_run_id": run["data"]["run_id"],
+                "kind": "heston-calibration", "contract_ids": [*contract_ids[:-1], contract_ids[0]], "inputs": {},
+            })
+
     def test_from_size_record_runs_conditional_stress(self):
         from gig.service.persisted_research import PersistedResearchWorkspace
         from gig.service.research_screen import ResearchScreenWorkspace
