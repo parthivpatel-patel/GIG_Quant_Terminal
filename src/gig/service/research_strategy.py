@@ -962,7 +962,9 @@ class ResearchStrategyWorkspace:
                                    "factor_exposure", "n_factors", "min_obs", "lookback",
                                    "shrinkage", "max_ex_ante_vol", "max_systematic_share",
                                    "annualization", "factor_breach_action",
-                                   "factor_attribution", "attribution_horizon_bars"},
+                                   "factor_rebalance", "factor_rebalance_mode",
+                                   "materialize_rebalance", "factor_attribution",
+                                   "attribution_horizon_bars"},
                          {"action", "cadence_seconds", "now", "request"})
         action = fields["action"]
         if action not in _SCHEDULE_ACTIONS:
@@ -1056,6 +1058,27 @@ class ResearchStrategyWorkspace:
             for key in ("n_factors", "min_obs", "lookback", "shrinkage", "annualization"):
                 if key in fields:
                     attribution_request[key] = fields[key]
+        do_factor_reb = fields.get("factor_rebalance", False)
+        if not isinstance(do_factor_reb, bool):
+            raise ValueError("factor_rebalance must be a boolean")
+        factor_reb_modes = frozenset({"SHRINK_TO_VOL"})
+        factor_reb_request: dict[str, Any] | None = None
+        if do_factor_reb:
+            mode = fields.get("factor_rebalance_mode", "SHRINK_TO_VOL")
+            if mode not in factor_reb_modes:
+                raise ValueError("factor_rebalance_mode must be SHRINK_TO_VOL")
+            if "max_ex_ante_vol" not in fields:
+                raise ValueError("factor_rebalance requires max_ex_ante_vol")
+            factor_reb_request = {"mode": mode, "max_ex_ante_vol": fields["max_ex_ante_vol"]}
+            for key in ("n_factors", "min_obs", "lookback", "shrinkage",
+                        "max_systematic_share", "annualization"):
+                if key in fields:
+                    factor_reb_request[key] = fields[key]
+        do_materialize = fields.get("materialize_rebalance", False)
+        if not isinstance(do_materialize, bool):
+            raise ValueError("materialize_rebalance must be a boolean")
+        if do_materialize and not (do_rebalance or do_factor_reb):
+            raise ValueError("materialize_rebalance requires cost_rebalance or factor_rebalance")
         decay_action = fields.get("alpha_decay_action", "soft_skip")
         if decay_action not in {"soft_skip", "invalidate"}:
             raise ValueError("alpha_decay_action must be soft_skip or invalidate")
@@ -1090,6 +1113,9 @@ class ResearchStrategyWorkspace:
             "factor_breach_action": factor_breach_action if do_factor else None,
             "factor_attribution": do_attr,
             "factor_attribution_request": attribution_request,
+            "factor_rebalance": do_factor_reb,
+            "factor_rebalance_request": factor_reb_request,
+            "materialize_rebalance": do_materialize,
             "min_ic_ir": min_ir,
             "min_ic_half_life_steps": min_hl,
             "alpha_decay_action": decay_action,
@@ -1104,6 +1130,8 @@ class ResearchStrategyWorkspace:
                         "cost_rebalance": do_rebalance,
                         "factor_exposure": do_factor,
                         "factor_attribution": do_attr,
+                        "factor_rebalance": do_factor_reb,
+                        "materialize_rebalance": do_materialize,
                         "factor_breach_gated": bool(
                             do_factor and factor_request
                             and any(key in factor_request
@@ -1118,11 +1146,12 @@ class ResearchStrategyWorkspace:
                 "Optional factor_exposure attributes PCA risk on each tick size_id.",
                 "Optional factor_breach_action soft-stops or invalidates when exposure breaches trip.",
                 "Optional factor_attribution walks ex-post PCA path PnL on each tick size_id.",
+                "Optional factor_rebalance proposes SHRINK_TO_VOL from each tick size_id.",
+                "Optional materialize_rebalance promotes a cost/factor proposal into a chained size_id.",
                 "Optional min_ic_ir / min_ic_half_life_steps soft-stop or invalidate when signal diagnostics decay.",
                 "No background worker, broker path, or trading approval is established.",
             ],
-        }
-        # Pin a stable dataset identity when the template carries one.
+        }        # Pin a stable dataset identity when the template carries one.
         if isinstance(request.get("dataset_id"), str):
             body["dataset_id"] = sha256(request["dataset_id"])
         elif isinstance(request.get("run_ids"), list) and request["run_ids"]:
@@ -1348,6 +1377,42 @@ class ResearchStrategyWorkspace:
             if attributed["state"] == State.AVAILABLE.value and isinstance(attributed.get("data"), dict):
                 exposure_id = attributed["data"]["exposure_id"]
                 factor_breaches = list(attributed["data"].get("breaches") or [])
+        factor_rebalance_id = None
+        if plan.get("factor_rebalance") and result.get("size_id") and plan.get("factor_rebalance_request"):
+            factor_payload: dict[str, Any] = {
+                "size_id": result["size_id"],
+                "now": clock.isoformat(),
+                **plan["factor_rebalance_request"],
+            }
+            if exposure_id is not None:
+                factor_payload["exposure_id"] = exposure_id
+            factor_rebalanced = self.factor_rebalance(factor_payload).to_dict()
+            if (factor_rebalanced["state"] == State.AVAILABLE.value
+                    and isinstance(factor_rebalanced.get("data"), dict)):
+                factor_rebalance_id = factor_rebalanced["data"]["factor_rebalance_id"]
+                if exposure_id is None:
+                    exposure_id = factor_rebalanced["data"].get("exposure_id")
+        source_size_id = result.get("size_id")
+        materialized_size_id = None
+        if plan.get("materialize_rebalance") and source_size_id:
+            mat_payload: dict[str, Any] | None = None
+            # Prefer factor shrink materialization when both proposals exist.
+            if factor_rebalance_id is not None:
+                mat_payload = {
+                    "factor_rebalance_id": factor_rebalance_id,
+                    "now": clock.isoformat(),
+                }
+            elif rebalance_id is not None:
+                mat_payload = {
+                    "rebalance_id": rebalance_id,
+                    "now": clock.isoformat(),
+                }
+            if mat_payload is not None:
+                materialized = self.size_from_rebalance(mat_payload).to_dict()
+                if (materialized["state"] == State.AVAILABLE.value
+                        and isinstance(materialized.get("data"), dict)):
+                    materialized_size_id = materialized["data"]["size_id"]
+                    result = {**result, "size_id": materialized_size_id}
         attribution_id = None
         if (plan.get("factor_attribution") and result.get("size_id")
                 and plan.get("factor_attribution_request")):
@@ -1381,6 +1446,7 @@ class ResearchStrategyWorkspace:
             }).to_dict()
             if invalidated["state"] == State.AVAILABLE.value and isinstance(invalidated.get("data"), dict):
                 invalidation_id = invalidated["data"]["invalidation_id"]
+        tick_size_id = result.get("size_id")
         body = {
             "schema_version": TICK,
             "as_of": clock.isoformat(),
@@ -1393,12 +1459,14 @@ class ResearchStrategyWorkspace:
             "cycle_id": result.get("cycle_id"),
             "watch_id": result.get("watch_id"),
             "screen_id": result.get("screen_id"),
-            "size_id": result.get("size_id"),
+            "size_id": tick_size_id,
+            "source_size_id": source_size_id if materialized_size_id is not None else None,
             "previous_size_id": request.get("previous_size_id"),
             "cost_id": result.get("cost_id"),
             "exit_eval_id": exit_eval_id,
             "feedback_id": feedback_id,
             "rebalance_id": rebalance_id,
+            "factor_rebalance_id": factor_rebalance_id,
             "exposure_id": exposure_id,
             "attribution_id": attribution_id,
             "factor_breaches": factor_breaches,
@@ -1419,6 +1487,8 @@ class ResearchStrategyWorkspace:
                 "exit_eval_attached": exit_eval_id is not None,
                 "feedback_attached": feedback_id is not None,
                 "cost_rebalance_attached": rebalance_id is not None,
+                "factor_rebalance_attached": factor_rebalance_id is not None,
+                "materialize_rebalance_attached": materialized_size_id is not None,
                 "factor_exposure_attached": exposure_id is not None,
                 "factor_attribution_attached": attribution_id is not None,
                 "factor_breached": factor_breached,
@@ -1433,7 +1503,8 @@ class ResearchStrategyWorkspace:
                 "next_due advances by cadence_seconds from the tick clock.",
                 "Later ticks inject previous_size_id from the prior tick when the schedule request omits it.",
                 "Optional cycle estimate_cost attaches ESTIMATED pre-trade TCA on the sized book.",
-                "Optional exit_eval, feedback, cost_rebalance, factor_exposure, and factor_attribution hooks are soft-fail; UNAVAILABLE post-hooks leave null ids.",
+                "Optional exit_eval, feedback, cost_rebalance, factor_rebalance, factor_exposure, and factor_attribution hooks are soft-fail; UNAVAILABLE post-hooks leave null ids.",
+                "Optional materialize_rebalance promotes a cost or factor proposal into size_id and advances last_size_id.",
                 "Optional factor_breach_action soft-stops or invalidates when exposure breaches trip.",
                 "Optional min_ic_ir / min_ic_half_life_steps soft-stop or invalidate when signal diagnostics decay.",
                 "No background scheduler or trading approval is established.",
@@ -1449,12 +1520,15 @@ class ResearchStrategyWorkspace:
             "ticks_completed": completed,
             "next_due": next_due,
             "last_tick_id": identity,
-            "last_size_id": result.get("size_id"),
+            "last_size_id": tick_size_id,
             "last_cost_id": result.get("cost_id"),
             "last_exit_eval_id": exit_eval_id if exit_eval_id is not None else plan.get("last_exit_eval_id"),
             "exit_eval_ids": exit_eval_ids,
             "last_feedback_id": feedback_id if feedback_id is not None else plan.get("last_feedback_id"),
             "last_rebalance_id": rebalance_id if rebalance_id is not None else plan.get("last_rebalance_id"),
+            "last_factor_rebalance_id": (
+                factor_rebalance_id if factor_rebalance_id is not None
+                else plan.get("last_factor_rebalance_id")),
             "last_exposure_id": exposure_id if exposure_id is not None else plan.get("last_exposure_id"),
             "last_attribution_id": (
                 attribution_id if attribution_id is not None else plan.get("last_attribution_id")),
@@ -1487,6 +1561,7 @@ class ResearchStrategyWorkspace:
                     "exit_eval_ids": pointer.get("exit_eval_ids") or [],
                     "last_feedback_id": pointer.get("last_feedback_id"),
                     "last_rebalance_id": pointer.get("last_rebalance_id"),
+                    "last_factor_rebalance_id": pointer.get("last_factor_rebalance_id"),
                     "last_exposure_id": pointer.get("last_exposure_id"),
                     "last_attribution_id": pointer.get("last_attribution_id"),
                     "alpha_decayed": pointer.get("alpha_decayed", False),
@@ -2199,26 +2274,38 @@ class ResearchStrategyWorkspace:
                               identity_key="size_id")
 
     def size_from_rebalance(self, payload: dict[str, Any]) -> Contract:
-        """Materialize a cost-rebalance proposal into a chained research size book.
+        """Materialize a cost or factor rebalance proposal into a chained size book.
 
+        Provide exactly one of ``rebalance_id`` (cost) or ``factor_rebalance_id``.
         Promotes KEEP/TRADE/SKIP/SHRINK proposed notionals into an immutable
         ``sizing`` artifact whose ``previous_size_id`` is the proposal's
         ``size_id``. Enables later TCA, factor exposure, and schedule chaining
         on the gated book. Research-only; broker stays off.
         """
-        fields = _fields(payload, {"rebalance_id", "now", "lot_size"},
-                         {"rebalance_id", "now"})
+        fields = _fields(payload, {"rebalance_id", "factor_rebalance_id", "now", "lot_size"},
+                         {"now"})
+        if ("rebalance_id" in fields) == ("factor_rebalance_id" in fields):
+            raise ValueError("provide exactly one of rebalance_id or factor_rebalance_id")
         try:
-            proposal = self.load_rebalance(fields["rebalance_id"])
+            if "rebalance_id" in fields:
+                proposal = self.load_rebalance(fields["rebalance_id"])
+                origin = "COST_REBALANCE"
+                proposal_key = "rebalance_id"
+                proposal_id = proposal["rebalance_id"]
+            else:
+                proposal = self.load_factor_rebalance(fields["factor_rebalance_id"])
+                origin = "FACTOR_REBALANCE"
+                proposal_key = "factor_rebalance_id"
+                proposal_id = proposal["factor_rebalance_id"]
             source = self.load_size(proposal["size_id"])
         except FileNotFoundError:
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
                                   classification="UNAVAILABLE", scope="workspace.research-strategy",
                                   error=public_error("DATA_UNAVAILABLE"))
         if proposal["dataset_id"] != source["dataset_id"]:
-            raise ValueError("rebalance_id must share the size dataset")
+            raise ValueError(f"{proposal_key} must share the size dataset")
         if proposal["screen_id"] != source["screen_id"]:
-            raise ValueError("rebalance_id must share the size screen")
+            raise ValueError(f"{proposal_key} must share the size screen")
         if self._invalidation_hits(screen_id=source["screen_id"], size_id=source["size_id"]):
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
                                   classification="UNAVAILABLE", scope="workspace.research-strategy",
@@ -2312,12 +2399,12 @@ class ResearchStrategyWorkspace:
             "lot_size": lot,
             "max_age_seconds": source["request"].get("max_age_seconds", 86_400),
             "vol_scale": source["request"].get("vol_scale", "1"),
-            "vol_scale_source": "COST_REBALANCE",
+            "vol_scale_source": origin,
             "annualization": source["request"].get("annualization", 252),
             "previous_size_id": source["size_id"],
             "size_turnover_nav": str(turnover_nav),
-            "rebalance_id": proposal["rebalance_id"],
-            "materialized_from": "COST_REBALANCE",
+            proposal_key: proposal_id,
+            "materialized_from": origin,
             "rebalance_mode": (proposal.get("request") or {}).get("mode"),
         }
         body = {
@@ -2327,7 +2414,8 @@ class ResearchStrategyWorkspace:
             "screen_id": source["screen_id"],
             "signal_id": source["signal_id"],
             "previous_size_id": source["size_id"],
-            "rebalance_id": proposal["rebalance_id"],
+            "rebalance_id": proposal_id if origin == "COST_REBALANCE" else None,
+            "factor_rebalance_id": proposal_id if origin == "FACTOR_REBALANCE" else None,
             "findings_id": source.get("findings_id"),
             "calculator_record_id": source.get("calculator_record_id"),
             "source": source["source"],
@@ -2348,7 +2436,7 @@ class ResearchStrategyWorkspace:
                 "net_exposure": str(net / portfolio if portfolio > 0 else Decimal(0)),
                 "capped_names": sum(1 for row in sized if row.get("capped")),
                 "vol_scale": request["vol_scale"],
-                "vol_scale_source": "COST_REBALANCE",
+                "vol_scale_source": origin,
                 "gross_exposure_cap_applied": False,
                 "adv_participation_cap_applied": False,
                 "size_turnover_nav": str(turnover_nav),
@@ -2359,11 +2447,11 @@ class ResearchStrategyWorkspace:
                 "rebalance_actions_traded": actions_traded,
                 "rebalance_actions_skipped": actions_skipped,
                 "rebalance_actions_shrunk": actions_shrunk,
-                "materialized_from": "COST_REBALANCE",
+                "materialized_from": origin,
                 "trading_approved": False,
             },
             "notes": [
-                "Position sizes materialized from a cost-aware rebalance proposal.",
+                "Position sizes materialized from a cost or factor rebalance proposal.",
                 "previous_size_id chains to the proposal size_id for turnover and delta TCA.",
                 "KEEP/TRADE/SKIP/SHRINK notionals are preserved; flat SKIP/KEEP zeros are dropped.",
                 "No broker order, OMS prepare, or trading approval is established.",
