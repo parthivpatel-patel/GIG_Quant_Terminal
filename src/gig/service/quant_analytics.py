@@ -227,11 +227,11 @@ ANALYSES = _declare(
              {"spot": 100, "strike": 100, "rate": .03, "div": .01, "ttm": .5, "call": True, "initial_variance": .04,
               "mean_reversion": 2, "long_run_variance": .04, "vol_of_variance": .3, "correlation": -.5}),
     Analysis("heston-calibration", "Heston parameter calibration", exotics.calibrate_heston, ("spot", "quotes"),
-             ("rate", "div"), (("RMS price error", "rms_price_error"), ("Quotes fitted", "quotes_used")),
+             ("rate", "div", "include_work_diagnostics"), (("RMS price error", "rms_price_error"), ("Quotes fitted", "quotes_used")),
              "Bounded five-parameter Heston price fit to one caller-supplied underlying strip spanning at least five "
-             "strikes and three maturities. Example prices are synthetic model outputs, not market observations."
+             "strikes and three maturities. Pricing-work diagnostics include finite-difference Jacobian work. Example prices are synthetic model outputs, not market observations."
              + RESEARCH_ONLY,
-             {"spot": 100, "rate": .02, "div": .01, "quotes": [
+             {"include_work_diagnostics": True, "spot": 100, "rate": .02, "div": .01, "quotes": [
                  {"strike": 80, "ttm": .25, "call": True, "price": 20.337075036806695},
                  {"strike": 90, "ttm": .25, "call": True, "price": 11.213590385630718},
                  {"strike": 100, "ttm": .25, "call": True, "price": 4.138000569448723},
