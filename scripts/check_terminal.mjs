@@ -814,4 +814,9 @@ checked("Calculator summary shows the headline, stated limits and that nothing w
   assert.equal(get("analysis-summary-title").textContent, "Calculation summary");
 });
 replyOverride = null;
+checked("Every journal workflow action is offered in the terminal menu", () => {
+  const match = source.match(/const calculatorJournalKinds = (\[[^;]+\]);/);
+  assert(match, "Journal action registry must be readable");
+  for (const kind of JSON.parse(match[1])) assert(html.includes(`value="${kind}"`), `Missing journal menu action ${kind}`);
+});
 console.log(`Verified ${checks} frontend smoke checks. This Node DOM stub does not establish browser rendering, accessibility conformance, or visual QA.`);
