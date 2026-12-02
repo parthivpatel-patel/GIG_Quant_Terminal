@@ -149,6 +149,23 @@ class PortfolioConstructionTests(unittest.TestCase):
                     best = min(best, math.sqrt(w @ cov @ w))
             self.assertAlmostEqual(point["volatility"], best, places=7)
 
+    def test_factor_neutral_matches_closed_form_and_refuses_infeasible_targets(self):
+        covariance = np.diag([1., 4., 9.]).tolist()
+        exposures = [[1.], [-1.], [0.]]
+        result = construction.factor_neutral(covariance, exposures)
+        np.testing.assert_allclose(result["weights"], [18/41, 18/41, 5/41], atol=1e-8)
+        np.testing.assert_allclose(result["factor_exposures"], [0.], atol=1e-9)
+        self.assertAlmostEqual(result["volatility"], math.sqrt(9-324/41), places=8)
+        self.assertFalse(result["trading_approved"])
+        scaled = construction.factor_neutral(covariance, [[1e-8], [-1e-8], [0.]])
+        np.testing.assert_allclose(scaled["weights"], result["weights"], atol=1e-8)
+        with self.assertRaisesRegex(ValueError, "infeasible"):
+            construction.factor_neutral(covariance, [[1.], [2.], [3.]])
+        with self.assertRaisesRegex(ValueError, "linearly independent"):
+            construction.factor_neutral(covariance, [[1.], [1.], [1.]])
+        with self.assertRaises(ValueError):
+            construction.factor_neutral(covariance, [[1.], [True], [0.]])
+
 
 class RiskTests(unittest.TestCase):
     def test_parametric_components_sum_and_match_quadrature(self):
@@ -564,7 +581,7 @@ class AllocationRegistryTests(unittest.TestCase):
         self.assertAlmostEqual(drawdown["max_drawdown"], wealth[1]/wealth[0]-1)
         self.assertAlmostEqual(drawdown["current_drawdown"], wealth[-1]/wealth[0]-1)
         self.assertEqual((drawdown["max_duration_observations"], drawdown["current_duration_observations"]), (2, 2))
-        self.assertEqual(len(ANALYSES), 36)
+        self.assertEqual(len(ANALYSES), 37)
 
 
 class RegistryHTTPTests(unittest.IsolatedAsyncioTestCase):
