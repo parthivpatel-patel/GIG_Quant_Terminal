@@ -1,6 +1,7 @@
 """Saved calculator runs replay from the pinned inputs and reject a changed record."""
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 import tempfile
 import unittest
@@ -64,6 +65,16 @@ class JournalTests(unittest.TestCase):
 
 
 class HTTPTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        async def heartbeat():
+            while True:
+                await asyncio.sleep(.01)
+        self.heartbeat = asyncio.create_task(heartbeat())
+
+    async def asyncTearDown(self):
+        self.heartbeat.cancel()
+        await asyncio.gather(self.heartbeat, return_exceptions=True)
+
     async def test_save_and_replay_over_the_local_workspace(self):
         with tempfile.TemporaryDirectory() as directory:
             transport = httpx.ASGITransport(app=create_app(state_dir=Path(directory)))
