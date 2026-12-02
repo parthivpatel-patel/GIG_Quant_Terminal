@@ -2,22 +2,33 @@
 
 NaN marks the first ``window-1`` outputs (insufficient observations). Inputs
 must be finite; missing observations are never silently dropped. The native
-library is loaded only from this package's ``_rolling.so`` path.
+library is loaded only from this package's explicit source-build or wheel path.
 """
 
 from __future__ import annotations
 
 import ctypes
+import sysconfig
 from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
 
 
+def _library_path() -> Path | None:
+    """Two package-local filenames only: no system search, glob or runtime build."""
+    directory = Path(__file__).resolve().parent
+    names = ["_rolling.so"]
+    suffix = sysconfig.get_config_var("EXT_SUFFIX")
+    if isinstance(suffix, str) and suffix:
+        names.append("_rolling" + suffix)
+    return next((directory / name for name in names if (directory / name).is_file()), None)
+
+
 @lru_cache(maxsize=1)
 def _load():
-    path = Path(__file__).with_name("_rolling.so")
-    if not path.exists():
+    path = _library_path()
+    if path is None:
         return None
     lib = ctypes.CDLL(str(path))
     double_ptr = ctypes.POINTER(ctypes.c_double)
@@ -55,7 +66,7 @@ def rolling_stats(values, window: int, *, ddof: int = 1, backend: str = "numpy")
     if backend == "native":
         lib = _load()
         if lib is None:
-            raise RuntimeError("C++20 rolling library unavailable; run scripts/build_native.py")
+            raise RuntimeError("C++20 rolling library unavailable; install a compiled wheel or run scripts/build_native.py")
         ptr = ctypes.POINTER(ctypes.c_double)
         result = lib.gig_rolling_stats(data.ctypes.data_as(ptr), len(data), window, ddof,
                                       means.ctypes.data_as(ptr), deviations.ctypes.data_as(ptr))
