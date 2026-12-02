@@ -505,7 +505,13 @@ regression1,535passed/12skipped,83.96%coverage; isolated NGBoost references pass
 Follow-on PRs #64–#67 connect named factor constraints to persisted covariance,
 Dupire to exact admitted options grids, measured Heston pricing-work limits, and
 strict schedule-budget admission before persistence. Their combined candidate
-passes25focused tests/51subtests,321Node checks and the configured typed boundaries.
+also integrates PR #69: bounded saved-investigation reviews verify pinned query
+bindings and original byte ranges while preserving unanswered questions. Content
+truth and authenticity remain UNKNOWN; these checks are not an independent audit.
+The combined candidate passes28focused tests/51subtests,323Node checks and19affected
+typed boundaries. Chromium caught a dropped local-volatility menu option during
+integration; the option is restored and both workflow menus now have completeness
+regressions. No browser or accessibility check was removed.
 Individual real Chromium159workflows pass106factor/102local-vol checks; final
 combined regression/browser/publication status and exact hashes belong to the
 release PR evidence. Separate installed wheels match all271packaged files.
