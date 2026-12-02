@@ -285,12 +285,21 @@ def watch_check(corpus: FinancialCorpus, watch: dict[str, Any], as_of: str) -> d
     return {**body, "record_id": digest(body)}
 
 
-def investigate(corpus: FinancialCorpus, title: str, questions: list[str], as_of: str) -> dict[str, Any] | None:
+def investigate(
+    corpus: FinancialCorpus, title: str, questions: list[str], as_of: str,
+    *, director_binding: dict[str, str] | None = None,
+) -> dict[str, Any] | None:
     """Run a bounded list of explicit questions and file one cited, replayable report."""
     if (not isinstance(title, str) or not 1 <= len(title) <= 256 or not isinstance(questions, list)
             or not 1 <= len(questions) <= MAX_QUESTIONS or len(set(questions)) != len(questions)
             or any(not isinstance(q, str) for q in questions)):
         raise ValueError("investigation requires a title and one to eight distinct questions")
+    if director_binding is not None and (
+        type(director_binding) is not dict
+        or set(director_binding) != {"objective_id", "approved_at"}
+        or any(not isinstance(value, str) or not value for value in director_binding.values())
+    ):
+        raise ValueError("approved Director objective reference is invalid")
     findings: list[dict[str, Any]] = []
     cited: list[str] = []
     for question in questions:
@@ -318,12 +327,15 @@ def investigate(corpus: FinancialCorpus, title: str, questions: list[str], as_of
             "unanswered_questions": [f["question"] for f in findings if f["answer_state"] != "AVAILABLE"],
             "report_kind": "EXTRACTIVE_CITED_FINDINGS_NOT_GENERATED_ANALYSIS",
             "autonomy_state": "EXPLICIT_SINGLE_REQUEST_NO_BACKGROUND_AGENT",
-            "director_binding_state": "NOT_BOUND_HUMAN_APPROVED_OBJECTIVE_REQUIRED",
+            "director_binding_state": ("APPROVED_OBJECTIVE_REFERENCE_ONLY" if director_binding is not None
+                                       else "NOT_BOUND_HUMAN_APPROVED_OBJECTIVE_REQUIRED"),
             "document_instruction_policy": "NEVER_EXECUTED", "generative_state": "UNAVAILABLE",
             "content_truth_state": "UNKNOWN", "trading_approved": False,
             "classification": "SYNTHETIC" if any(corpus.document(i)["metadata"]["classification"] == "SYNTHETIC"
                                                  for i in corpus._visible_ids(at)) else "HISTORICAL",
             "limitations": LIMITS}
+    if director_binding is not None:
+        body["director_binding"] = dict(director_binding)
     return {**body, "record_id": digest(body)}
 
 
@@ -392,7 +404,8 @@ def replay(corpus: FinancialCorpus, record_id: str) -> dict[str, Any]:
         for reviewed in saved["documents_reviewed"]:
             if statements(corpus, reviewed["document_id"])["record_id"] != reviewed["statement_record_id"]:
                 raise ValueError("financial research replay changed")
-        again = saved
+        again = investigate(corpus, saved["title"], saved["questions"], saved["as_of"],
+                            director_binding=saved.get("director_binding"))
     elif operation in ("transcript", "compare", "mention-diff", "entity-graph"):
         from gig.financial_intelligence import documents
 

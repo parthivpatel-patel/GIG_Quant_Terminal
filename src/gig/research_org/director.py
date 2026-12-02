@@ -49,6 +49,29 @@ def approve(ledger: ResearchLedger, objective_id: str, *, revoked: bool = False)
     return status(ledger)
 
 
+def approved_objective(ledger: ResearchLedger, objective_id: str) -> dict[str, str] | None:
+    """Return a read-only approval reference for a registered, currently approved objective."""
+    if not isinstance(objective_id, str):
+        raise ValueError("registered Director objective identity required")
+    find_template(objective_id)
+    db = ledger._read()
+    if db is None:
+        return None
+    try:
+        try:
+            row = db.execute(
+                "SELECT state, updated_at FROM director_objectives WHERE objective_id=?",
+                (objective_id,),
+            ).fetchone()
+        except sqlite3.OperationalError:
+            return None
+    finally:
+        db.close()
+    if row is None or row["state"] != "APPROVED":
+        return None
+    return {"objective_id": objective_id, "approved_at": row["updated_at"]}
+
+
 def _rows(ledger: ResearchLedger) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     db = ledger._read()
     if db is None:

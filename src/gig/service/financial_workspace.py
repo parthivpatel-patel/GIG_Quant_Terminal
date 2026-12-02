@@ -7,6 +7,8 @@ from gig.financial_intelligence import documents, research
 from gig.financial_intelligence.citations import verify_citation
 from gig.financial_intelligence.reference import treasury_document
 from gig.financial_intelligence.store import FinancialCorpus
+from gig.research_org.director import approved_objective
+from gig.research_org.ledger import ResearchLedger
 from gig.service.contracts import Contract, State
 from gig.service.serialization import public_error
 from gig.service.workspace import TerminalWorkspace, _fields
@@ -17,7 +19,8 @@ RESEARCH = {
     "watch-create": ({"query", "as_of"}, {"limit", "expand", "retrieval_mode", "latent_dimensions"},
                      "Saved research watch; checked only on explicit request"),
     "watch-check": ({"watch_id", "as_of"}, set(), "Explicit watch check against its saved baseline"),
-    "investigate": ({"title", "questions", "as_of"}, set(), "Cited investigation report; extractive findings only"),
+    "investigate": ({"title", "questions", "as_of"}, {"director_objective_id"},
+                    "Cited investigation report; extractive findings only"),
     "transcript": ({"document_id"}, {"nlp_profile"}, "Cited transcript structure; speaker labels and cue words, not interpretation"),
     "compare": ({"base_document_id", "revised_document_id"}, set(),
                 "Cited document comparison; text differences, not verified restatements"),
@@ -33,6 +36,7 @@ class FinancialIntelligenceWorkspace:
     def __init__(self, directory: Path):
         self.workspace = TerminalWorkspace(directory)
         self.corpus = FinancialCorpus(self.workspace._path("financial-intelligence"))
+        self.director_ledger = ResearchLedger(self.workspace._path("research-org"))
 
     @staticmethod
     def _contract(data, *, state=State.AVAILABLE, as_of=None):
@@ -126,7 +130,13 @@ class FinancialIntelligenceWorkspace:
             elif operation == "watch-check":
                 data = research.watch_check(self.corpus, research.load(self.corpus, payload["watch_id"]), payload["as_of"])
             elif operation == "investigate":
-                data = research.investigate(self.corpus, payload["title"], payload["questions"], payload["as_of"])
+                binding = None
+                if "director_objective_id" in options:
+                    binding = approved_objective(self.director_ledger, options["director_objective_id"])
+                    if binding is None:
+                        raise ValueError("financial investigation requires a currently approved Director objective")
+                data = research.investigate(self.corpus, payload["title"], payload["questions"], payload["as_of"],
+                                            director_binding=binding)
             else:
                 data = research.replay(self.corpus, payload["record_id"])
         except FileNotFoundError:
