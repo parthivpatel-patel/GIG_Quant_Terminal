@@ -46,6 +46,7 @@ a research estimate. `POST /api/v1/analytics/<kind>` still reads no dataset.
 | `american-option` | Cox-Ross-Rubinstein tree with early exercise | a plain recursion; Hull's five-step put (4.49); put-call symmetry |
 | `option-greeks-advanced` | closed-form vanna, volga, charm, speed, zomma | finite differences of the existing Black-Scholes kernel |
 | `svi-smile` | raw SVI least squares, butterfly function, wing slopes, implied density | recovery of generating parameters; a published arbitrage example |
+| `dupire-local-vol` | Dupire local volatility from a total-variance grid with nonuniform second-order differences | constant-volatility recovery and an independent quadratic-surface reference |
 | `variance-swap` | discrete log-contract replication | flat-volatility Black-Scholes strip |
 | `backtest-overfitting` | combinatorially symmetric cross-validation | direct enumeration of every split |
 | `track-record-length` | minimum track record length | inversion of the existing probabilistic Sharpe ratio |
@@ -76,6 +77,9 @@ a research estimate. `POST /api/v1/analytics/<kind>` still reads no dataset.
 - `svi-smile` is a local fit from 27 fixed starts. It reports butterfly
   arbitrage; it does not constrain the fit to be free of it, and it does not
   check calendar arbitrage across expiries.
+- `dupire-local-vol` reports only interior grid points. Calendar-decreasing
+  total variance or a nonpositive butterfly-density factor is refused; no
+  interpolation or extrapolation is performed.
 - `american-option` supports a continuous dividend yield only.
 - `variance-swap` is biased by coarse strike spacing and truncated wings; the
   share of the two edge strikes is reported.

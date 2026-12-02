@@ -385,6 +385,46 @@ class OptionModelTests(unittest.TestCase):
         self.assertFalse(bad["butterfly_arbitrage_free_on_grid"])
         self.assertFalse(models.svi_diagnostics(dict(a=-.05, b=.1, rho=0., m=0., sigma=.1))["butterfly_arbitrage_free_on_grid"])
 
+    def test_dupire_local_vol_recovers_flat_and_quadratic_total_variance_surfaces(self):
+        expiries = [.2, .45, .9, 1.8]
+        log_moneyness = [-.5, -.25, 0., .25, .5]
+        sigma, curvature = .2, .015
+        total_variance = [
+            [ttm*(sigma**2+curvature*k**2) for k in log_moneyness]
+            for ttm in expiries
+        ]
+        result = models.dupire_local_vol(expiries, log_moneyness, total_variance)
+        self.assertEqual(result["interior_points"], 6)
+        self.assertTrue(result["calendar_variance_increasing"])
+        self.assertTrue(result["butterfly_density_positive_on_interior"])
+        for point in result["points"]:
+            ttm, k = point["ttm"], point["log_forward_moneyness"]
+            variance = ttm*(sigma**2+curvature*k**2)
+            first = 2*curvature*ttm*k
+            second = 2*curvature*ttm
+            density = ((1-k*first/(2*variance))**2
+                       -first**2/4*(1/variance+.25)+second/2)
+            expected = math.sqrt((sigma**2+curvature*k**2)/density)
+            self.assertAlmostEqual(point["local_volatility"], expected, places=12)
+
+        flat = models.dupire_local_vol(
+            [.25, .5, 1.], [-.4, -.2, 0., .2, .4],
+            [[.22**2*ttm]*5 for ttm in (.25, .5, 1.)])
+        self.assertTrue(all(abs(point["local_volatility"]-.22) < 1e-12
+                            for point in flat["points"]))
+
+    def test_dupire_refuses_calendar_or_butterfly_arbitrage_and_malformed_grids(self):
+        k = [-.1, -.05, 0., .05, .1]
+        with self.assertRaisesRegex(ValueError, "increase strictly with expiry"):
+            models.dupire_local_vol([.5, 1., 1.5], k, [[.04]*5, [.03]*5, [.05]*5])
+        nonconvex = [[ttm*(.05-2*k_value**2) for k_value in k] for ttm in (.5, 1., 1.5)]
+        with self.assertRaisesRegex(ValueError, "butterfly-density factor"):
+            models.dupire_local_vol([.5, 1., 1.5], k, nonconvex)
+        with self.assertRaises(ValueError):
+            models.dupire_local_vol([.5, 1., 1.], k, [[.02]*5]*3)
+        with self.assertRaises(ValueError):
+            models.dupire_local_vol([.5, 1., 1.5], k, [[.02]*4]*3)
+
     def test_variance_swap_recovers_a_flat_volatility(self):
         strikes = np.arange(20., 400.5, 1.)
         forward = 100*math.exp(.03*.5)
@@ -564,7 +604,7 @@ class AllocationRegistryTests(unittest.TestCase):
         self.assertAlmostEqual(drawdown["max_drawdown"], wealth[1]/wealth[0]-1)
         self.assertAlmostEqual(drawdown["current_drawdown"], wealth[-1]/wealth[0]-1)
         self.assertEqual((drawdown["max_duration_observations"], drawdown["current_duration_observations"]), (2, 2))
-        self.assertEqual(len(ANALYSES), 36)
+        self.assertEqual(len(ANALYSES), 37)
 
 
 class RegistryHTTPTests(unittest.IsolatedAsyncioTestCase):
