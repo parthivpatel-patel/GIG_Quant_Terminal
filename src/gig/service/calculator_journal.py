@@ -39,7 +39,7 @@ SIZE_BINDINGS = frozenset({
 })
 SCREEN_BINDINGS = frozenset({"black-litterman", "risk-parity", "hierarchical-risk-parity"})
 SIZE_WEIGHT_KINDS = frozenset({"risk-parity", "hierarchical-risk-parity", "maximum-diversification"})
-OPTIONS_BINDINGS = frozenset({"svi-smile", "option-greeks-advanced"})
+OPTIONS_BINDINGS = frozenset({"svi-smile", "sabr-smile", "option-greeks-advanced"})
 SIZE_RECORD_BINDINGS = frozenset({"conditional-stress"})
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS records(
@@ -635,11 +635,10 @@ class CalculatorJournalWorkspace:
         return self.journal.save(kind, bound, source=source)
 
     def _from_options(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Bind a saved options research run into SVI or higher-order Greeks.
+        """Bind a saved options research run into a volatility fit or Greeks.
 
-        SVI uses admitted CALL rows with finite IV and log-forward moneyness;
-        total variance is ``iv**2 * ttm``. Greeks bind one admitted contract's
-        inverted IV. Research-only; no OPRA or trading path.
+        Smile fits use admitted CALL rows on one expiry; Greeks bind one
+        admitted contract's inverted IV. Research-only; no OPRA or trading path.
         """
         fields = _fields(payload, {"operation", "options_run_id", "kind", "expiry", "contract_id", "inputs"},
                          {"operation", "options_run_id", "kind", "inputs"})
@@ -685,6 +684,56 @@ class CalculatorJournalWorkspace:
                 "expiry": selected.get("expiry"),
                 "argument": "spot/strike/vol/ttm",
                 "extraction": "ADMITTED_OPTION_IV_HIGHER_ORDER_GREEKS",
+                "trading_approved": False,
+                "options_trading_approved": False,
+            }
+            return self.journal.save(kind, bound, source=source)
+        if kind == "sabr-smile":
+            if any(key in inputs for key in ("forward", "strikes", "implied_volatilities", "ttm")):
+                raise ValueError(
+                    "calculator inputs must leave forward, strikes, implied_volatilities and ttm unbound")
+            rows = [row for row in options.get("rows", [])
+                    if row.get("right") == "CALL" and row.get("state") == "AVAILABLE"
+                    and row.get("implied_volatility") is not None
+                    and row.get("strike") is not None and row.get("ttm") is not None
+                    and float(row["ttm"]) > 0]
+            if "expiry" in fields:
+                expiry = fields["expiry"]
+                rows = [row for row in rows if row.get("expiry") == expiry]
+            else:
+                expiries = sorted({row["expiry"] for row in rows})
+                if not expiries:
+                    raise ValueError("options run has no admitted CALL smile for SABR")
+                expiry = expiries[0]
+                rows = [row for row in rows if row.get("expiry") == expiry]
+            ordered = sorted(rows, key=lambda row: float(row["strike"]))
+            if len(ordered) < 3:
+                raise ValueError("SABR binding needs at least three admitted CALL quotes on one expiry")
+            strikes = [float(row["strike"]) for row in ordered]
+            if len(set(strikes)) != len(strikes):
+                raise ValueError("options smile has duplicate strikes on the selected expiry")
+            ttm = float(ordered[0]["ttm"])
+            if any(not math.isclose(float(row["ttm"]), ttm, rel_tol=0., abs_tol=1e-12)
+                   for row in ordered):
+                raise ValueError("SABR binding needs one common time to expiry")
+            request = options.get("request") or {}
+            rate = float(request.get("rate", 0.))
+            div = float(request.get("dividend_yield", 0.))
+            forward = float(options["spot"])*math.exp((rate-div)*ttm)
+            bound = {
+                "forward": forward,
+                "strikes": strikes,
+                "implied_volatilities": [float(row["implied_volatility"]) for row in ordered],
+                "ttm": ttm,
+                **inputs,
+            }
+            source = {
+                "options_run_id": options["run_id"],
+                "underlying_id": options["underlying_id"],
+                "expiry": expiry,
+                "quotes": len(ordered),
+                "argument": "forward/strikes/implied_volatilities/ttm",
+                "extraction": "ADMITTED_CALL_IV_SABR_ONE_EXPIRY",
                 "trading_approved": False,
                 "options_trading_approved": False,
             }

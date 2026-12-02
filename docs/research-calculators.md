@@ -46,6 +46,7 @@ a research estimate. `POST /api/v1/analytics/<kind>` still reads no dataset.
 | `american-option` | Cox-Ross-Rubinstein tree with early exercise | a plain recursion; Hull's five-step put (4.49); put-call symmetry |
 | `option-greeks-advanced` | closed-form vanna, volga, charm, speed, zomma | finite differences of the existing Black-Scholes kernel |
 | `svi-smile` | raw SVI least squares, butterfly function, wing slopes, implied density | recovery of generating parameters; a published arbitrage example |
+| `sabr-smile` | Hagan lognormal SABR least squares with fixed beta | independent scalar Hagan reference; synthetic-slice recovery and ATM limit |
 | `variance-swap` | discrete log-contract replication | flat-volatility Black-Scholes strip |
 | `backtest-overfitting` | combinatorially symmetric cross-validation | direct enumeration of every split |
 | `track-record-length` | minimum track record length | inversion of the existing probabilistic Sharpe ratio |
@@ -76,6 +77,9 @@ a research estimate. `POST /api/v1/analytics/<kind>` still reads no dataset.
 - `svi-smile` is a local fit from 27 fixed starts. It reports butterfly
   arbitrage; it does not constrain the fit to be free of it, and it does not
   check calendar arbitrage across expiries.
+- `sabr-smile` fits one expiry from caller-supplied implied volatilities with
+  beta fixed. Its bounded local fit does not check arbitrage across strikes or
+  expiries; saved-options binding uses admitted calls from one expiry only.
 - `american-option` supports a continuous dividend yield only.
 - `variance-swap` is biased by coarse strike spacing and truncated wings; the
   share of the two edge strikes is reported.

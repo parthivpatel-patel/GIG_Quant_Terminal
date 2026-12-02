@@ -385,6 +385,58 @@ class OptionModelTests(unittest.TestCase):
         self.assertFalse(bad["butterfly_arbitrage_free_on_grid"])
         self.assertFalse(models.svi_diagnostics(dict(a=-.05, b=.1, rho=0., m=0., sigma=.1))["butterfly_arbitrage_free_on_grid"])
 
+    def test_sabr_volatility_and_fit_match_an_independent_hagan_reference(self):
+        def reference(forward, strike, ttm, alpha, beta, rho, nu):
+            one_minus_beta = 1-beta
+            log_ratio = math.log(forward/strike)
+            fk_power = (forward*strike)**(one_minus_beta/2)
+            z = nu/alpha*fk_power*log_ratio
+            ratio = 1.
+            if abs(z) > 1e-8:
+                x_z = math.log((math.sqrt(1-2*rho*z+z*z)+z-rho)/(1-rho))
+                ratio = z/x_z
+            correction = (1+one_minus_beta**2*log_ratio**2/24
+                          +one_minus_beta**4*log_ratio**4/1920)
+            time = 1+ttm*(
+                one_minus_beta**2*alpha**2/(24*fk_power**2)
+                +rho*beta*nu*alpha/(4*fk_power)
+                +(2-3*rho**2)*nu**2/24)
+            return alpha/(fk_power*correction)*ratio*time
+
+        truth = {"alpha": .3, "beta": .7, "rho": -.45, "nu": .6}
+        forward, ttm = 100., 1.2
+        strikes = [72., 80., 87., 92., 97., 100., 103., 108., 115., 125., 140.]
+        market = [reference(forward, strike, ttm, **truth) for strike in strikes]
+        for strike, volatility in zip(strikes, market, strict=True):
+            self.assertAlmostEqual(
+                models.sabr_lognormal_vol(forward, strike, ttm, **truth), volatility, places=12)
+        fitted = models.fit_sabr(forward, strikes, market, ttm, beta=truth["beta"])
+        self.assertLess(fitted["maximum_absolute_error"], 1e-8)
+        self.assertTrue(fitted["optimizer"]["converged"])
+        self.assertEqual(fitted["parameters"]["beta"], truth["beta"])
+        self.assertEqual(fitted["classification"], "MODEL_ESTIMATE")
+
+    def test_sabr_uses_the_atm_limit_and_rejects_malformed_slices(self):
+        forward, ttm, alpha, beta, rho, nu = 100., .5, .25, .6, -.2, .4
+        expected = alpha/forward**(1-beta)*(1+ttm*(
+            (1-beta)**2*alpha**2/(24*forward**(2-2*beta))
+            +rho*beta*nu*alpha/(4*forward**(1-beta))
+            +(2-3*rho**2)*nu**2/24))
+        self.assertAlmostEqual(
+            models.sabr_lognormal_vol(forward, forward, ttm, alpha, beta, rho, nu),
+            expected, places=14)
+        near_atm = models.sabr_lognormal_vol(forward, forward*(1+1e-10), ttm, alpha, beta, rho, nu)
+        self.assertAlmostEqual(near_atm, expected, places=9)
+        for arguments in (
+            (forward, [90., 100.], [.2, .21], ttm),
+            (forward, [90., 100., 110.], [.2, .21], ttm),
+            (forward, [90., 100., 100.], [.2, .21, .22], ttm),
+        ):
+            with self.assertRaises(ValueError):
+                models.fit_sabr(*arguments)
+        with self.assertRaises(ValueError):
+            models.fit_sabr(forward, [90., 100., 110.], [.2, .21, .22], ttm, beta=1.1)
+
     def test_variance_swap_recovers_a_flat_volatility(self):
         strikes = np.arange(20., 400.5, 1.)
         forward = 100*math.exp(.03*.5)
@@ -564,7 +616,7 @@ class AllocationRegistryTests(unittest.TestCase):
         self.assertAlmostEqual(drawdown["max_drawdown"], wealth[1]/wealth[0]-1)
         self.assertAlmostEqual(drawdown["current_drawdown"], wealth[-1]/wealth[0]-1)
         self.assertEqual((drawdown["max_duration_observations"], drawdown["current_duration_observations"]), (2, 2))
-        self.assertEqual(len(ANALYSES), 36)
+        self.assertEqual(len(ANALYSES), 37)
 
 
 class RegistryHTTPTests(unittest.IsolatedAsyncioTestCase):
