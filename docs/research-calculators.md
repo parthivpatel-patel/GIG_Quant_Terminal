@@ -35,6 +35,7 @@ a research estimate. `POST /api/v1/analytics/<kind>` still reads no dataset.
 | `hierarchical-risk-parity` | Lopez de Prado (2016): single linkage, leaf order, recursive bisection | the published quasi-diagonal and recursion, written separately |
 | `minimum-cvar` | Rockafellar-Uryasev linear program, long-only, weight cap, optional return floor | two-asset grid over the definition |
 | `efficient-frontier` | long-only minimum variance across attainable returns | closed-form two-fund weights; one-dimensional scan under a cap |
+| `factor-neutral` | long-only minimum variance under exact caller-supplied factor targets | three-asset closed form; infeasible and redundant constraints are refused |
 | `parametric-var` | normal VaR and expected shortfall with Euler components | quadrature of the quantile function; finite-difference marginal |
 | `cornish-fisher-var` | fourth-order Cornish-Fisher quantile | SciPy moments and the written-out expansion |
 | `historical-var-components` | scenario VaR, expected shortfall and per-asset tail shares | the tail-loss definition minimized over every sample loss |
@@ -96,6 +97,9 @@ a research estimate. `POST /api/v1/analytics/<kind>` still reads no dataset.
 - `cost-aware-rebalance`, `maximum-diversification` and `tracking-portfolio`
   are long-only and fully invested. A solution is returned only after its
   optimality conditions have been re-checked.
+- `factor-neutral` uses the caller's exposure matrix and targets exactly. It
+  refuses infeasible long-only targets, weight caps, and linearly dependent
+  constraints; it does not estimate exposures or relax neutrality.
 - `stationary-bootstrap` resamples the supplied series. The interval is not a
   hypothesis test and does not correct for having tried other series.
 - `roll-spread` needs a negative autocovariance. A trend is reported as not

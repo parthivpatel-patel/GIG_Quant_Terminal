@@ -20,6 +20,7 @@ from gig import checks
 from gig.risk.var_models import _covariance, tail_weights
 
 MAX_ASSETS = 64
+MAX_FACTORS = 16
 MAX_OBSERVATIONS = 2000
 FEASIBILITY = 1e-7
 
@@ -188,3 +189,71 @@ def efficient_frontier(expected_returns, covariance, *, points: int = 11, max_we
             "minimum_variance": frontier[0], "maximum_return": row(highest), "points": frontier,
             "input_limits": "EXPECTED_RETURNS_ARE_CALLER_ASSUMPTIONS_NOT_FORECAST_EVIDENCE",
             "classification": "MODEL_ESTIMATE"}
+
+
+def factor_neutral(covariance, factor_exposures, *, factor_targets=None, max_weight: float = 1.) -> dict:
+    """Long-only minimum-variance weights under exact, caller-supplied factor targets."""
+    cov = _covariance(covariance)
+    n = len(cov)
+    if n < 2:
+        raise ValueError("covariance must hold at least 2 assets")
+    cap = _cap(max_weight, n)
+    exposures = checks.array(factor_exposures, "factor_exposures", dimensions=2,
+                             maximum=MAX_ASSETS*MAX_FACTORS)
+    if exposures.shape[0] != n or not 1 <= exposures.shape[1] <= min(MAX_FACTORS, n-1):
+        raise ValueError("factor_exposures must hold one to min(16, assets-1) columns")
+    targets = np.zeros(exposures.shape[1]) if factor_targets is None else checks.array(
+        factor_targets, "factor_targets", dimensions=1, maximum=MAX_FACTORS)
+    if targets.shape != (exposures.shape[1],):
+        raise ValueError("factor_targets must hold one value per exposure column")
+    if np.max(np.abs(exposures)) > 1e12 or np.max(np.abs(targets)) > 1e12:
+        raise ValueError("factor exposures and targets exceed their supported range")
+
+    scale = np.maximum(np.max(np.abs(exposures), axis=0), np.abs(targets))
+    scale = np.where(scale > 0, scale, 1.)
+    constraints_matrix = np.vstack([np.ones(n), (exposures/scale).T])
+    constraints_target = np.concatenate([[1.], targets/scale])
+    if np.linalg.matrix_rank(constraints_matrix) != len(constraints_target):
+        raise ValueError("factor constraints must be linearly independent")
+    feasible = linprog(np.zeros(n), A_eq=constraints_matrix, b_eq=constraints_target,
+                       bounds=[(0., cap)]*n, method="highs")
+    if feasible.status == 2:
+        raise ValueError("factor targets are infeasible under long-only weight caps")
+    if not feasible.success:
+        raise RuntimeError("factor-neutral feasibility program failed")
+
+    scaled_covariance = cov/float(np.max(np.diag(cov)))
+    result = minimize(
+        lambda weights: float(weights @ scaled_covariance @ weights),
+        feasible.x, jac=lambda weights: 2*scaled_covariance @ weights, method="SLSQP",
+        bounds=[(0., cap)]*n,
+        constraints=[{"type": "eq", "fun": lambda weights: constraints_matrix @ weights-constraints_target,
+                      "jac": lambda weights: constraints_matrix}],
+        options={"ftol": 1e-14, "maxiter": 1000},
+    )
+    weights = result.x
+    residuals = exposures.T @ weights-targets
+    residual_limits = FEASIBILITY*scale
+    if (not result.success or abs(weights.sum()-1) > FEASIBILITY or weights.min() < -FEASIBILITY
+            or weights.max() > cap+FEASIBILITY or np.any(np.abs(residuals) > residual_limits)):
+        raise RuntimeError("factor-neutral optimizer returned an unverified solution")
+    weights = np.clip(weights, 0., cap)
+    residuals = exposures.T @ weights-targets
+    if abs(weights.sum()-1) > FEASIBILITY or np.any(np.abs(residuals) > residual_limits):
+        raise RuntimeError("factor-neutral clipping changed the verified constraints")
+    variance = float(weights @ cov @ weights)
+    if not math.isfinite(variance) or variance <= 0:
+        raise ValueError("factor-neutral portfolio variance is invalid")
+    return {
+        "method": "LONG_ONLY_FACTOR_NEUTRAL_MINIMUM_VARIANCE",
+        "solver": "HIGHS_FEASIBILITY_THEN_SLSQP",
+        "weights": weights.tolist(),
+        "factor_targets": targets.tolist(),
+        "factor_exposures": (exposures.T @ weights).tolist(),
+        "max_absolute_factor_residual": float(np.max(np.abs(residuals))),
+        "variance": variance,
+        "volatility": math.sqrt(variance),
+        "max_weight": cap,
+        "trading_approved": False,
+        "classification": "MODEL_ESTIMATE",
+    }

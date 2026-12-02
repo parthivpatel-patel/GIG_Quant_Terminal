@@ -80,6 +80,14 @@ ANALYSES = _declare(
              "Minimum-variance portfolios across attainable returns under a weight cap. Expected returns are "
              "your assumptions, not forecast evidence." + RESEARCH_ONLY,
              {"expected_returns": [.08, .1, .05, .03], "covariance": _COV, "points": 6, "max_weight": .7}),
+    Analysis("factor-neutral", "Factor-neutral allocation", construction.factor_neutral,
+             ("covariance", "factor_exposures"), ("factor_targets", "max_weight"),
+             (("Portfolio volatility", "volatility"), ("Maximum factor residual", "max_absolute_factor_residual")),
+             "Long-only minimum variance under exact caller-supplied factor targets. Infeasible targets are refused, "
+             "not relaxed or replaced with a guessed target. The example is authored synthetic input, not market data."
+             + RESEARCH_ONLY,
+             {"covariance": [[.01, 0., 0.], [0., .04, 0.], [0., 0., .09]],
+              "factor_exposures": [[1.], [-1.], [0.]]}),
     Analysis("parametric-var", "Parametric VaR and components", var_models.parametric, ("weights", "covariance"),
              ("mean", "confidence", "horizon"), (("Value at risk", "var"), ("Expected shortfall", "expected_shortfall")),
              "Normal value at risk and expected shortfall with per-asset components that sum to the total. "
