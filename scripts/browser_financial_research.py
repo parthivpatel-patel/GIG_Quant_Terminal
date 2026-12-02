@@ -160,6 +160,20 @@ def main():
         check("saved comparison replays", status == 200 and replay["data"]["replay_state"] == "REPRODUCED_FROM_PINNED_INPUTS")
         status, rejected, _ = run("compare", {"revised_document_id": call["data"]["document_id"]})
         check("a document is not compared with itself", status == 422 and rejected["state"] == "ERROR")
+        status, xbrl_document, _ = run("xbrl-admit")
+        check("authored XBRL is explicitly synthetic and original-byte admitted", status == 200
+              and xbrl_document["data"]["classification"] == "SYNTHETIC")
+        check("XBRL extraction uses the admitted document handoff", select("xbrl")["document_id"] == xbrl_document["data"]["document_id"])
+        status, extracted, summary = run("xbrl")
+        xbrl = extracted.get("data") or {}
+        check("exact declared numbers and nil render without issuer-truth claims", status == 200
+              and [row["decimal_value"] for row in xbrl["rows"]] == ["1234.50", "-10.05", None]
+              and "Revenue: 1234.50" in summary and "Missing: UNAVAILABLE" in summary
+              and xbrl["content_truth_state"] == "UNKNOWN" and not xbrl["trading_approved"])
+        status, replayed_xbrl, _ = run("record-replay", {"record_id": xbrl["record_id"]})
+        check("saved XBRL declarations replay exactly", status == 200
+              and replayed_xbrl["data"]["rows"] == xbrl["rows"]
+              and replayed_xbrl["data"]["record_id"] == xbrl["record_id"])
         for theme in ("dark", "light"):
             page.evaluate("theme=>document.documentElement.dataset.theme=theme", arg=theme)
             if args.axe:

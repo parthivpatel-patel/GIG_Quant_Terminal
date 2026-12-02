@@ -162,7 +162,7 @@ def instance(corpus: FinancialCorpus, document_id: str) -> dict[str, Any]:
             target[identity] = {"declaration": parser(node), "citation": citation(node)}
     rows: list[dict[str, Any]] = []
     unsupported: list[dict[str, Any]] = []
-    seen: dict[tuple[str, str, str], str | None] = {}
+    seen: dict[tuple[str, str, str], Decimal | None] = {}
     for node in root.children:
         if node.name in {X+"context", X+"unit", LINK}:
             continue
@@ -170,6 +170,8 @@ def instance(corpus: FinancialCorpus, document_id: str) -> dict[str, Any]:
             raise ValueError("XBRL fact budget exceeded")
         if node.children or "}" not in node.name or not node.attrs.get("contextRef"):
             raise ValueError("XBRL tuples and unbound facts are unsupported")
+        if set(node.attrs)-{"contextRef", "unitRef", "decimals", "precision", "id", NIL}:
+            raise ValueError("unsupported XBRL fact attributes")
         context_id, unit_id = node.attrs["contextRef"], node.attrs.get("unitRef", "")
         if context_id not in contexts or (unit_id and unit_id not in units):
             raise ValueError("XBRL fact has an unknown context or unit")
@@ -197,9 +199,10 @@ def instance(corpus: FinancialCorpus, document_id: str) -> dict[str, Any]:
                 (not re.fullmatch(r"-?[0-9]{1,2}", accuracy) or not -18 <= int(accuracy) <= 18)):
             raise ValueError("unsupported XBRL declared accuracy")
         key = (node.name, context_id, unit_id)
+        numeric = None if value is None else Decimal(value)
         duplicate = "NOT_DUPLICATED" if key not in seen else (
-            "DUPLICATE_SAME_VALUE" if seen[key] == value else "CONFLICTING_DECLARED_VALUES")
-        seen.setdefault(key, value)
+            "DUPLICATE_SAME_VALUE" if seen[key] == numeric else "CONFLICTING_DECLARED_VALUES")
+        seen.setdefault(key, numeric)
         rows.append({"concept": node.name, "context_id": context_id, "unit_id": unit_id,
                      "decimal_value": value, "raw_value": text, "declared_decimals": accuracy,
                      "value_state": "UNAVAILABLE_DECLARED_NIL" if value is None else "DECLARED_NOT_VERIFIED",
@@ -208,7 +211,11 @@ def instance(corpus: FinancialCorpus, document_id: str) -> dict[str, Any]:
     body = {"implementation": IMPLEMENTATION, "operation": "xbrl-instance", "parser_protocol": PROTOCOL,
             "document_id": metadata["document_id"], "as_of": metadata["known_at"], "known_at": metadata["known_at"],
             "classification": metadata["classification"], "raw_sha256": metadata["raw_sha256"],
+            "source": {key: metadata[key] for key in ("source_url", "license", "license_note", "publication_time",
+                                                     "publication_state", "source_acquired_at", "known_at", "normalization")},
             "contexts": contexts, "units": units, "rows": rows, "unsupported_facts": unsupported,
+            "numeric_values_state": "AVAILABLE" if any(row["decimal_value"] is not None for row in rows)
+                                    else "UNAVAILABLE_NO_DECLARED_NUMERIC_VALUES",
             "schema_references_not_fetched": sum(n.name == LINK for n in root.children),
             "schema_validation_state": "UNAVAILABLE_NOT_PERFORMED", "content_truth_state": "UNKNOWN",
             "issuer_identity_state": "UNKNOWN", "source_authenticity_state": "UNKNOWN", "trading_approved": False,
@@ -216,5 +223,6 @@ def instance(corpus: FinancialCorpus, document_id: str) -> dict[str, Any]:
             "limitations": ["Extracts literal standalone XBRL declarations, not verified issuer facts or validated accounting",
                             "No taxonomy/schema fetching or validation, inline XBRL, dimensions, tuples, fractions or compound units",
                             "Context reporting periods do not establish publication or historical information availability",
+                            "Duplicate diagnostics compare same-ID-bound literal numeric values, not XBRL rounding-interval consistency",
                             "Element byte binding is not a saved-query citation audit or source authenticity"]}
     return {**body, "record_id": digest(body)}

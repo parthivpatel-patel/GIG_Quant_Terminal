@@ -69,9 +69,11 @@ class XBRLTests(unittest.TestCase):
         self.assertEqual(replay['known_at'], record['known_at'])
 
     def test_conflicts_and_nonnumeric_declarations_are_preserved_without_imputation(self):
-        text = XML.replace('</x:xbrl>', '<g:Revenue contextRef="c" unitRef="USD" decimals="0">99</g:Revenue>'
+        text = XML.replace('</x:xbrl>', '<g:Revenue contextRef="c" unitRef="USD" decimals="3">1234.500</g:Revenue>'
+                           '<g:Revenue contextRef="c" unitRef="USD" decimals="0">99</g:Revenue>'
                            '<g:Note contextRef="c">Unverified narrative</g:Note></x:xbrl>')
         result = instance(self.workspace.corpus, self.admitted(text))
+        self.assertEqual(result['rows'][-2]['duplicate_state'], 'DUPLICATE_SAME_VALUE')
         self.assertEqual(result['rows'][-1]['duplicate_state'], 'CONFLICTING_DECLARED_VALUES')
         self.assertEqual(len(result['unsupported_facts']), 1)
         self.assertNotIn('decimal_value', result['unsupported_facts'][0])
@@ -84,6 +86,7 @@ class XBRLTests(unittest.TestCase):
                  XML.replace('<x:period>', '<x:scenario/><x:period>'),
                  XML.replace('1234.50', 'NaN'), XML.replace('1234.50', '0.'+'1'*19),
                  XML.replace('decimals="2"', 'precision="2"'),
+                 XML.replace('decimals="2"', 'decimals="2" scale="6"'),
                  XML.replace('2024-12-31', '2023-12-31'),
                  XML.replace('xmlns:i="http://www.xbrl.org/2003/iso4217"', ''),
                  XML.replace('xsi:nil="true"/>', 'xsi:nil="true">1</g:Missing>'),
