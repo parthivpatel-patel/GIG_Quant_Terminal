@@ -54,10 +54,18 @@ class LocalVolBindingTests(unittest.TestCase):
             run_id = admitted_grid(root)
             original = OptionsWorkspace(root).load(run_id)
             cases = []
-            sparse = deepcopy(original); sparse['rows'].pop(); cases.append(sparse)
-            shifted = deepcopy(original); shifted['rows'][0]['log_forward_moneyness'] += 1e-12; cases.append(shifted)
-            duplicate = deepcopy(original); duplicate['rows'].append(duplicate['rows'][0]); cases.append(duplicate)
-            missing = deepcopy(original); missing['rows'][0]['implied_volatility'] = None; cases.append(missing)
+            sparse = deepcopy(original)
+            sparse['rows'].pop()
+            cases.append(sparse)
+            shifted = deepcopy(original)
+            shifted['rows'][0]['log_forward_moneyness'] += 1e-12
+            cases.append(shifted)
+            duplicate = deepcopy(original)
+            duplicate['rows'].append(duplicate['rows'][0])
+            cases.append(duplicate)
+            missing = deepcopy(original)
+            missing['rows'][0]['implied_volatility'] = None
+            cases.append(missing)
             for broken in cases:
                 workspace = CalculatorJournalWorkspace(root)
                 with patch.object(OptionsWorkspace, 'load', return_value=broken), self.assertRaises(ValueError):
