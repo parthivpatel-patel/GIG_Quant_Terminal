@@ -349,6 +349,16 @@ class DatasetBindingTests(unittest.TestCase):
         self.assertEqual(fitted["data"]["source"]["extraction"],
                          "ADMITTED_CALL_IV_TOTAL_VARIANCE_ONE_EXPIRY")
         self.assertGreaterEqual(fitted["data"]["source"]["quotes"], 5)
+        sabr = self.workspace.run({
+            "operation": "from-options", "options_run_id": run["data"]["run_id"],
+            "kind": "sabr-smile", "expiry": expiry, "inputs": {"beta": .5},
+        }).to_dict()
+        self.assertEqual(sabr["state"], "AVAILABLE", sabr)
+        self.assertFalse(sabr["data"]["trading_approved"])
+        self.assertIn("parameters", sabr["data"]["result"])
+        self.assertEqual(sabr["data"]["source"]["extraction"],
+                         "ADMITTED_CALL_IV_SABR_ONE_EXPIRY")
+        self.assertGreaterEqual(sabr["data"]["source"]["quotes"], 3)
         greeks = self.workspace.run({
             "operation": "from-options", "options_run_id": run["data"]["run_id"],
             "kind": "option-greeks-advanced", "contract_id": calls[0]["contract_id"],

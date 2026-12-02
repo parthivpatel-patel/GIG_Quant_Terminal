@@ -48,6 +48,7 @@ a research estimate. `POST /api/v1/analytics/<kind>` still reads no dataset.
 | `option-greeks-advanced` | closed-form vanna, volga, charm, speed, zomma | finite differences of the existing Black-Scholes kernel |
 | `svi-smile` | raw SVI least squares, butterfly function, wing slopes, implied density | recovery of generating parameters; a published arbitrage example |
 | `dupire-local-vol` | Dupire local volatility from a total-variance grid with nonuniform second-order differences | constant-volatility recovery and an independent quadratic-surface reference |
+| `sabr-smile` | Hagan lognormal SABR least squares with fixed beta | independent scalar Hagan reference; synthetic-slice recovery and ATM limit |
 | `variance-swap` | discrete log-contract replication | flat-volatility Black-Scholes strip |
 | `backtest-overfitting` | combinatorially symmetric cross-validation | direct enumeration of every split |
 | `track-record-length` | minimum track record length | inversion of the existing probabilistic Sharpe ratio |
@@ -81,6 +82,9 @@ a research estimate. `POST /api/v1/analytics/<kind>` still reads no dataset.
 - `dupire-local-vol` reports only interior grid points. Calendar-decreasing
   total variance or a nonpositive butterfly-density factor is refused; no
   interpolation or extrapolation is performed.
+- `sabr-smile` fits one expiry from caller-supplied implied volatilities with
+  beta fixed. Its bounded local fit does not check arbitrage across strikes or
+  expiries; saved-options binding uses admitted calls from one expiry only.
 - `american-option` supports a continuous dividend yield only.
 - `variance-swap` is biased by coarse strike spacing and truncated wings; the
   share of the two edge strikes is reported.

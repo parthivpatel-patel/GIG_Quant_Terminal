@@ -46,6 +46,10 @@ _SMILE_W = [.0854, .0721, .0592, .0472, .0378, .0338, .0352, .0392, .0441]
 _LOCAL_VOL_K = [-.4, -.2, 0., .2, .4]
 _LOCAL_VOL_EXPIRIES = [.25, .5, 1.]
 _LOCAL_VOL_VARIANCE = [[.04*expiry for _ in _LOCAL_VOL_K] for expiry in _LOCAL_VOL_EXPIRIES]
+_SABR_FORWARD, _SABR_TTM, _SABR_BETA = 100., .75, .6
+_SABR_STRIKES = [75., 85., 90., 95., 100., 105., 110., 120., 130.]
+_SABR_VOLS = [option_models.sabr_lognormal_vol(
+    _SABR_FORWARD, strike, _SABR_TTM, .22, _SABR_BETA, -.35, .55) for strike in _SABR_STRIKES]
 # Black-Scholes values at 25% volatility, spot 100, rate 3%, six months: a synthetic strip.
 _STRIKES = [60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160]
 _PUTS = [.0057, .094, .644, 2.4509, 6.2715, 12.2609, 19.9803, 28.7972, 38.1977, 47.8689, 57.6531]
@@ -170,6 +174,13 @@ ANALYSES = _declare(
              RESEARCH_ONLY,
              {"expiries": _LOCAL_VOL_EXPIRIES, "log_moneyness": _LOCAL_VOL_K,
               "total_variance": _LOCAL_VOL_VARIANCE}),
+    Analysis("sabr-smile", "SABR smile calibration", option_models.fit_sabr,
+             ("forward", "strikes", "implied_volatilities", "ttm"), ("beta",),
+             (("Fit error (RMSE)", "root_mean_square_error"),),
+             "Fit Hagan lognormal SABR alpha/rho/nu to one caller-supplied volatility slice with beta fixed. "
+             "Deterministic bounded local least squares; no market quotes or allocation approval." + RESEARCH_ONLY,
+             {"forward": _SABR_FORWARD, "strikes": _SABR_STRIKES,
+              "implied_volatilities": _SABR_VOLS, "ttm": _SABR_TTM, "beta": _SABR_BETA}),
     Analysis("variance-swap", "Variance swap replication", option_models.variance_swap_strike,
              ("strikes", "put_prices", "call_prices", "forward", "rate", "ttm"), (),
              (("Fair volatility", "fair_volatility"), ("Fair variance", "fair_variance")),

@@ -20,6 +20,7 @@ from gig.options.analytics import black_scholes
 MAX_STEPS = 2000
 MAX_QUOTES = 500
 MAX_LOCAL_VOL_POINTS = 4096
+MAX_SABR_QUOTES = 128
 
 
 def _contract(spot, strike, rate, div, vol, ttm, call) -> tuple[float, float, float, float, float, float]:
@@ -168,6 +169,100 @@ def fit_svi(log_moneyness, total_variance) -> dict:
             "diagnostics": svi_diagnostics(parameters, low=float(k.min())-pad, high=float(k.max())+pad),
             "optimizer_limits": "LOCAL_LEAST_SQUARES_NOT_A_GLOBAL_OR_ARBITRAGE_CONSTRAINED_FIT",
             "classification": "MODEL_ESTIMATE"}
+
+
+def sabr_lognormal_vol(forward, strike, ttm, alpha, beta, rho, nu) -> float:
+    """Hagan lognormal SABR implied volatility for one forward/strike pair."""
+    f = checks.number(forward, "forward", positive=True, high=1e12)
+    k = checks.number(strike, "strike", positive=True, high=1e12)
+    t = checks.number(ttm, "ttm", positive=True, high=100.)
+    a = checks.number(alpha, "alpha", positive=True, high=10.)
+    b = checks.number(beta, "beta", low=0., high=1.)
+    r = checks.number(rho, "rho", low=-.999, high=.999)
+    n = checks.number(nu, "nu", low=0., high=5.)
+    result = float(_sabr_lognormal_vols(np.array([f]), np.array([k]), t, a, b, r, n)[0])
+    if not math.isfinite(result) or result <= 0:
+        raise ValueError("SABR approximation produced a nonpositive or nonfinite volatility")
+    return result
+
+
+def _sabr_lognormal_vols(forward: np.ndarray, strikes: np.ndarray, ttm: float,
+                         alpha: float, beta: float, rho: float, nu: float) -> np.ndarray:
+    """Vectorized Hagan 2002 lognormal approximation, with its ATM limit."""
+    one_minus_beta = 1.-beta
+    log_fk = np.log(forward*strikes)
+    log_ratio = np.log(forward/strikes)
+    fk_power = np.exp(.5*one_minus_beta*log_fk)
+    z = (nu/alpha)*fk_power*log_ratio
+    x_z = np.log((np.sqrt(1.-2.*rho*z+z*z)+z-rho)/(1.-rho))
+    z_over_x = np.ones_like(z)
+    away_from_atm = np.abs(z) > 1e-8
+    z_over_x[away_from_atm] = z[away_from_atm]/x_z[away_from_atm]
+    log_correction = (1.+one_minus_beta**2*log_ratio**2/24.
+                      +one_minus_beta**4*log_ratio**4/1920.)
+    time_correction = 1.+ttm*(
+        one_minus_beta**2*alpha**2/(24.*fk_power**2)
+        +rho*beta*nu*alpha/(4.*fk_power)
+        +(2.-3.*rho**2)*nu**2/24.)
+    return alpha/(fk_power*log_correction)*z_over_x*time_correction
+
+
+def fit_sabr(forward, strikes, implied_volatilities, ttm, *, beta=.5) -> dict:
+    """Fit bounded SABR alpha/rho/nu to one caller-supplied implied-vol slice.
+
+    Beta is fixed by the caller. Nine deterministic starts are used for a local
+    CPU least-squares fit; the result is not a global or arbitrage-free
+    calibration and does not imply that the inputs are market quotes.
+    """
+    f = checks.number(forward, "forward", positive=True, high=1e12)
+    t = checks.number(ttm, "ttm", positive=True, high=100.)
+    b = checks.number(beta, "beta", low=0., high=1.)
+    k = checks.array(strikes, "strikes", dimensions=1, maximum=MAX_SABR_QUOTES, minimum=3)
+    market = checks.array(implied_volatilities, "implied_volatilities", dimensions=1,
+                          maximum=MAX_SABR_QUOTES, minimum=3)
+    if (k.shape != market.shape or np.any(k <= 0) or np.any(market <= 0)
+            or np.any(market > 10.) or len(np.unique(k)) != len(k)):
+        raise ValueError("need matching distinct positive strikes and implied volatilities")
+    order = np.argsort(k, kind="stable")
+    k, market = k[order], market[order]
+    atm = int(np.argmin(np.abs(k-f)))
+    alpha_start = float(market[atm]*f**(1.-b))
+    alpha_start = min(max(alpha_start, 1e-6), 9.9)
+    lower, upper = [1e-8, -.999, 0.], [10., .999, 5.]
+    best = None
+    attempts = 0
+    for alpha_scale in (.8, 1., 1.2):
+        for rho_start, nu_start in ((-.5, .25), (0., .7), (.5, 1.2)):
+            start = [min(max(alpha_start*alpha_scale, lower[0]*2), upper[0]),
+                     rho_start, nu_start]
+            fit = least_squares(
+                lambda parameters: _sabr_lognormal_vols(
+                    np.full_like(k, f), k, t, parameters[0], b, parameters[1], parameters[2])-market,
+                start, bounds=(lower, upper), max_nfev=500,
+            )
+            attempts += 1
+            if best is None or fit.cost < best.cost:
+                best = fit
+    if best is None:
+        raise RuntimeError("SABR calibration produced no fit")
+    alpha, rho, vol_of_vol = map(float, best.x)
+    fitted = _sabr_lognormal_vols(np.full_like(k, f), k, t, alpha, b, rho, vol_of_vol)
+    if not np.isfinite(fitted).all() or np.any(fitted <= 0):
+        raise ValueError("SABR fit is outside the positive-volatility approximation domain")
+    errors = fitted-market
+    return {
+        "method": "HAGAN_2002_LOGNORMAL_SABR_LEAST_SQUARES",
+        "forward": f, "ttm": t, "quotes": len(k),
+        "parameters": {"alpha": alpha, "beta": b, "rho": rho, "nu": vol_of_vol},
+        "root_mean_square_error": float(np.sqrt(np.mean(errors**2))),
+        "maximum_absolute_error": float(np.abs(errors).max()),
+        "fitted_implied_volatilities": fitted.tolist(),
+        "optimizer": {"converged": bool(best.success), "status": int(best.status),
+                      "message": str(best.message), "evaluations": int(best.nfev),
+                      "fixed_starts": attempts, "max_evaluations_per_start": 500},
+        "calibration_limits": "LOCAL_FIXED_BETA_FIT_NOT_GLOBAL_OR_ARBITRAGE_CONSTRAINED",
+        "classification": "MODEL_ESTIMATE",
+    }
 
 
 def variance_swap_strike(strikes, put_prices, call_prices, forward, rate, ttm) -> dict:
