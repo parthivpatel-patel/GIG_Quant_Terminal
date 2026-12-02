@@ -285,14 +285,23 @@ def watch_check(corpus: FinancialCorpus, watch: dict[str, Any], as_of: str) -> d
     return {**body, "record_id": digest(body)}
 
 
+def _investigation_finding(question: str, result: dict[str, Any]) -> dict[str, Any]:
+    """Reconstruct a finding from an immutable, pinned retrieval snapshot."""
+    return {"question": question, "snapshot_id": result["snapshot_id"], "answer": result["answer"],
+                         "answer_state": result["answer_state"], "answer_kind": "EXTRACTIVE_PASSAGE_ONLY",
+                         "citations": [{k: r[k] for k in ("document_id", "passage_id", "source_start", "source_end",
+                                                          "raw_sha256", "source_url", "score")} for r in result["rows"]],
+                         "parsed_mention_count": len(result["financial_nlp"]["facts"])}
+
+
 def investigate(
     corpus: FinancialCorpus, title: str, questions: list[str], as_of: str,
     *, director_binding: dict[str, str] | None = None,
 ) -> dict[str, Any] | None:
     """Run a bounded list of explicit questions and file one cited, replayable report."""
     if (not isinstance(title, str) or not 1 <= len(title) <= 256 or not isinstance(questions, list)
-            or not 1 <= len(questions) <= MAX_QUESTIONS or len(set(questions)) != len(questions)
-            or any(not isinstance(q, str) for q in questions)):
+            or not 1 <= len(questions) <= MAX_QUESTIONS
+            or any(not isinstance(q, str) for q in questions) or len(set(questions)) != len(questions)):
         raise ValueError("investigation requires a title and one to eight distinct questions")
     if director_binding is not None and (
         type(director_binding) is not dict
@@ -306,11 +315,7 @@ def investigate(
         result = corpus.search(question, as_of, limit=3, answer=True, extract_facts=True)
         if result is None:
             return None
-        findings.append({"question": question, "snapshot_id": result["snapshot_id"], "answer": result["answer"],
-                         "answer_state": result["answer_state"], "answer_kind": "EXTRACTIVE_PASSAGE_ONLY",
-                         "citations": [{k: r[k] for k in ("document_id", "passage_id", "source_start", "source_end",
-                                                          "raw_sha256", "source_url", "score")} for r in result["rows"]],
-                         "parsed_mention_count": len(result["financial_nlp"]["facts"])})
+        findings.append(_investigation_finding(question, result))
         cited.extend(r["document_id"] for r in result["rows"])
     reviewed = []
     for identity in sorted(set(cited)):
@@ -399,13 +404,14 @@ def replay(corpus: FinancialCorpus, record_id: str) -> dict[str, Any]:
     elif operation == "investigation":
         for finding in saved["findings"]:
             snapshot = corpus.replay(finding["snapshot_id"])
-            if snapshot["answer"] != finding["answer"] or snapshot["query"] != finding["question"]:
+            if snapshot["query"] != finding["question"] or _investigation_finding(finding["question"], snapshot) != finding:
                 raise ValueError("financial research replay changed")
         for reviewed in saved["documents_reviewed"]:
             if statements(corpus, reviewed["document_id"])["record_id"] != reviewed["statement_record_id"]:
                 raise ValueError("financial research replay changed")
-        again = investigate(corpus, saved["title"], saved["questions"], saved["as_of"],
-                            director_binding=saved.get("director_binding"))
+        # Replay only pinned snapshots; a later corpus admission must not resubmit
+        # live searches or save new records. Approval is a historical reference.
+        again = saved
     elif operation in ("transcript", "compare", "mention-diff", "entity-graph"):
         from gig.financial_intelligence import documents
 

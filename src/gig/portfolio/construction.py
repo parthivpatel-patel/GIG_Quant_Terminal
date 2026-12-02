@@ -76,8 +76,8 @@ def hierarchical_risk_parity(covariance) -> dict:
     """
     cov = _covariance(covariance)
     n = len(cov)
-    if n < 2:
-        raise ValueError("covariance must hold at least 2 assets")
+    if not 2 <= n <= MAX_ASSETS:
+        raise ValueError("covariance must hold 2 to 64 assets")
     sd = np.sqrt(np.diag(cov))
     distance = np.sqrt(.5*(1-np.clip(cov/np.outer(sd, sd), -1, 1)))
     np.fill_diagonal(distance, 0.)
@@ -149,8 +149,8 @@ def efficient_frontier(expected_returns, covariance, *, points: int = 11, max_we
     """Long-only fully invested minimum-variance portfolios across attainable returns."""
     cov = _covariance(covariance)
     n = len(cov)
-    if n < 2:
-        raise ValueError("covariance must hold at least 2 assets")
+    if not 2 <= n <= MAX_ASSETS:
+        raise ValueError("covariance must hold 2 to 64 assets")
     mu = checks.array(expected_returns, "expected_returns", dimensions=1, maximum=MAX_ASSETS)
     if mu.shape != (n,):
         raise ValueError("expected_returns must hold one value per asset")
@@ -195,8 +195,8 @@ def factor_neutral(covariance, factor_exposures, *, factor_targets=None, max_wei
     """Long-only minimum-variance weights under exact, caller-supplied factor targets."""
     cov = _covariance(covariance)
     n = len(cov)
-    if n < 2:
-        raise ValueError("covariance must hold at least 2 assets")
+    if not 2 <= n <= MAX_ASSETS:
+        raise ValueError("covariance must hold 2 to 64 assets")
     cap = _cap(max_weight, n)
     exposures = checks.array(factor_exposures, "factor_exposures", dimensions=2,
                              maximum=MAX_ASSETS*MAX_FACTORS)

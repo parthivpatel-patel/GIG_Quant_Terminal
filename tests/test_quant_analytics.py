@@ -672,7 +672,7 @@ class AllocationRegistryTests(unittest.TestCase):
         self.assertAlmostEqual(drawdown["max_drawdown"], wealth[1]/wealth[0]-1)
         self.assertAlmostEqual(drawdown["current_drawdown"], wealth[-1]/wealth[0]-1)
         self.assertEqual((drawdown["max_duration_observations"], drawdown["current_duration_observations"]), (2, 2))
-        self.assertEqual(len(ANALYSES), 37)
+        self.assertEqual(len(ANALYSES), 40)
 
 
 class RegistryHTTPTests(unittest.IsolatedAsyncioTestCase):

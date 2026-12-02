@@ -1195,6 +1195,15 @@ class StrategyTests(unittest.TestCase):
                 "factor_attribution": True,
             })
 
+    def test_schedule_attribution_rejects_silent_integer_coercion(self):
+        for invalid in (True, 5.9, "5", float("nan"), 0, 253):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "attribution_horizon_bars"):
+                self.strategies.schedule({
+                    "action": "watch", "cadence_seconds": 3600, "max_ticks": 1,
+                    "now": self.now, "request": {"signal_ids": [self.screen["signal_id"]]},
+                    "factor_attribution": True, "attribution_horizon_bars": invalid,
+                })
+
     def test_schedule_ticks_attach_factor_rebalance_and_materialize(self):
         first_signal_id = self.screen["signal_id"]
         signal_doc = SignalWorkspace(self.base).load(first_signal_id)

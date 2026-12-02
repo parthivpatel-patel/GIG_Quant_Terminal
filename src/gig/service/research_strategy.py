@@ -1051,9 +1051,9 @@ class ResearchStrategyWorkspace:
             if horizon_raw is None:
                 raise ValueError(
                     "factor_attribution requires attribution_horizon_bars or horizon_bars")
-            attr_horizon = int(horizon_raw)
-            if not 1 <= attr_horizon <= 252:
-                raise ValueError("attribution_horizon_bars must lie between 1 and 252")
+            from gig.checks import integer
+
+            attr_horizon = integer(horizon_raw, "attribution_horizon_bars", 1, 252)
             attribution_request = {"horizon_bars": attr_horizon}
             for key in ("n_factors", "min_obs", "lookback", "shrinkage", "annualization"):
                 if key in fields:

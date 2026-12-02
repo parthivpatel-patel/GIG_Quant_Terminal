@@ -194,7 +194,7 @@ def _sabr_lognormal_vols(forward: np.ndarray, strikes: np.ndarray, ttm: float,
     log_ratio = np.log(forward/strikes)
     fk_power = np.exp(.5*one_minus_beta*log_fk)
     z = (nu/alpha)*fk_power*log_ratio
-    x_z = np.log((np.sqrt(1.-2.*rho*z+z*z)+z-rho)/(1.-rho))
+    x_z = np.arcsinh((z-rho)/math.sqrt(1.-rho*rho))+np.arctanh(rho)
     z_over_x = np.ones_like(z)
     away_from_atm = np.abs(z) > 1e-8
     z_over_x[away_from_atm] = z[away_from_atm]/x_z[away_from_atm]
@@ -241,10 +241,10 @@ def fit_sabr(forward, strikes, implied_volatilities, ttm, *, beta=.5) -> dict:
                 start, bounds=(lower, upper), max_nfev=500,
             )
             attempts += 1
-            if best is None or fit.cost < best.cost:
+            if fit.success and np.isfinite(fit.x).all() and math.isfinite(fit.cost) and (best is None or fit.cost < best.cost):
                 best = fit
     if best is None:
-        raise RuntimeError("SABR calibration produced no fit")
+        raise ValueError("SABR calibration did not converge within its nine bounded starts")
     alpha, rho, vol_of_vol = map(float, best.x)
     fitted = _sabr_lognormal_vols(np.full_like(k, f), k, t, alpha, b, rho, vol_of_vol)
     if not np.isfinite(fitted).all() or np.any(fitted <= 0):
