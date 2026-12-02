@@ -1,0 +1,45 @@
+{
+  "reference_source_commit": "2e18f4ecece38e1a71a4c39bf73069bcc2447655",
+  "candidate_module_sha256": "5118755ab4691137a0c00baf6563fe49f2b299e96d50ba67fc5d46b2be37508f",
+  "python": "3.12.14",
+  "architecture": "x86_64",
+  "reference_1000": {
+    "rows_per_side": 1000,
+    "median_seconds": 0.24037402700014354,
+    "raw_seconds": [
+      0.27915965899956063,
+      0.24037402700014354,
+      0.2277771640001447
+    ],
+    "python_tracked_peak_bytes": 17781408,
+    "fixture": "AUTHORED_SYNTHETIC_DENSE_AMBIGUITY"
+  },
+  "candidate_1000": {
+    "rows_per_side": 1000,
+    "median_seconds": 0.0012700160004897043,
+    "raw_seconds": [
+      0.001371600000311446,
+      0.001194112999655772,
+      0.0012700160004897043
+    ],
+    "python_tracked_peak_bytes": 128016,
+    "fixture": "AUTHORED_SYNTHETIC_DENSE_AMBIGUITY"
+  },
+  "candidate_5000": {
+    "rows_per_side": 5000,
+    "median_seconds": 0.006484546000137925,
+    "raw_seconds": [
+      0.006809837000218977,
+      0.006390794999788341,
+      0.006484546000137925
+    ],
+    "python_tracked_peak_bytes": 758200,
+    "fixture": "AUTHORED_SYNTHETIC_DENSE_AMBIGUITY"
+  },
+  "limitations": [
+    "Matching stage only; participation scanning and complete HTTP latency are not benchmarked",
+    "Python allocator tracing excludes untracked native allocations",
+    "Single host CPU measurements are not a universal latency guarantee",
+    "All inputs are authored synthetic ambiguity fixtures, not observed executions"
+  ]
+}
