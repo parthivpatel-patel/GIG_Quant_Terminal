@@ -28,6 +28,7 @@ RESEARCH = {
                      "Cited mention differences; parsed text, not verified restatements"),
     "entity-graph": ({"document_ids"}, {"nlp_profile"},
                      "Lexical entity co-mention graph; not issuer resolution or supply-chain truth"),
+    "investigation-source-review": ({"record_id"}, set(), "Saved investigation source-grounding review; byte bindings, not truth"),
     "research-replay": ({"record_id"}, set(), "Saved financial research record replay"),
 }
 
@@ -129,6 +130,8 @@ class FinancialIntelligenceWorkspace:
                 data = research.watch_create(self.corpus, payload["query"], payload["as_of"], **options)
             elif operation == "watch-check":
                 data = research.watch_check(self.corpus, research.load(self.corpus, payload["watch_id"]), payload["as_of"])
+            elif operation == "investigation-source-review":
+                data = research.review_investigation(self.corpus, payload["record_id"])
             elif operation == "investigate":
                 binding = None
                 if "director_objective_id" in options:

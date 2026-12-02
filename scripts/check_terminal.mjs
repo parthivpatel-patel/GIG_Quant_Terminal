@@ -819,4 +819,9 @@ checked("Every journal workflow action is offered in the terminal menu", () => {
   assert(match, "Journal action registry must be readable");
   for (const kind of JSON.parse(match[1])) assert(html.includes(`value="${kind}"`), `Missing journal menu action ${kind}`);
 });
+checked("Every financial research action is offered in the terminal menu", () => {
+  const match = source.match(/const financialResearchKinds = (\[[^;]+\]);/);
+  assert(match, "Financial research registry must be readable");
+  for (const kind of JSON.parse(match[1])) assert(html.includes(`value="${kind}"`), `Missing financial research menu action ${kind}`);
+});
 console.log(`Verified ${checks} frontend smoke checks. This Node DOM stub does not establish browser rendering, accessibility conformance, or visual QA.`);
