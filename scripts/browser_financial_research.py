@@ -115,6 +115,18 @@ def main():
         status, replay, summary = run("record-replay", {"record_id": data["record_id"]})
         check("saved investigation replays after reload", status == 200 and replay["data"]["replay_state"] == "REPRODUCED_FROM_PINNED_INPUTS"
               and replay["data"]["findings"] == data["findings"] and "REPRODUCED_FROM_PINNED_INPUTS" in summary)
+        status, reviewed, _ = run("source-review")
+        reviewed_data = reviewed.get("data") or {}
+        check("source review binds the saved investigation and preserves unanswered questions", status == 200
+              and reviewed_data["parent_record_id"] == data["record_id"]
+              and reviewed_data["review_state"] == "INCONCLUSIVE_UNANSWERED_QUESTIONS"
+              and reviewed_data["content_truth_state"] == "UNKNOWN"
+              and reviewed_data["confidence"] is None and not reviewed_data["certified"])
+        check("review does not replace the investigation handoff", select("source-review")["record_id"] == data["record_id"])
+        status, reviewed_replay, _ = run("record-replay", {"record_id": reviewed_data["record_id"]})
+        check("saved source review replays exactly", status == 200
+              and reviewed_replay["data"]["record_id"] == reviewed_data["record_id"]
+              and reviewed_replay["data"]["rows"] == reviewed_data["rows"])
         status, call, _ = run("call")
         check("authored call transcript admitted as synthetic exact text lines", status == 200
               and call["data"]["classification"] == "SYNTHETIC" and call["data"]["metadata"]["normalization"] == "EXACT_UTF8_LINES")

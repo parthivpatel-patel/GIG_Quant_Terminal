@@ -344,6 +344,51 @@ def investigate(
     return {**body, "record_id": digest(body)}
 
 
+def review_investigation(corpus: FinancialCorpus, record_id: str) -> dict[str, Any]:
+    """Bounded source-grounding review; not an external or financial-truth audit."""
+    from gig.financial_intelligence.citations import verify_citation
+
+    parent = load(corpus, record_id)
+    findings = parent.get("findings")
+    if (parent.get("operation") != "investigation" or not isinstance(findings, list)
+            or not 1 <= len(findings) <= MAX_QUESTIONS
+            or any(not isinstance(f, dict) or not isinstance(f.get("citations"), list)
+                   or len(f["citations"]) > 3 for f in findings)):
+        raise ValueError("source review requires a bounded saved investigation")
+    # Validate complete findings against their pinned snapshots before reviewing
+    # original byte ranges through the separate citation-verification boundary.
+    replay(corpus, record_id)
+    rows = []
+    for finding in findings:
+        proofs = []
+        for citation in finding["citations"]:
+            verified = verify_citation(corpus, finding["snapshot_id"], citation["passage_id"])
+            proofs.append({k: verified[k] for k in (
+                "verification_id", "passage_id", "document_id", "source_bytes_sha256", "quoted_bytes_sha256",
+                "source_start", "source_end", "normalization", "direct_text_byte_match", "verifier_code_sha256")})
+        covered = finding["answer_state"] == "AVAILABLE" and bool(proofs)
+        rows.append({"question": finding["question"], "snapshot_id": finding["snapshot_id"],
+                     "answer_state": finding["answer_state"], "verified_citation_count": len(proofs),
+                     "coverage_state": "PINNED_SOURCE_BINDINGS_VERIFIED" if covered else "UNAVAILABLE_NO_CITED_ANSWER",
+                     "citation_proofs": proofs})
+    covered_count = sum(row["coverage_state"] == "PINNED_SOURCE_BINDINGS_VERIFIED" for row in rows)
+    body = {"implementation": IMPLEMENTATION, "operation": "investigation-source-review",
+            "review_protocol": "gig.financial-source-review.v1", "parent_record_id": parent["record_id"],
+            "as_of": parent["as_of"], "classification": parent["classification"], "rows": rows,
+            "review_scope": "PINNED_QUERY_AND_ORIGINAL_BYTES_ONLY",
+            "review_state": "SOURCE_BINDINGS_VERIFIED" if covered_count == len(rows) else "INCONCLUSIVE_UNANSWERED_QUESTIONS",
+            "questions_reviewed": len(rows), "questions_with_cited_answers": covered_count,
+            "verified_citation_count": sum(row["verified_citation_count"] for row in rows),
+            "maximum_citation_checks": 24, "content_truth_state": "UNKNOWN", "source_authenticity_state": "UNKNOWN",
+            "confidence": None, "confidence_state": "UNAVAILABLE", "signature_state": "UNSIGNED_LOCAL_HASH_CHECK",
+            "approval_scope": "REVIEW_ONLY_NO_NEW_RESEARCH_OR_TRADING_AUTHORITY", "certified": False,
+            "trading_approved": False, "generative_state": "UNAVAILABLE",
+            "limitations": ["Byte/query binding is not source authenticity, legal rights, financial truth or economic validation",
+                            "Unanswered questions remain inconclusive; citation counts are not confidence",
+                            "This bounded deterministic source review is not an independent human or external audit"]}
+    return {**body, "record_id": digest(body)}
+
+
 def save(corpus: FinancialCorpus, record: dict[str, Any]) -> dict[str, Any]:
     """Persist one immutable research record under its content hash."""
     body = {k: v for k, v in record.items() if k != "record_id"}
@@ -412,6 +457,8 @@ def replay(corpus: FinancialCorpus, record_id: str) -> dict[str, Any]:
         # Replay only pinned snapshots; a later corpus admission must not resubmit
         # live searches or save new records. Approval is a historical reference.
         again = saved
+    elif operation == "investigation-source-review":
+        again = review_investigation(corpus, saved["parent_record_id"])
     elif operation in ("transcript", "compare", "mention-diff", "entity-graph"):
         from gig.financial_intelligence import documents
 
