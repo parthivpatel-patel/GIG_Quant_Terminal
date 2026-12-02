@@ -17,6 +17,7 @@ import numpy as np
 import pandas as pd
 
 from gig.artifacts import write_immutable
+from gig.checks import integer
 from gig.data.validated import PointInTimeStore
 from gig.research.model_pipeline import sha256
 from gig.risk.analytics import portfolio_risk
@@ -969,21 +970,15 @@ class ResearchStrategyWorkspace:
         action = fields["action"]
         if action not in _SCHEDULE_ACTIONS:
             raise ValueError("schedule action must be cycle or watch")
-        cadence = int(fields["cadence_seconds"])
-        if not 60 <= cadence <= 86_400:
-            raise ValueError("cadence_seconds must lie between 60 and 86400")
-        maximum = int(fields.get("max_ticks", 32))
-        if not 1 <= maximum <= 128:
-            raise ValueError("max_ticks must lie between 1 and 128")
+        cadence = integer(fields["cadence_seconds"], "cadence_seconds", 60, 86_400)
+        maximum = integer(fields.get("max_ticks", 32), "max_ticks", 1, 128)
         request = fields["request"]
         if not isinstance(request, dict) or "now" in request:
             raise ValueError("schedule request must be an object without a now clock")
         do_exit = fields.get("exit_eval", False)
         if not isinstance(do_exit, bool):
             raise ValueError("exit_eval must be a boolean")
-        feedback_every = int(fields.get("feedback_every_n_ticks", 0))
-        if not 0 <= feedback_every <= 32:
-            raise ValueError("feedback_every_n_ticks must lie between 0 and 32")
+        feedback_every = integer(fields.get("feedback_every_n_ticks", 0), "feedback_every_n_ticks", 0, 32)
         if feedback_every and not do_exit:
             raise ValueError("feedback_every_n_ticks requires exit_eval")
         exit_request = None
@@ -995,9 +990,7 @@ class ResearchStrategyWorkspace:
             take = _positive(fields["take_profit_pct"], "take_profit_pct")
             if stop > Decimal("1") or take > Decimal("5"):
                 raise ValueError("stop_loss_pct or take_profit_pct exceeds the research bound")
-            horizon = int(fields["horizon_bars"])
-            if not 1 <= horizon <= 252:
-                raise ValueError("horizon_bars must lie between 1 and 252")
+            horizon = integer(fields["horizon_bars"], "horizon_bars", 1, 252)
             exit_request = {
                 "stop_loss_pct": str(stop),
                 "take_profit_pct": str(take),
@@ -1051,8 +1044,6 @@ class ResearchStrategyWorkspace:
             if horizon_raw is None:
                 raise ValueError(
                     "factor_attribution requires attribution_horizon_bars or horizon_bars")
-            from gig.checks import integer
-
             attr_horizon = integer(horizon_raw, "attribution_horizon_bars", 1, 252)
             attribution_request = {"horizon_bars": attr_horizon}
             for key in ("n_factors", "min_obs", "lookback", "shrinkage", "annualization"):
