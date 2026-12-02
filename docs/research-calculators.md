@@ -130,3 +130,5 @@ inputs and does not reread the options run.
 - `fractional-kelly` is a small-return Gaussian approximation. Name and gross
   caps change that result, and shorting is off unless requested.
 - `drawdown` compounds the supplied arithmetic returns. It is not a forecast.
+
+Saved-options Dupire binding requires every admitted European CALL to form an exact rectangular log-forward grid (3–64 expiries,5–64 coordinates). It never rounds strikes, interpolates missing observations or reports modeled local volatility as an observed quote. All grid contract IDs and the source snapshot are retained; replay uses pinned IV-derived variances without rereading options. Sparse/ambiguous/invalid grids and caller overrides are refused.
