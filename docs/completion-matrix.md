@@ -496,3 +496,21 @@ caller-supplied inputs only and change no requirement row above: broker
 authorization, observed option quotes, data entitlements and observed alpha
 remain as stated there.
 
+
+## December 2 integrated recovery and connected research workflows
+
+Recovered the five Copilot branches and scheduled PCA attribution through PR #63,
+merged at `ebac490d2674177173c3e75e6534feaf900ce441`: exact-source Python3.11/3.12
+regression1,535passed/12skipped,83.96%coverage; isolated NGBoost references pass.
+Follow-on PRs #64–#67 connect named factor constraints to persisted covariance,
+Dupire to exact admitted options grids, measured Heston pricing-work limits, and
+strict schedule-budget admission before persistence. Their combined candidate
+passes25focused tests/51subtests,321Node checks and the configured typed boundaries.
+Individual real Chromium159workflows pass106factor/102local-vol checks; final
+combined regression/browser/publication status and exact hashes belong to the
+release PR evidence. Separate installed wheels match all271packaged files.
+Factor knowledge time/model identity remain UNKNOWN; local volatility is modeled,
+not an observed print. Replay preserves pinned inputs and original source text.
+No broker activity, economic validation, production promotion or certification.
+Docker daemon observation unavailable; physicalARM64/Ampere unverified;
+Family34blocked;fully_funded_certified=false;T4_NOT_CERTIFIED;§139UNSUPPLIED.
