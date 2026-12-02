@@ -28,6 +28,10 @@ record and is not upgraded. **Allocate from saved covariance** runs
 `hierarchical-risk-parity` or `maximum-diversification` on the covariance
 inside a saved Ledoit-Wolf record and pins that matrix. The weights remain
 a research estimate. `POST /api/v1/analytics/<kind>` still reads no dataset.
+`heston-calibration` can bind 8–24 explicitly selected contract IDs from a
+saved options run. It pins only admitted European quote midpoints, synchronous
+spot, and the run's rate and dividend assumptions; replay uses the pinned
+inputs and does not reread the options run.
 
 | Kind | Method | Independent reference in `tests/test_quant_analytics.py` |
 | --- | --- | --- |
@@ -35,6 +39,7 @@ a research estimate. `POST /api/v1/analytics/<kind>` still reads no dataset.
 | `hierarchical-risk-parity` | Lopez de Prado (2016): single linkage, leaf order, recursive bisection | the published quasi-diagonal and recursion, written separately |
 | `minimum-cvar` | Rockafellar-Uryasev linear program, long-only, weight cap, optional return floor | two-asset grid over the definition |
 | `efficient-frontier` | long-only minimum variance across attainable returns | closed-form two-fund weights; one-dimensional scan under a cap |
+| `factor-neutral` | long-only minimum variance under exact caller-supplied factor targets | three-asset closed form; infeasible and redundant constraints are refused |
 | `parametric-var` | normal VaR and expected shortfall with Euler components | quadrature of the quantile function; finite-difference marginal |
 | `cornish-fisher-var` | fourth-order Cornish-Fisher quantile | SciPy moments and the written-out expansion |
 | `historical-var-components` | scenario VaR, expected shortfall and per-asset tail shares | the tail-loss definition minimized over every sample loss |
@@ -46,6 +51,8 @@ a research estimate. `POST /api/v1/analytics/<kind>` still reads no dataset.
 | `american-option` | Cox-Ross-Rubinstein tree with early exercise | a plain recursion; Hull's five-step put (4.49); put-call symmetry |
 | `option-greeks-advanced` | closed-form vanna, volga, charm, speed, zomma | finite differences of the existing Black-Scholes kernel |
 | `svi-smile` | raw SVI least squares, butterfly function, wing slopes, implied density | recovery of generating parameters; a published arbitrage example |
+| `dupire-local-vol` | Dupire local volatility from a total-variance grid with nonuniform second-order differences | constant-volatility recovery and an independent quadratic-surface reference |
+| `sabr-smile` | Hagan lognormal SABR least squares with fixed beta | independent scalar Hagan reference; synthetic-slice recovery and ATM limit |
 | `variance-swap` | discrete log-contract replication | flat-volatility Black-Scholes strip |
 | `backtest-overfitting` | combinatorially symmetric cross-validation | direct enumeration of every split |
 | `track-record-length` | minimum track record length | inversion of the existing probabilistic Sharpe ratio |
@@ -53,6 +60,7 @@ a research estimate. `POST /api/v1/analytics/<kind>` still reads no dataset.
 | `trade-bars` | time, tick, volume and dollar bars from ordered prints | pandas group-by; conservation of prints |
 | `bar-quality` | structural errors and statistical warnings for a bar series | one planted defect of each kind |
 | `heston-option` | Heston (1993) European value, one Fourier integral | Black-Scholes limit as the variance of variance vanishes; seeded full-truncation Monte Carlo |
+| `heston-calibration` | bounded five-parameter least-squares price fit with a fixed 60-evaluation budget | recovery of five generating parameters from a synthetic multi-strike, multi-expiry Heston strip |
 | `barrier-option` | Reiner-Rubinstein single barrier; Broadie-Glasserman-Kou discrete shift | Brownian-bridge Monte Carlo for every up/down, in/out, call/put branch |
 | `option-strategy` | exact piecewise-linear expiry profit | hand-computed bull call spread, covered call and long call |
 | `conditional-stress` | zero-mean joint-normal shock propagation | two-asset regression formula and a chi-squared tail probability |
@@ -76,6 +84,12 @@ a research estimate. `POST /api/v1/analytics/<kind>` still reads no dataset.
 - `svi-smile` is a local fit from 27 fixed starts. It reports butterfly
   arbitrage; it does not constrain the fit to be free of it, and it does not
   check calendar arbitrage across expiries.
+- `dupire-local-vol` reports only interior grid points. Calendar-decreasing
+  total variance or a nonpositive butterfly-density factor is refused; no
+  interpolation or extrapolation is performed.
+- `sabr-smile` fits one expiry from caller-supplied implied volatilities with
+  beta fixed. Its bounded local fit does not check arbitrage across strikes or
+  expiries; saved-options binding uses admitted calls from one expiry only.
 - `american-option` supports a continuous dividend yield only.
 - `variance-swap` is biased by coarse strike spacing and truncated wings; the
   share of the two edge strikes is reported.
@@ -86,6 +100,10 @@ a research estimate. `POST /api/v1/analytics/<kind>` still reads no dataset.
   multiple-testing correction.
 - `heston-option` integrates caller-supplied parameters. It does not calibrate
   them, and a failed integral is refused rather than returned.
+- `heston-calibration` fits one underlying's caller-supplied European prices.
+  It requires at least five strikes and three maturities, reports fit errors
+  rather than market performance, does not enforce the Feller condition, and
+  rejects nonconvergent fits.
 - `barrier-option` has constant volatility, one barrier and no rebate. Discrete
   monitoring uses a barrier shift, not an exact discrete-barrier price.
 - `option-strategy` values one shared expiry only. It is not a mark-to-market.
@@ -96,6 +114,9 @@ a research estimate. `POST /api/v1/analytics/<kind>` still reads no dataset.
 - `cost-aware-rebalance`, `maximum-diversification` and `tracking-portfolio`
   are long-only and fully invested. A solution is returned only after its
   optimality conditions have been re-checked.
+- `factor-neutral` uses the caller's exposure matrix and targets exactly. It
+  refuses infeasible long-only targets, weight caps, and linearly dependent
+  constraints; it does not estimate exposures or relax neutrality.
 - `stationary-bootstrap` resamples the supplied series. The interval is not a
   hypothesis test and does not correct for having tried other series.
 - `roll-spread` needs a negative autocovariance. A trend is reported as not

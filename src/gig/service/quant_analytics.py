@@ -43,6 +43,16 @@ _RETURNS = [[.012, .008, -.004, .001], [-.02, -.031, .006, .002], [.007, .011, .
 _SERIES = [row[0] for row in _RETURNS]+[.005, -.013, .008, -.021, .01, .003, -.007, .016, -.002, .004, -.035, .012]
 _SMILE_K = [-.4, -.3, -.2, -.1, 0., .1, .2, .3, .4]
 _SMILE_W = [.0854, .0721, .0592, .0472, .0378, .0338, .0352, .0392, .0441]
+_LOCAL_VOL_K = [-.4, -.2, 0., .2, .4]
+_LOCAL_VOL_EXPIRIES = [.25, .5, 1.]
+_LOCAL_VOL_VARIANCE = [[.04*expiry for _ in _LOCAL_VOL_K] for expiry in _LOCAL_VOL_EXPIRIES]
+_SABR_FORWARD, _SABR_TTM, _SABR_BETA = 100., .75, .6
+_SABR_STRIKES = [75., 85., 90., 95., 100., 105., 110., 120., 130.]
+# GIG-authored Hagan synthetic slice, fixed as input data so generated assets
+# do not depend on platform/library last-bit differences. Not observed quotes.
+_SABR_VOLS = [.08285466391622676, .06210181870307818, .052183554059475605,
+              .042808216276399635, .03537961901289974, .033741892061686395,
+              .037439733297025844, .047935864430108506, .057930054941382085]
 # Black-Scholes values at 25% volatility, spot 100, rate 3%, six months: a synthetic strip.
 _STRIKES = [60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160]
 _PUTS = [.0057, .094, .644, 2.4509, 6.2715, 12.2609, 19.9803, 28.7972, 38.1977, 47.8689, 57.6531]
@@ -80,6 +90,14 @@ ANALYSES = _declare(
              "Minimum-variance portfolios across attainable returns under a weight cap. Expected returns are "
              "your assumptions, not forecast evidence." + RESEARCH_ONLY,
              {"expected_returns": [.08, .1, .05, .03], "covariance": _COV, "points": 6, "max_weight": .7}),
+    Analysis("factor-neutral", "Factor-neutral allocation", construction.factor_neutral,
+             ("covariance", "factor_exposures"), ("factor_targets", "max_weight"),
+             (("Portfolio volatility", "volatility"), ("Maximum factor residual", "max_absolute_factor_residual")),
+             "Long-only minimum variance under exact caller-supplied factor targets. Infeasible targets are refused, "
+             "not relaxed or replaced with a guessed target. The example is authored synthetic input, not market data."
+             + RESEARCH_ONLY,
+             {"covariance": [[.01, 0., 0.], [0., .04, 0.], [0., 0., .09]],
+              "factor_exposures": [[1.], [-1.], [0.]]}),
     Analysis("parametric-var", "Parametric VaR and components", var_models.parametric, ("weights", "covariance"),
              ("mean", "confidence", "horizon"), (("Value at risk", "var"), ("Expected shortfall", "expected_shortfall")),
              "Normal value at risk and expected shortfall with per-asset components that sum to the total. "
@@ -151,6 +169,21 @@ ANALYSES = _declare(
              "Fit one expiry's total implied variance with raw SVI, then check the butterfly condition, wing slopes "
              "and implied density. A local fit; not an arbitrage-constrained calibration." + RESEARCH_ONLY,
              {"log_moneyness": _SMILE_K, "total_variance": _SMILE_W}),
+    Analysis("dupire-local-vol", "Dupire local volatility", option_models.dupire_local_vol,
+             ("expiries", "log_moneyness", "total_variance"), (),
+             (("Interior grid points", "interior_points"),),
+             "Derive local volatility on a supplied total-variance grid using second-order nonuniform "
+             "differences. Calendar-decreasing or butterfly-negative interiors are refused; no interpolation." +
+             RESEARCH_ONLY,
+             {"expiries": _LOCAL_VOL_EXPIRIES, "log_moneyness": _LOCAL_VOL_K,
+              "total_variance": _LOCAL_VOL_VARIANCE}),
+    Analysis("sabr-smile", "SABR smile calibration", option_models.fit_sabr,
+             ("forward", "strikes", "implied_volatilities", "ttm"), ("beta",),
+             (("Fit error (RMSE)", "root_mean_square_error"),),
+             "Fit Hagan lognormal SABR alpha/rho/nu to one caller-supplied volatility slice with beta fixed. "
+             "Deterministic bounded local least squares; no market quotes or allocation approval." + RESEARCH_ONLY,
+             {"forward": _SABR_FORWARD, "strikes": _SABR_STRIKES,
+              "implied_volatilities": _SABR_VOLS, "ttm": _SABR_TTM, "beta": _SABR_BETA}),
     Analysis("variance-swap", "Variance swap replication", option_models.variance_swap_strike,
              ("strikes", "put_prices", "call_prices", "forward", "rate", "ttm"), (),
              (("Fair volatility", "fair_volatility"), ("Fair variance", "fair_variance")),
@@ -193,6 +226,25 @@ ANALYSES = _declare(
              "that matches it. Parameters are yours; nothing is calibrated to a quote." + RESEARCH_ONLY,
              {"spot": 100, "strike": 100, "rate": .03, "div": .01, "ttm": .5, "call": True, "initial_variance": .04,
               "mean_reversion": 2, "long_run_variance": .04, "vol_of_variance": .3, "correlation": -.5}),
+    Analysis("heston-calibration", "Heston parameter calibration", exotics.calibrate_heston, ("spot", "quotes"),
+             ("rate", "div"), (("RMS price error", "rms_price_error"), ("Quotes fitted", "quotes_used")),
+             "Bounded five-parameter Heston price fit to one caller-supplied underlying strip spanning at least five "
+             "strikes and three maturities. Example prices are synthetic model outputs, not market observations."
+             + RESEARCH_ONLY,
+             {"spot": 100, "rate": .02, "div": .01, "quotes": [
+                 {"strike": 80, "ttm": .25, "call": True, "price": 20.337075036806695},
+                 {"strike": 90, "ttm": .25, "call": True, "price": 11.213590385630718},
+                 {"strike": 100, "ttm": .25, "call": True, "price": 4.138000569448723},
+                 {"strike": 110, "ttm": .25, "call": True, "price": .7574228081659198},
+                 {"strike": 80, "ttm": .75, "call": True, "price": 21.84514592162691},
+                 {"strike": 90, "ttm": .75, "call": True, "price": 13.863001986296998},
+                 {"strike": 100, "ttm": .75, "call": True, "price": 7.503582386837117},
+                 {"strike": 110, "ttm": .75, "call": True, "price": 3.3091059551594784},
+                 {"strike": 120, "ttm": .75, "call": True, "price": 1.197010595120325},
+                 {"strike": 90, "ttm": 1.5, "call": True, "price": 16.918171781913887},
+                 {"strike": 100, "ttm": 1.5, "call": True, "price": 11.083848808409895},
+                 {"strike": 110, "ttm": 1.5, "call": True, "price": 6.707560949638622},
+                 {"strike": 120, "ttm": 1.5, "call": True, "price": 3.7529654156883474}]}),
     Analysis("barrier-option", "Barrier option", exotics.barrier, ("spot", "strike", "barrier_level", "direction", "knock"),
              ("rate", "div", "vol", "ttm", "call", "monitoring_dates"),
              (("Price", "price"), ("Knock-in value", "knock_in"), ("Knock-out value", "knock_out")),

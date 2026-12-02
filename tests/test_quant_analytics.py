@@ -149,6 +149,23 @@ class PortfolioConstructionTests(unittest.TestCase):
                     best = min(best, math.sqrt(w @ cov @ w))
             self.assertAlmostEqual(point["volatility"], best, places=7)
 
+    def test_factor_neutral_matches_closed_form_and_refuses_infeasible_targets(self):
+        covariance = np.diag([1., 4., 9.]).tolist()
+        exposures = [[1.], [-1.], [0.]]
+        result = construction.factor_neutral(covariance, exposures)
+        np.testing.assert_allclose(result["weights"], [18/41, 18/41, 5/41], atol=1e-8)
+        np.testing.assert_allclose(result["factor_exposures"], [0.], atol=1e-9)
+        self.assertAlmostEqual(result["volatility"], math.sqrt(9-324/41), places=8)
+        self.assertFalse(result["trading_approved"])
+        scaled = construction.factor_neutral(covariance, [[1e-8], [-1e-8], [0.]])
+        np.testing.assert_allclose(scaled["weights"], result["weights"], atol=1e-8)
+        with self.assertRaisesRegex(ValueError, "infeasible"):
+            construction.factor_neutral(covariance, [[1.], [2.], [3.]])
+        with self.assertRaisesRegex(ValueError, "linearly independent"):
+            construction.factor_neutral(covariance, [[1.], [1.], [1.]])
+        with self.assertRaises(ValueError):
+            construction.factor_neutral(covariance, [[1.], [True], [0.]])
+
 
 class RiskTests(unittest.TestCase):
     def test_parametric_components_sum_and_match_quadrature(self):
@@ -385,6 +402,97 @@ class OptionModelTests(unittest.TestCase):
         self.assertFalse(bad["butterfly_arbitrage_free_on_grid"])
         self.assertFalse(models.svi_diagnostics(dict(a=-.05, b=.1, rho=0., m=0., sigma=.1))["butterfly_arbitrage_free_on_grid"])
 
+    def test_dupire_local_vol_recovers_flat_and_quadratic_total_variance_surfaces(self):
+        expiries = [.2, .45, .9, 1.8]
+        log_moneyness = [-.5, -.25, 0., .25, .5]
+        sigma, curvature = .2, .015
+        total_variance = [
+            [ttm*(sigma**2+curvature*k**2) for k in log_moneyness]
+            for ttm in expiries
+        ]
+        result = models.dupire_local_vol(expiries, log_moneyness, total_variance)
+        self.assertEqual(result["interior_points"], 6)
+        self.assertTrue(result["calendar_variance_increasing"])
+        self.assertTrue(result["butterfly_density_positive_on_interior"])
+        for point in result["points"]:
+            ttm, k = point["ttm"], point["log_forward_moneyness"]
+            variance = ttm*(sigma**2+curvature*k**2)
+            first = 2*curvature*ttm*k
+            second = 2*curvature*ttm
+            density = ((1-k*first/(2*variance))**2
+                       -first**2/4*(1/variance+.25)+second/2)
+            expected = math.sqrt((sigma**2+curvature*k**2)/density)
+            self.assertAlmostEqual(point["local_volatility"], expected, places=12)
+
+        flat = models.dupire_local_vol(
+            [.25, .5, 1.], [-.4, -.2, 0., .2, .4],
+            [[.22**2*ttm]*5 for ttm in (.25, .5, 1.)])
+        self.assertTrue(all(abs(point["local_volatility"]-.22) < 1e-12
+                            for point in flat["points"]))
+
+    def test_dupire_refuses_calendar_or_butterfly_arbitrage_and_malformed_grids(self):
+        k = [-.1, -.05, 0., .05, .1]
+        with self.assertRaisesRegex(ValueError, "increase strictly with expiry"):
+            models.dupire_local_vol([.5, 1., 1.5], k, [[.04]*5, [.03]*5, [.05]*5])
+        nonconvex = [[ttm*(.05-2*k_value**2) for k_value in k] for ttm in (.5, 1., 1.5)]
+        with self.assertRaisesRegex(ValueError, "butterfly-density factor"):
+            models.dupire_local_vol([.5, 1., 1.5], k, nonconvex)
+        with self.assertRaises(ValueError):
+            models.dupire_local_vol([.5, 1., 1.], k, [[.02]*5]*3)
+        with self.assertRaises(ValueError):
+            models.dupire_local_vol([.5, 1., 1.5], k, [[.02]*4]*3)
+    def test_sabr_volatility_and_fit_match_an_independent_hagan_reference(self):
+        def reference(forward, strike, ttm, alpha, beta, rho, nu):
+            one_minus_beta = 1-beta
+            log_ratio = math.log(forward/strike)
+            fk_power = (forward*strike)**(one_minus_beta/2)
+            z = nu/alpha*fk_power*log_ratio
+            ratio = 1.
+            if abs(z) > 1e-8:
+                x_z = math.log((math.sqrt(1-2*rho*z+z*z)+z-rho)/(1-rho))
+                ratio = z/x_z
+            correction = (1+one_minus_beta**2*log_ratio**2/24
+                          +one_minus_beta**4*log_ratio**4/1920)
+            time = 1+ttm*(
+                one_minus_beta**2*alpha**2/(24*fk_power**2)
+                +rho*beta*nu*alpha/(4*fk_power)
+                +(2-3*rho**2)*nu**2/24)
+            return alpha/(fk_power*correction)*ratio*time
+
+        truth = {"alpha": .3, "beta": .7, "rho": -.45, "nu": .6}
+        forward, ttm = 100., 1.2
+        strikes = [72., 80., 87., 92., 97., 100., 103., 108., 115., 125., 140.]
+        market = [reference(forward, strike, ttm, **truth) for strike in strikes]
+        for strike, volatility in zip(strikes, market, strict=True):
+            self.assertAlmostEqual(
+                models.sabr_lognormal_vol(forward, strike, ttm, **truth), volatility, places=12)
+        fitted = models.fit_sabr(forward, strikes, market, ttm, beta=truth["beta"])
+        self.assertLess(fitted["maximum_absolute_error"], 1e-8)
+        self.assertTrue(fitted["optimizer"]["converged"])
+        self.assertEqual(fitted["parameters"]["beta"], truth["beta"])
+        self.assertEqual(fitted["classification"], "MODEL_ESTIMATE")
+
+    def test_sabr_uses_the_atm_limit_and_rejects_malformed_slices(self):
+        forward, ttm, alpha, beta, rho, nu = 100., .5, .25, .6, -.2, .4
+        expected = alpha/forward**(1-beta)*(1+ttm*(
+            (1-beta)**2*alpha**2/(24*forward**(2-2*beta))
+            +rho*beta*nu*alpha/(4*forward**(1-beta))
+            +(2-3*rho**2)*nu**2/24))
+        self.assertAlmostEqual(
+            models.sabr_lognormal_vol(forward, forward, ttm, alpha, beta, rho, nu),
+            expected, places=14)
+        near_atm = models.sabr_lognormal_vol(forward, forward*(1+1e-10), ttm, alpha, beta, rho, nu)
+        self.assertAlmostEqual(near_atm, expected, places=9)
+        for arguments in (
+            (forward, [90., 100.], [.2, .21], ttm),
+            (forward, [90., 100., 110.], [.2, .21], ttm),
+            (forward, [90., 100., 100.], [.2, .21, .22], ttm),
+        ):
+            with self.assertRaises(ValueError):
+                models.fit_sabr(*arguments)
+        with self.assertRaises(ValueError):
+            models.fit_sabr(forward, [90., 100., 110.], [.2, .21, .22], ttm, beta=1.1)
+
     def test_variance_swap_recovers_a_flat_volatility(self):
         strikes = np.arange(20., 400.5, 1.)
         forward = 100*math.exp(.03*.5)
@@ -564,7 +672,7 @@ class AllocationRegistryTests(unittest.TestCase):
         self.assertAlmostEqual(drawdown["max_drawdown"], wealth[1]/wealth[0]-1)
         self.assertAlmostEqual(drawdown["current_drawdown"], wealth[-1]/wealth[0]-1)
         self.assertEqual((drawdown["max_duration_observations"], drawdown["current_duration_observations"]), (2, 2))
-        self.assertEqual(len(ANALYSES), 36)
+        self.assertEqual(len(ANALYSES), 40)
 
 
 class RegistryHTTPTests(unittest.IsolatedAsyncioTestCase):
