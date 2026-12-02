@@ -19,6 +19,7 @@ from gig.options.analytics import black_scholes
 
 MAX_STEPS = 2000
 MAX_QUOTES = 500
+MAX_LOCAL_VOL_POINTS = 4096
 
 
 def _contract(spot, strike, rate, div, vol, ttm, call) -> tuple[float, float, float, float, float, float]:
@@ -198,3 +199,58 @@ def variance_swap_strike(strikes, put_prices, call_prices, forward, rate, ttm) -
             "lowest_strike_share": float(terms[0]/terms.sum()), "highest_strike_share": float(terms[-1]/terms.sum()),
             "replication_limits": "DISCRETE_TRUNCATED_STRIP_NO_JUMP_OR_DIVIDEND_ADJUSTMENT",
             "classification": "MODEL_ESTIMATE"}
+
+
+def dupire_local_vol(expiries, log_moneyness, total_variance) -> dict:
+    """Derive interior Dupire local vol from a bounded total-variance grid.
+
+    The input grid must have strictly increasing total variance by expiry and
+    positive butterfly-density factors at every reported interior point.
+    """
+    times = checks.array(expiries, "expiries", dimensions=1, maximum=64, minimum=3)
+    k = checks.array(log_moneyness, "log_moneyness", dimensions=1, maximum=64, minimum=5)
+    variance = checks.array(total_variance, "total_variance", dimensions=2,
+                            maximum=MAX_LOCAL_VOL_POINTS, minimum=15)
+    if (variance.shape != (times.size, k.size) or np.any(times <= 0)
+            or np.any(np.diff(times) <= 0) or np.any(np.abs(k) > 5)
+            or np.any(np.diff(k) <= 0) or np.any(variance <= 0)):
+        raise ValueError("need a positive variance grid on increasing expiry and log-moneyness axes")
+    if np.any(np.diff(variance, axis=0) <= 0):
+        raise ValueError("total variance must increase strictly with expiry at every grid strike")
+    dw_dt = np.gradient(variance, times, axis=0, edge_order=2)
+    dw_dk = np.gradient(variance, k, axis=1, edge_order=2)
+    d2w_dk2 = np.gradient(dw_dk, k, axis=1, edge_order=2)
+    interior_w = variance[1:-1, 1:-1]
+    interior_k = k[1:-1][None, :]
+    interior_dw_dk = dw_dk[1:-1, 1:-1]
+    interior_d2w_dk2 = d2w_dk2[1:-1, 1:-1]
+    density = ((1.-interior_k*interior_dw_dk/(2.*interior_w))**2
+               -interior_dw_dk**2/4.*(1./interior_w+.25)
+               +interior_d2w_dk2/2.)
+    numerator = dw_dt[1:-1, 1:-1]
+    if np.any(numerator <= 0):
+        raise ValueError("total-variance time derivative must be positive on the interior grid")
+    if not np.isfinite(density).all() or np.any(density <= 0):
+        raise ValueError("surface has a nonpositive butterfly-density factor on the interior grid")
+    local_variance = numerator/density
+    if not np.isfinite(local_variance).all() or np.any(local_variance <= 0) or np.any(local_variance > 100.):
+        raise ValueError("Dupire local variance is outside the supported positive range")
+    points = [
+        {"ttm": float(times[i]), "log_forward_moneyness": float(k[j]),
+         "total_variance": float(variance[i, j]),
+         "butterfly_density_factor": float(density[i-1, j-1]),
+         "local_volatility": float(math.sqrt(local_variance[i-1, j-1]))}
+        for i in range(1, times.size-1) for j in range(1, k.size-1)
+    ]
+    return {
+        "method": "DUPIRE_LOCAL_VOL_FROM_TOTAL_VARIANCE",
+        "input_grid": {"expiries": int(times.size), "log_moneyness": int(k.size),
+                       "total_variance_points": int(variance.size)},
+        "interior_points": len(points),
+        "finite_difference": "SECOND_ORDER_NONUNIFORM_GRID",
+        "calendar_variance_increasing": True,
+        "butterfly_density_positive_on_interior": True,
+        "points": points,
+        "limits": "GRID_INTERIOR_ONLY_NO_INTERPOLATION_OR_EXTRAPOLATION",
+        "classification": "MODEL_ESTIMATE",
+    }

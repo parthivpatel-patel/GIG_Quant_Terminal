@@ -43,6 +43,9 @@ _RETURNS = [[.012, .008, -.004, .001], [-.02, -.031, .006, .002], [.007, .011, .
 _SERIES = [row[0] for row in _RETURNS]+[.005, -.013, .008, -.021, .01, .003, -.007, .016, -.002, .004, -.035, .012]
 _SMILE_K = [-.4, -.3, -.2, -.1, 0., .1, .2, .3, .4]
 _SMILE_W = [.0854, .0721, .0592, .0472, .0378, .0338, .0352, .0392, .0441]
+_LOCAL_VOL_K = [-.4, -.2, 0., .2, .4]
+_LOCAL_VOL_EXPIRIES = [.25, .5, 1.]
+_LOCAL_VOL_VARIANCE = [[.04*expiry for _ in _LOCAL_VOL_K] for expiry in _LOCAL_VOL_EXPIRIES]
 # Black-Scholes values at 25% volatility, spot 100, rate 3%, six months: a synthetic strip.
 _STRIKES = [60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160]
 _PUTS = [.0057, .094, .644, 2.4509, 6.2715, 12.2609, 19.9803, 28.7972, 38.1977, 47.8689, 57.6531]
@@ -159,6 +162,14 @@ ANALYSES = _declare(
              "Fit one expiry's total implied variance with raw SVI, then check the butterfly condition, wing slopes "
              "and implied density. A local fit; not an arbitrage-constrained calibration." + RESEARCH_ONLY,
              {"log_moneyness": _SMILE_K, "total_variance": _SMILE_W}),
+    Analysis("dupire-local-vol", "Dupire local volatility", option_models.dupire_local_vol,
+             ("expiries", "log_moneyness", "total_variance"), (),
+             (("Interior grid points", "interior_points"),),
+             "Derive local volatility on a supplied total-variance grid using second-order nonuniform "
+             "differences. Calendar-decreasing or butterfly-negative interiors are refused; no interpolation." +
+             RESEARCH_ONLY,
+             {"expiries": _LOCAL_VOL_EXPIRIES, "log_moneyness": _LOCAL_VOL_K,
+              "total_variance": _LOCAL_VOL_VARIANCE}),
     Analysis("variance-swap", "Variance swap replication", option_models.variance_swap_strike,
              ("strikes", "put_prices", "call_prices", "forward", "rate", "ttm"), (),
              (("Fair volatility", "fair_volatility"), ("Fair variance", "fair_variance")),
