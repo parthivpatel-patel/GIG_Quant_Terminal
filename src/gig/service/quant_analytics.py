@@ -48,8 +48,11 @@ _LOCAL_VOL_EXPIRIES = [.25, .5, 1.]
 _LOCAL_VOL_VARIANCE = [[.04*expiry for _ in _LOCAL_VOL_K] for expiry in _LOCAL_VOL_EXPIRIES]
 _SABR_FORWARD, _SABR_TTM, _SABR_BETA = 100., .75, .6
 _SABR_STRIKES = [75., 85., 90., 95., 100., 105., 110., 120., 130.]
-_SABR_VOLS = [option_models.sabr_lognormal_vol(
-    _SABR_FORWARD, strike, _SABR_TTM, .22, _SABR_BETA, -.35, .55) for strike in _SABR_STRIKES]
+# GIG-authored Hagan synthetic slice, fixed as input data so generated assets
+# do not depend on platform/library last-bit differences. Not observed quotes.
+_SABR_VOLS = [.08285466391622676, .06210181870307818, .052183554059475605,
+              .042808216276399635, .03537961901289974, .033741892061686395,
+              .037439733297025844, .047935864430108506, .057930054941382085]
 # Black-Scholes values at 25% volatility, spot 100, rate 3%, six months: a synthetic strip.
 _STRIKES = [60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160]
 _PUTS = [.0057, .094, .644, 2.4509, 6.2715, 12.2609, 19.9803, 28.7972, 38.1977, 47.8689, 57.6531]
