@@ -674,11 +674,11 @@ class CalculatorJournalWorkspace:
                     or any(set(grid[t]) != set(coordinates) for t in times)):
                 raise ValueError("Dupire needs an exact rectangular log-forward grid; no interpolation or strike rounding")
             variance = [[float(grid[t][k]["implied_volatility"])**2*t for k in coordinates] for t in times]
-            contract_ids = [[grid[t][k]["contract_id"] for k in coordinates] for t in times]
+            grid_contract_ids = [[grid[t][k]["contract_id"] for k in coordinates] for t in times]
             source = {
                 "options_run_id": options["run_id"], "underlying_id": options["underlying_id"],
                 "options_input_classification": options["input_classification"],
-                "source_snapshot_id": options["source_snapshot_id"], "grid_contract_ids": contract_ids,
+                "source_snapshot_id": options["source_snapshot_id"], "grid_contract_ids": grid_contract_ids,
                 "argument": "expiries/log_moneyness/total_variance",
                 "extraction": "EXACT_ADMITTED_CALL_IV_GRID_NO_INTERPOLATION",
                 "total_variance_classification": "MODEL_ESTIMATE_FROM_MIDPOINT_IV",
