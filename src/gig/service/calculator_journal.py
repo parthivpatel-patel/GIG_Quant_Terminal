@@ -32,7 +32,7 @@ DATASET_BINDINGS = {
     "ledoit-wolf": ("returns", frozenset({"return_1"}), "panel"),
     "minimum-cvar": ("scenarios", frozenset({"return_1"}), "panel"),
 }
-COVARIANCE_BINDINGS = frozenset({"hierarchical-risk-parity", "maximum-diversification"})
+COVARIANCE_BINDINGS = frozenset({"hierarchical-risk-parity", "maximum-diversification", "factor-neutral"})
 SIZE_BINDINGS = frozenset({
     "historical-var-components", "liquidity-var", "almgren-chriss", "participation-schedule",
     "shortfall-simulation",
@@ -276,7 +276,7 @@ class CalculatorJournalWorkspace:
         return self.journal.save(kind, {**inputs, argument: matrix}, source=source)
 
     def _from_record(self, payload: dict[str, Any]) -> dict[str, Any]:
-        fields = _fields(payload, {"operation", "record_id", "kind", "inputs"},
+        fields = _fields(payload, {"operation", "record_id", "kind", "inputs", "factor_exposures_by_instrument"},
                          {"operation", "record_id", "kind", "inputs"})
         kind = fields["kind"]
         if not isinstance(kind, str) or kind not in COVARIANCE_BINDINGS:
@@ -295,6 +295,23 @@ class CalculatorJournalWorkspace:
             for key in ("dataset_id", "dataset_classification", "instruments"):
                 if key in parent_source:
                     source[key] = parent_source[key]
+        if kind == "factor-neutral":
+            instruments = source.get("instruments")
+            exposures = fields.get("factor_exposures_by_instrument")
+            if (not source.get("dataset_id") or not isinstance(instruments, list)
+                    or not 2 <= len(instruments) <= 64 or len(instruments) != len(covariance)
+                    or any(not isinstance(item, str) for item in instruments)
+                    or len(set(instruments)) != len(instruments)):
+                raise ValueError("factor allocation requires instrument-identified persisted-data covariance")
+            if (not isinstance(exposures, dict) or set(exposures) != set(instruments)
+                    or "factor_exposures" in inputs):
+                raise ValueError("factor exposures must name every covariance instrument exactly once; anonymous rows are refused")
+            inputs = {**inputs, "factor_exposures": [exposures[item] for item in instruments]}
+            source.update(factor_exposure_origin="CALLER_ASSUMPTIONS_NOT_OBSERVATIONS",
+                          factor_knowledge_at="UNKNOWN", factor_model_identity="UNKNOWN",
+                          exposure_alignment="EXACT_INSTRUMENT_IDENTITIES_IN_PINNED_COVARIANCE_ORDER")
+        elif "factor_exposures_by_instrument" in fields:
+            raise ValueError("named factor exposures are valid only for factor-neutral allocation")
         return self.journal.save(kind, {**inputs, "covariance": covariance}, source=source)
 
     def _from_size(self, payload: dict[str, Any]) -> dict[str, Any]:

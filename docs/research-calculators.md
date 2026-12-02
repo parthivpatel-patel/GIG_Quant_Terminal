@@ -130,3 +130,5 @@ inputs and does not reread the options run.
 - `fractional-kelly` is a small-return Gaussian approximation. Name and gross
   caps change that result, and shorting is off unless requested.
 - `drawdown` compounds the supplied arithmetic returns. It is not a forecast.
+
+Factor-neutral proposals can bind a saved, instrument-identified Ledoit-Wolf covariance through `from-record`. `factor_exposures_by_instrument` must name every asset exactly once; rows follow the pinned covariance order. Exposures remain caller assumptions with UNKNOWN knowledge time/model identity. Anonymous matrices and overrides are refused. Replay does not reread the dataset; no position, order or trading approval is created.
