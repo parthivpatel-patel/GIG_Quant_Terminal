@@ -20,6 +20,9 @@ from gig.financial_intelligence.ingest import (
     visible_blocks,
 )
 from gig.financial_intelligence.store import FinancialCorpus
+from gig.research_org.director import approve
+from gig.research_org.ledger import ResearchLedger
+from gig.research_org.template_catalog import TEMPLATES
 from gig.service.app import create_app
 from gig.service.financial_workspace import FinancialIntelligenceWorkspace
 
@@ -270,6 +273,33 @@ class ResearchRecordTests(Base):
         for title, questions in (("", ["a"]), ("t", []), ("t", ["a"]*2), ("t", [str(i) for i in range(9)]), ("t", [1])):
             with self.assertRaises(ValueError):
                 research.investigate(self.corpus, title, questions, T[1])
+
+    def test_investigation_binds_only_to_an_approved_registered_objective_and_replays_its_snapshot(self):
+        workspace = FinancialIntelligenceWorkspace(self.root)
+        workspace.corpus.clock = lambda: T[0]
+        workspace.corpus.admit_html(html())
+        payload = {"operation": "investigate", "title": "Northwind review",
+                   "questions": ["operating income"], "as_of": T[1],
+                   "director_objective_id": TEMPLATES[0].objective_id}
+        with self.assertRaises(ValueError):
+            workspace.run(payload)
+
+        ledger = ResearchLedger(self.root / "research-org")
+        approve(ledger, TEMPLATES[0].objective_id)
+        data = workspace.run(payload).to_dict()["data"]
+        binding = data["director_binding"]
+        self.assertEqual(binding["objective_id"], TEMPLATES[0].objective_id)
+        self.assertTrue(binding["approved_at"])
+        self.assertEqual(data["director_binding_state"], "APPROVED_OBJECTIVE_REFERENCE_ONLY")
+
+        approve(ledger, TEMPLATES[0].objective_id, revoked=True)
+        replayed = workspace.run({"operation": "research-replay", "record_id": data["record_id"]}).to_dict()["data"]
+        self.assertEqual(replayed["replay_state"], "REPRODUCED_FROM_PINNED_INPUTS")
+        self.assertEqual(replayed["director_binding"], binding)
+        self.assertEqual(replayed["record_id"], data["record_id"])
+
+        with self.assertRaises(ValueError):
+            workspace.run({**payload, "director_objective_id": "unregistered-objective"})
 
     def test_saved_records_replay_after_restart_and_fail_closed_when_tampered(self):
         workspace = FinancialIntelligenceWorkspace(Path(self.temporary.name)/"workspace")
