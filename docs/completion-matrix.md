@@ -534,7 +534,7 @@ No schema/taxonomy fetching or validation, inline XBRL, dimensions, tuples,
 fractions or compound units. Fact identity/truth/authenticity remain unverified;
 context periods do not establish historical information availability. DTDs,
 entities, unsupported scaling/accuracy, foreign references and budgets reject
-before saving a research result.31combined financial tests and14typed modules
+before saving a research result.32combined financial tests and14typed modules
 pass locally; final browser, full regression and publication gates remain in
 the feature PR evidence. Existing text statements still report XBRL unavailable.
 

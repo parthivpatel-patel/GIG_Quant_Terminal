@@ -78,6 +78,15 @@ class XBRLTests(unittest.TestCase):
         self.assertEqual(len(result['unsupported_facts']), 1)
         self.assertNotIn('decimal_value', result['unsupported_facts'][0])
 
+    def test_context_only_instance_reports_unavailable_values_without_fetching_schema(self):
+        start = XML.index('<g:Revenue')
+        text = XML[:start] + '<l:schemaRef xmlns:l="http://www.xbrl.org/2003/linkbase" href="https://not-fetched.invalid/schema.xsd"/></x:xbrl>'
+        result = instance(self.workspace.corpus, self.admitted(text))
+        self.assertEqual(result['rows'], [])
+        self.assertEqual(result['numeric_values_state'], 'UNAVAILABLE_NO_DECLARED_NUMERIC_VALUES')
+        self.assertEqual(result['schema_references_not_fetched'], 1)
+        self.assertEqual(result['schema_validation_state'], 'UNAVAILABLE_NOT_PERFORMED')
+
     def test_unsafe_or_unsupported_xml_rejects_before_a_research_record_is_saved(self):
         cases = [XML.replace('<?xml version="1.0" encoding="UTF-8"?>', '<!DOCTYPE x [<!ENTITY e SYSTEM "file:///etc/passwd">]>'),
                  XML.replace('contextRef="c"', 'contextRef="foreign"'),
