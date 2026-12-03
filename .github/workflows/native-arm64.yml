@@ -48,6 +48,7 @@ jobs:
           g++ -dumpmachine
       - name: Build and independently install CPU wheel
         run: |
+          python -m pip install 'setuptools>=68' wheel
           python -m pip install '.[web,dev,calendar]'
           CXX=g++ CC=gcc python setup.py bdist_wheel --dist-dir /tmp/gig-arm-wheels
           python -m pip install --no-deps --target /tmp/gig-arm-installed /tmp/gig-arm-wheels/*.whl
