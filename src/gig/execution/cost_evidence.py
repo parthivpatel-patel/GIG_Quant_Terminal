@@ -27,7 +27,7 @@ from typing import Any
 
 from gig.timestamps import aware_timestamp
 
-VERSION = "executed-cost-evidence-v1"
+VERSION = "executed-cost-evidence-v2"
 ESTIMATED, SIMULATED, OBSERVED, BROKER = (
     "ESTIMATED", "SIMULATED", "OBSERVED_HISTORICAL", "BROKER_RECONCILED")
 FILL_CLASSES = frozenset({SIMULATED, OBSERVED, BROKER})
@@ -71,6 +71,12 @@ def _source(value: Any, name: str) -> str:
     if source != source.strip() or any(unicodedata.category(character) in {"Cc", "Cf", "Cs"} for character in source):
         raise ValueError(f"{name} requires an unpadded source identity without control characters")
     return source
+
+
+def _source_key(source: str) -> str:
+    # Keep the submitted spelling for evidence. Case or display variants alone
+    # cannot establish that two records originated from independent sources.
+    return unicodedata.normalize("NFKC", source).casefold()
 
 
 def _side(value: Any) -> int:
@@ -159,7 +165,8 @@ def _match_prints(fills: list[dict[str, Any]], prints: list[dict[str, Any]], tol
             status, matched = "AMBIGUOUS", None
         else:
             matched = candidate
-            status = "MATCHED" if matched["source"] != fill["source"] else "SAME_SOURCE_UNVERIFIED"
+            independent = _source_key(matched["source"]) != _source_key(fill["source"])
+            status = "MATCHED" if independent else "SAME_SOURCE_UNVERIFIED"
         fill["print_corroboration"] = status
         fill["matched_print_id"] = None if matched is None else matched["print_id"]
 
@@ -171,7 +178,7 @@ def _fill(row: Mapping[str, Any], as_of_ns: int) -> dict[str, Any]:
     if evidence_class == BROKER:
         raise ValueError("BROKER_RECONCILED evidence requires an authorized broker connection; brokerage is disabled")
     source = _source(row["source"], "source")
-    if evidence_class == OBSERVED and source.lower() in SIMULATOR_SOURCES:
+    if evidence_class == OBSERVED and _source_key(source) in SIMULATOR_SOURCES:
         raise ValueError("simulator output cannot be admitted as observed historical execution")
     executed = aware_timestamp(row["executed_at"])
     knowledge = aware_timestamp(row["knowledge_at"])
@@ -182,6 +189,10 @@ def _fill(row: Mapping[str, Any], as_of_ns: int) -> dict[str, Any]:
     price = _decimal(row["price"], "price", positive=True)
     fees = _decimal(row["fees"], "fees")
     arrival = _fields(row["arrival"], _ARRIVAL, name="arrival")
+    arrival_source = _source(arrival["source"], "arrival.source")
+    simulated_arrival = _source_key(arrival_source) in SIMULATOR_SOURCES
+    if evidence_class == OBSERVED and simulated_arrival:
+        raise ValueError("observed historical costs require a nonsimulated arrival quote")
     bid, ask = _decimal(arrival["bid"], "bid", positive=True), _decimal(arrival["ask"], "ask", positive=True)
     if bid > ask:
         raise ValueError("crossed arrival quote is not admitted")
@@ -197,20 +208,27 @@ def _fill(row: Mapping[str, Any], as_of_ns: int) -> dict[str, Any]:
         raise ArithmeticError("cost decomposition does not conserve shortfall")
     impact = None
     impact_state = "UNKNOWN_NO_POST_TRADE_QUOTE"
+    post_source = None
+    post_at = None
     post = row.get("post_trade")
     if post is not None:
         post = _fields(post, _POST, name="post_trade")
+        post_source = _source(post["source"], "post_trade.source")
+        simulated_post = _source_key(post_source) in SIMULATOR_SOURCES
+        if evidence_class == OBSERVED and simulated_post:
+            raise ValueError("observed historical costs require a nonsimulated post-trade quote")
         post_at = aware_timestamp(post["observed_at"])
         if post_at <= executed or post_at.value > as_of_ns:
             raise ValueError("post-trade midpoint must follow execution and precede the cutoff")
         impact = side * (_decimal(post["mid"], "post_trade_mid", positive=True) - mid) * quantity
-        impact_state = "MEASURED_PRICE_MOVE_NOT_CAUSAL"
-        _source(post["source"], "post_trade.source")
+        impact_state = ("SIMULATED_QUOTE_MOVE_NOT_CAUSAL" if simulated_arrival or simulated_post
+                        else "MEASURED_PRICE_MOVE_NOT_CAUSAL")
     notional = price * quantity
     return {
         "fill_id": _text(row["fill_id"], "fill_id"), "instrument": _text(row["instrument"], "instrument"),
         "side": row["side"], "evidence_class": evidence_class, "source": source,
-        "arrival_source": _source(arrival["source"], "arrival.source"),
+        "arrival_source": arrival_source, "knowledge_at": knowledge.isoformat(),
+        "post_trade_source": post_source, "post_trade_at": post_at.isoformat() if post_at is not None else None,
         "quantity": quantity, "price": price, "notional": notional, "arrival_mid": mid,
         "executed_at": executed.isoformat(), "executed_ns": executed.value,
         "arrival_at": arrival_at.isoformat(), "arrival_ns": arrival_at.value,
@@ -225,16 +243,18 @@ def _print(row: Mapping[str, Any], as_of_ns: int) -> dict[str, Any]:
     observed = aware_timestamp(row["observed_at"])
     if observed.value > as_of_ns:
         raise ValueError("print observed after the report cutoff")
+    source = _source(row["source"], "source")
     return {"print_id": _text(row["print_id"], "print_id"), "instrument": _text(row["instrument"], "instrument"),
             "price": _decimal(row["price"], "price", positive=True),
             "size": _decimal(row["size"], "size", positive=True),
-            "observed_ns": observed.value, "source": _source(row["source"], "source")}
+            "observed_ns": observed.value, "source": source, "source_key": _source_key(source)}
 
 
 def _participation(fill: dict[str, Any], prints: list[dict[str, Any]], limit: Decimal | None) -> None:
+    fill_source = _source_key(fill["source"])
     window = [p["size"] for p in prints if p["instrument"] == fill["instrument"]
               and fill["arrival_ns"] <= p["observed_ns"] <= fill["executed_ns"]
-              and p["source"] != fill["source"]]
+              and p["source_key"] != fill_source]
     volume = sum(window, Decimal(0))
     if volume == 0:
         fill["observed_interval_volume"] = None
@@ -285,9 +305,10 @@ def cost_evidence_report(payload: Mapping[str, Any]) -> dict[str, Any]:
                             ("print", prints, "print_id")):
         if len({r[key] for r in rows}) != len(rows):
             raise ValueError(f"duplicate {name} identity")
-    _match_prints(fills, prints, tolerance * 1_000_000_000)
+    market_prints = [p for p in prints if p["source_key"] not in SIMULATOR_SOURCES]
+    _match_prints(fills, market_prints, tolerance * 1_000_000_000)
     for fill in fills:
-        _participation(fill, prints, limit)
+        _participation(fill, market_prints, limit)
         corroborated = fill["print_corroboration"] == "MATCHED"
         if fill["evidence_class"] == SIMULATED:
             fill["evidence_state"] = "SIMULATED_NOT_MARKET_EXECUTION"
@@ -313,6 +334,7 @@ def cost_evidence_report(payload: Mapping[str, Any]) -> dict[str, Any]:
         },
         "estimates": estimates, "fills": fills,
         "prints_admitted": len(prints),
+        "prints_excluded_simulator_source": len(prints) - len(market_prints),
         "claims": {
             "observed_executions_print_corroborated": bool(observed),
             "broker_reconciled": False,
@@ -325,6 +347,7 @@ def cost_evidence_report(payload: Mapping[str, Any]) -> dict[str, Any]:
             "Print corroboration matches price, size, instrument and time only; it does not prove counterparty identity.",
             "Market impact is the post-trade midpoint move and is not a causal impact estimate.",
             "Capacity uses independent prints between arrival and execution only; absent prints leave it UNKNOWN.",
+            "Known simulator prints cannot corroborate executions or supply observed volume. Other source identities are caller-declared.",
             "Broker reconciliation is unavailable because no broker account is connected.",
         ],
     }
