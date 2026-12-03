@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -19,6 +21,45 @@ SPEC.loader.exec_module(CHECKER)
 
 
 class ContainerPreflightTests(unittest.TestCase):
+    def test_missing_local_image_rejects_build_without_creating_any_resource(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / "evidence"
+            with (patch.object(sys, "argv", ["check", "--build", "--evidence-dir", str(out)]),
+                  patch.object(CHECKER, "docker", return_value="") as docker):
+                self.assertEqual(CHECKER.main(), 2)
+            docker.assert_called_once_with("image", "ls", "--no-trunc", "--quiet")
+            self.assertEqual(json.loads((out / "report.json").read_text())["reason"],
+                             "NO_LOCAL_CAPACITY_REFERENCE_IMAGE")
+
+    def test_full_daemon_rejects_before_source_freeze_or_build(self):
+        refused = {"capacity_admitted": False, "state": "UNAVAILABLE",
+                   "reasons": ["INSUFFICIENT_AVAILABLE_BYTES:docker"]}
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / "evidence"
+            with (patch.object(sys, "argv", ["check", "--build", "--evidence-dir", str(out)]),
+                  patch.object(CHECKER, "docker", return_value="sha256:"+"a"*64) as docker,
+                  patch.object(CHECKER, "capacity_report", return_value=refused) as check,
+                  patch.object(CHECKER, "freeze_source") as freeze):
+                self.assertEqual(CHECKER.main(), 2)
+            check.assert_called_once_with("sha256:"+"a"*64, "build")
+            docker.assert_called_once_with("image", "ls", "--no-trunc", "--quiet")
+            freeze.assert_not_called()
+            self.assertEqual(json.loads((out / "capacity-build.json").read_text()), refused)
+
+    def test_recheck_actual_image_before_volume_and_container_creation(self):
+        passed = {"capacity_admitted": True}
+        refused = {"capacity_admitted": False}
+        for admissions in ([refused], [passed, refused]):
+            with self.subTest(checks=len(admissions)), tempfile.TemporaryDirectory() as directory:
+                with (patch.object(CHECKER, "capacity_report", side_effect=admissions) as check,
+                      patch.object(CHECKER, "docker", return_value="") as docker,
+                      self.assertRaisesRegex(RuntimeError, "capacity admission rejected")):
+                    CHECKER.runtime_recovery("owned-image", Path(directory))
+                self.assertEqual(check.call_count, len(admissions))
+                self.assertTrue(all(c.args == ("owned-image", "container") for c in check.call_args_list))
+                self.assertEqual([c.args[:2] for c in docker.call_args_list],
+                                 [] if len(admissions) == 1 else [("volume", "ls"), ("volume", "create")])
+
     def test_storage_gate_requires_declared_free_budget(self):
         low = CHECKER.preflight(CHECKER.MINIMUM_FREE - 1, "vfs")
         self.assertEqual(low["state"], "BLOCKED_STORAGE")
@@ -35,7 +76,7 @@ class ContainerPreflightTests(unittest.TestCase):
             root.mkdir()
             for name in CHECKER.SOURCE_FILES:
                 (root / name).write_text("required source\n")
-            allowed = {"src/gig/module.py": b"original source\n", "src/cpp/native.cpp": b"C++ source",
+            allowed = {"src/gig/module.py": b"original source\n", "src/gig/research_org/fixtures/yield.xml": b"<feed/>", "src/cpp/native.cpp": b"C++ source",
                        "configs/simulation.yaml": b"offline: true"}
             forbidden = ["src/gig/weights.safetensors", "src/gig/pytorch_model.bin",
                          "src/gig/_speed.so", "src/gig/.env", "src/gig/credentials.json",
