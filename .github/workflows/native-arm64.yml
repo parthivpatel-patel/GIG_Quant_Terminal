@@ -1,0 +1,73 @@
+name: Native ARM64 acceptance
+
+on:
+  push:
+    branches: ['development/**']
+  pull_request:
+    branches: ['development/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-arm64-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-arm64:
+    # Official standard runner: free for public repositories. Never consume
+    # private-repository minutes or select a paid larger/custom runner.
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      GIG_BROKER_CONNECTIVITY_ENABLED: 'false'
+      GIG_TRADING_AUTHORIZED: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: arm64
+      - name: Record native hosted ARM64 environment
+        run: |
+          python - <<'PY'
+          import json, os, platform
+          assert platform.machine().lower() in {'aarch64', 'arm64'}
+          assert os.environ['RUNNER_ARCH'] == 'ARM64'
+          distro = platform.freedesktop_os_release()
+          assert distro['ID'] == 'ubuntu' and distro['VERSION_ID'] == '24.04'
+          print(json.dumps({'scope': 'NATIVE_ARM64_HOSTED_VM', 'architecture': platform.machine(),
+                            'python': platform.python_version(), 'libc': platform.libc_ver(),
+                            'distribution': {'id': distro['ID'], 'version': distro['VERSION_ID']},
+                            'physical_oracle_ampere_verified': False, 'container_acceptance': 'NOT_RUN'}))
+          PY
+          g++ --version
+          g++ -dumpmachine
+      - name: Build and independently install CPU wheel
+        run: |
+          python -m pip install '.[web,dev,calendar]'
+          CXX=g++ CC=gcc python setup.py bdist_wheel --dist-dir /tmp/gig-arm-wheels
+          python -m pip install --no-deps --target /tmp/gig-arm-installed /tmp/gig-arm-wheels/*.whl
+      - name: Installed AArch64 native kernels and offline contracts
+        run: |
+          cd /tmp
+          export PYTHONPATH="/tmp/gig-arm-installed:$GITHUB_WORKSPACE/tests"
+          python - <<'PY'
+          import json, subprocess
+          from pathlib import Path
+          import gig, gig._speed
+          from gig.native import available, rolling
+          root = Path('/tmp/gig-arm-installed')
+          assert Path(gig.__file__).is_relative_to(root)
+          assert Path(gig._speed.__file__).is_relative_to(root)
+          assert available() and rolling._library_path().is_relative_to(root)
+          for library in (Path(gig._speed.__file__), rolling._library_path()):
+              header = subprocess.check_output(['readelf', '-h', str(library)], text=True)
+              assert 'AArch64' in header
+              print(json.dumps({'native_library': str(library), 'elf_machine': 'AArch64'}))
+          PY
+          python -m pytest -p no:cacheprovider --import-mode=importlib -rs "$GITHUB_WORKSPACE/tests/test_native_neutralize.py" "$GITHUB_WORKSPACE/tests/test_native_operations.py" "$GITHUB_WORKSPACE/tests/test_native_wheel_paths.py" "$GITHUB_WORKSPACE/tests/test_financial_xbrl.py" "$GITHUB_WORKSPACE/tests/test_cost_match_bounds.py" "$GITHUB_WORKSPACE/tests/test_sprint9_cost_evidence.py"
+          python "$GITHUB_WORKSPACE/scripts/installed_workspace_recovery.py" --installed-prefix /tmp/gig-arm-installed --evidence-dir /tmp/gig-arm-process-recovery
