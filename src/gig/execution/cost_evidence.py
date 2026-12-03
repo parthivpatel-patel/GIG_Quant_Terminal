@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import unicodedata
 from bisect import bisect_left, bisect_right
 from collections.abc import Mapping, Sequence
 from decimal import Decimal, InvalidOperation
@@ -67,7 +68,7 @@ def _source(value: Any, name: str) -> str:
     source = _text(value, name)
     # Do not silently normalize evidence identities or allow a padded known
     # simulator label to bypass the observed-evidence admission boundary.
-    if source != source.strip() or any(ord(character) < 32 or ord(character) == 127 for character in source):
+    if source != source.strip() or any(unicodedata.category(character) in {"Cc", "Cf", "Cs"} for character in source):
         raise ValueError(f"{name} requires an unpadded source identity without control characters")
     return source
 
