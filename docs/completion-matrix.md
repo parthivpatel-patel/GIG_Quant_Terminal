@@ -537,3 +537,14 @@ entities, unsupported scaling/accuracy, foreign references and budgets reject
 before saving a research result.31combined financial tests and14typed modules
 pass locally; final browser, full regression and publication gates remain in
 the feature PR evidence. Existing text statements still report XBRL unavailable.
+
+## Installed native wheel boundary
+
+The wheel build now compiles and includes the private C ABI rolling library
+alongside the sector-neutralization extension. Loading remains explicit and
+package-local; imports never compile code or search system library paths.
+One optional extension failure no longer discards another successful build.
+An independently installed x86_64 wheel passes25native/operations tests and
+11subtests with no skips. CI now asserts both installed kernels before running
+their numerical, missing-library, recovery and lookup tests. This verifies
+wheel behavior, not Docker startup or physicalARM64/Ampere acceptance.
