@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+from bisect import bisect_left, bisect_right
 from collections.abc import Mapping, Sequence
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -113,24 +114,41 @@ def _estimate(row: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _match_prints(fills: list[dict[str, Any]], prints: list[dict[str, Any]], tolerance_ns: int) -> None:
-    claims: dict[str, list[str]] = {}
+    # Count overlapping candidate intervals instead of materializing a dense
+    # fill-by-print graph. At the admitted 5,000-row limits that graph can have
+    # 25 million edges, even when every match is necessarily ambiguous.
+    groups: dict[tuple[str, Decimal, Decimal], list[dict[str, Any]]] = {}
+    for printed in prints:
+        groups.setdefault((printed["instrument"], printed["price"], printed["size"]), []).append(printed)
+    times, changes = {}, {}
+    for key, group in groups.items():
+        group.sort(key=lambda printed: printed["observed_ns"])
+        times[key] = [printed["observed_ns"] for printed in group]
+        changes[key] = [0] * (len(group) + 1)
+    candidates: list[tuple[int, dict[str, Any] | None]] = []
     for fill in fills:
-        candidates = [p for p in prints
-                      if p["instrument"] == fill["instrument"] and p["price"] == fill["price"]
-                      and p["size"] == fill["quantity"]
-                      and abs(p["observed_ns"] - fill["executed_ns"]) <= tolerance_ns]
-        fill["_candidates"] = [p["print_id"] for p in candidates]
-        for print_id in fill["_candidates"]:
-            claims.setdefault(print_id, []).append(fill["fill_id"])
-    by_id = {p["print_id"]: p for p in prints}
-    for fill in fills:
-        candidate_ids = fill.pop("_candidates")
-        if not candidate_ids:
+        key = (fill["instrument"], fill["price"], fill["quantity"])
+        stamps = times.get(key, [])
+        start = bisect_left(stamps, fill["executed_ns"] - tolerance_ns)
+        end = bisect_right(stamps, fill["executed_ns"] + tolerance_ns)
+        count = end - start
+        candidates.append((count, groups[key][start] if count == 1 else None))
+        if count:
+            changes[key][start] += 1
+            changes[key][end] -= 1
+    claims: dict[str, int] = {}
+    for key, group in groups.items():
+        count = 0
+        for index, printed in enumerate(group):
+            count += changes[key][index]
+            claims[printed["print_id"]] = count
+    for fill, (count, candidate) in zip(fills, candidates, strict=True):
+        if not count:
             status, matched = "UNMATCHED", None
-        elif len(candidate_ids) > 1 or len(claims[candidate_ids[0]]) > 1:
+        elif count > 1 or candidate is None or claims[candidate["print_id"]] > 1:
             status, matched = "AMBIGUOUS", None
         else:
-            matched = by_id[candidate_ids[0]]
+            matched = candidate
             status = "MATCHED" if matched["source"] != fill["source"] else "SAME_SOURCE_UNVERIFIED"
         fill["print_corroboration"] = status
         fill["matched_print_id"] = None if matched is None else matched["print_id"]
