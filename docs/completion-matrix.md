@@ -549,6 +549,11 @@ An independently installed x86_64 wheel passes25native/operations tests and
 their numerical, missing-library, recovery and lookup tests. This verifies
 wheel behavior, not Docker startup or physicalARM64/Ampere acceptance.
 
+CI also exercises a real installed-wheel POSIX server on an inherited loopback
+socket with client proxies disabled. It kills only that fixture process after a
+durable acknowledgment, restarts it and verifies identical XBRL replay after a
+later document correction. This is not container or mid-commit power-loss evidence.
+
 Executed-cost admission also rejects padded/control-character source identities
 and malformed evidence classes. A reproduced trailing-space simulator relabeling
 bypass is closed without normalizing source evidence or promoting simulation.

@@ -58,6 +58,7 @@ jobs:
           assert available(), 'installed wheel omitted the rolling C ABI kernel'
           PY
           python -m pytest -p no:cacheprovider --import-mode=importlib -rs "$GITHUB_WORKSPACE/tests/test_native_neutralize.py" "$GITHUB_WORKSPACE/tests/test_native_operations.py" "$GITHUB_WORKSPACE/tests/test_native_wheel_paths.py"
+          python "$GITHUB_WORKSPACE/scripts/installed_workspace_recovery.py" --installed-prefix /tmp/gig-ci-installed --evidence-dir /tmp/gig-ci-process-recovery
       - name: Ruff
         run: ruff check src tests scripts/build_native.py
       - name: Pyflakes
