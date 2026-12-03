@@ -1,6 +1,7 @@
 """Saved calculator runs replay from the pinned inputs and reject a changed record."""
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 import tempfile
 import unittest
@@ -64,6 +65,16 @@ class JournalTests(unittest.TestCase):
 
 
 class HTTPTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        async def heartbeat():
+            while True:
+                await asyncio.sleep(.01)
+        self.heartbeat = asyncio.create_task(heartbeat())
+
+    async def asyncTearDown(self):
+        self.heartbeat.cancel()
+        await asyncio.gather(self.heartbeat, return_exceptions=True)
+
     async def test_save_and_replay_over_the_local_workspace(self):
         with tempfile.TemporaryDirectory() as directory:
             transport = httpx.ASGITransport(app=create_app(state_dir=Path(directory)))
@@ -112,6 +123,30 @@ class HTTPTests(unittest.IsolatedAsyncioTestCase):
                     "operation": "from-dataset", "dataset_id": dataset["dataset_id"],
                     "kind": "roll-spread", "instrument_id": "US:AAA", "field": "return_1", "inputs": {}})
                 self.assertEqual(refused.status_code, 422)
+
+    async def test_named_factor_binding_http_restart_and_rejected_ambiguous_rows(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            seed_persisted_fixture(root)
+            dataset = PersistedDatasetWorkspace(root).build(dataset_request()).to_dict()["data"]
+            covariance = CalculatorJournalWorkspace(root).run({
+                "operation": "from-dataset", "dataset_id": dataset["dataset_id"], "kind": "ledoit-wolf",
+                "instruments": ["US:AAA", "US:BBB"], "field": "return_1", "inputs": {},
+            }).to_dict()["data"]
+            endpoint = "/api/v1/workspace/calculator-journal"
+            request = {"operation": "from-record", "record_id": covariance["record_id"], "kind": "factor-neutral",
+                       "factor_exposures_by_instrument": {"US:AAA": [1.], "US:BBB": [-1.]}, "inputs": {}}
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(state_dir=root)), base_url="http://test") as client:
+                result = await client.post(endpoint, json=request)
+                self.assertEqual(result.status_code, 200, result.text)
+                saved = result.json()["data"]
+                refused = await client.post(endpoint, json={**request, "inputs": {"factor_exposures": [[1.], [-1.]]}})
+                self.assertEqual(refused.status_code, 422)
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(state_dir=root)), base_url="http://test") as client:
+                replay = await client.post(endpoint, json={"operation": "replay", "record_id": saved["record_id"]})
+                self.assertEqual(replay.status_code, 200, replay.text)
+                self.assertEqual(replay.json()["data"]["result"], saved["result"])
+                self.assertFalse(replay.json()["data"]["trading_approved"])
 
 
 class DatasetBindingTests(unittest.TestCase):
@@ -241,6 +276,33 @@ class DatasetBindingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unbound"):
             self.workspace.run({"operation": "from-record", "record_id": covariance["record_id"],
                                 "kind": "hierarchical-risk-parity", "inputs": {"covariance": [[1, 0], [0, 1]]}})
+
+    def test_factor_neutral_binds_instrument_names_and_replays_without_dataset(self):
+        covariance = self.workspace.run({
+            "operation": "from-dataset", "dataset_id": self.dataset["dataset_id"],
+            "kind": "ledoit-wolf", "instruments": ["US:BBB", "US:AAA"], "field": "return_1", "inputs": {},
+        }).to_dict()["data"]
+        request = {"operation": "from-record", "record_id": covariance["record_id"],
+                   "kind": "factor-neutral", "inputs": {"max_weight": .75},
+                   "factor_exposures_by_instrument": {"US:AAA": [1.], "US:BBB": [-1.]}}
+        result = self.workspace.run(request).to_dict()["data"]
+        self.assertEqual(result["inputs"]["factor_exposures"], [[-1.], [1.]])
+        self.assertAlmostEqual(result["result"]["weights"][0], .5, places=7)
+        self.assertEqual(result["source"]["factor_knowledge_at"], "UNKNOWN")
+        self.assertEqual(result["source"]["dataset_classification"], "SYNTHETIC")
+        self.assertFalse(result["trading_approved"])
+        ordered = {**request, "factor_exposures_by_instrument": {"US:BBB": [-1.], "US:AAA": [1.]}}
+        self.assertEqual(self.workspace.run(ordered).to_dict()["data"]["record_id"], result["record_id"])
+        for changed in ({}, {"US:AAA": [1.]}, {"US:AAA": [1.], "US:BBB": [-1.], "US:CCC": [0.]}):
+            with self.assertRaises(ValueError):
+                self.workspace.run({**request, "factor_exposures_by_instrument": changed})
+        for inputs in ({"factor_exposures": [[1.], [-1.]]}, {"covariance": [[1., 0.], [0., 1.]]}):
+            with self.assertRaises(ValueError):
+                self.workspace.run({**request, "inputs": inputs})
+        (self.root / "research-datasets" / "datasets" / f"{self.dataset['dataset_id']}.json").unlink()
+        again = CalculatorJournalWorkspace(self.root).run({"operation": "replay", "record_id": result["record_id"]})
+        self.assertEqual(again.to_dict()["data"]["result"], result["result"])
+        self.assertFalse((self.root / "execution-engine").exists())
 
     def test_from_screen_binds_black_litterman_and_risk_parity(self):
         from gig.service.persisted_research import PersistedResearchWorkspace

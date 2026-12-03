@@ -32,14 +32,14 @@ DATASET_BINDINGS = {
     "ledoit-wolf": ("returns", frozenset({"return_1"}), "panel"),
     "minimum-cvar": ("scenarios", frozenset({"return_1"}), "panel"),
 }
-COVARIANCE_BINDINGS = frozenset({"hierarchical-risk-parity", "maximum-diversification"})
+COVARIANCE_BINDINGS = frozenset({"hierarchical-risk-parity", "maximum-diversification", "factor-neutral"})
 SIZE_BINDINGS = frozenset({
     "historical-var-components", "liquidity-var", "almgren-chriss", "participation-schedule",
     "shortfall-simulation",
 })
 SCREEN_BINDINGS = frozenset({"black-litterman", "risk-parity", "hierarchical-risk-parity"})
 SIZE_WEIGHT_KINDS = frozenset({"risk-parity", "hierarchical-risk-parity", "maximum-diversification"})
-OPTIONS_BINDINGS = frozenset({"svi-smile", "sabr-smile", "option-greeks-advanced", "heston-calibration"})
+OPTIONS_BINDINGS = frozenset({"svi-smile", "sabr-smile", "option-greeks-advanced", "heston-calibration", "dupire-local-vol"})
 SIZE_RECORD_BINDINGS = frozenset({"conditional-stress"})
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS records(
@@ -276,7 +276,7 @@ class CalculatorJournalWorkspace:
         return self.journal.save(kind, {**inputs, argument: matrix}, source=source)
 
     def _from_record(self, payload: dict[str, Any]) -> dict[str, Any]:
-        fields = _fields(payload, {"operation", "record_id", "kind", "inputs"},
+        fields = _fields(payload, {"operation", "record_id", "kind", "inputs", "factor_exposures_by_instrument"},
                          {"operation", "record_id", "kind", "inputs"})
         kind = fields["kind"]
         if not isinstance(kind, str) or kind not in COVARIANCE_BINDINGS:
@@ -295,6 +295,23 @@ class CalculatorJournalWorkspace:
             for key in ("dataset_id", "dataset_classification", "instruments"):
                 if key in parent_source:
                     source[key] = parent_source[key]
+        if kind == "factor-neutral":
+            instruments = source.get("instruments")
+            exposures = fields.get("factor_exposures_by_instrument")
+            if (not source.get("dataset_id") or not isinstance(instruments, list)
+                    or not 2 <= len(instruments) <= 64 or len(instruments) != len(covariance)
+                    or any(not isinstance(item, str) for item in instruments)
+                    or len(set(instruments)) != len(instruments)):
+                raise ValueError("factor allocation requires instrument-identified persisted-data covariance")
+            if (not isinstance(exposures, dict) or set(exposures) != set(instruments)
+                    or "factor_exposures" in inputs):
+                raise ValueError("factor exposures must name every covariance instrument exactly once; anonymous rows are refused")
+            inputs = {**inputs, "factor_exposures": [exposures[item] for item in instruments]}
+            source.update(factor_exposure_origin="CALLER_ASSUMPTIONS_NOT_OBSERVATIONS",
+                          factor_knowledge_at="UNKNOWN", factor_model_identity="UNKNOWN",
+                          exposure_alignment="EXACT_INSTRUMENT_IDENTITIES_IN_PINNED_COVARIANCE_ORDER")
+        elif "factor_exposures_by_instrument" in fields:
+            raise ValueError("named factor exposures are valid only for factor-neutral allocation")
         return self.journal.save(kind, {**inputs, "covariance": covariance}, source=source)
 
     def _from_size(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -652,6 +669,40 @@ class CalculatorJournalWorkspace:
             raise ValueError("calculator inputs must be an object")
         from gig.service.options_workspace import OptionsWorkspace
         options = OptionsWorkspace(self.directory).load(fields["options_run_id"])
+        if kind == "dupire-local-vol":
+            if inputs or any(key in fields for key in ("expiry", "contract_id", "contract_ids")):
+                raise ValueError("Dupire binds the complete admitted CALL grid; axis overrides and subsets are refused")
+            calls = [row for row in options.get("rows", []) if row.get("right") == "CALL"]
+            if not 15 <= len(calls) <= 4096:
+                raise ValueError("Dupire needs a complete grid of at least 3 expiries and 5 log-moneyness points")
+            grid: dict[float, dict[float, dict[str, Any]]] = {}
+            for row in calls:
+                if (row.get("state") != "AVAILABLE" or row.get("style") != "EUROPEAN"
+                        or row.get("implied_volatility") is None or row.get("log_forward_moneyness") is None):
+                    raise ValueError("Dupire requires every CALL in the run to have admitted European IV")
+                time, coordinate = float(row["ttm"]), float(row["log_forward_moneyness"])
+                cell = grid.setdefault(time, {})
+                if coordinate in cell:
+                    raise ValueError("ambiguous duplicate Dupire grid coordinate")
+                cell[coordinate] = row
+            times = sorted(grid)
+            coordinates = sorted(grid[times[0]])
+            if (not 3 <= len(times) <= 64 or not 5 <= len(coordinates) <= 64
+                    or any(set(grid[t]) != set(coordinates) for t in times)):
+                raise ValueError("Dupire needs an exact rectangular log-forward grid; no interpolation or strike rounding")
+            variance = [[float(grid[t][k]["implied_volatility"])**2*t for k in coordinates] for t in times]
+            grid_contract_ids = [[grid[t][k]["contract_id"] for k in coordinates] for t in times]
+            source = {
+                "options_run_id": options["run_id"], "underlying_id": options["underlying_id"],
+                "options_input_classification": options["input_classification"],
+                "source_snapshot_id": options["source_snapshot_id"], "grid_contract_ids": grid_contract_ids,
+                "argument": "expiries/log_moneyness/total_variance",
+                "extraction": "EXACT_ADMITTED_CALL_IV_GRID_NO_INTERPOLATION",
+                "total_variance_classification": "MODEL_ESTIMATE_FROM_MIDPOINT_IV",
+                "local_volatility_observed": False, "trading_approved": False,
+            }
+            return self.journal.save(kind, {"expiries": times, "log_moneyness": coordinates,
+                                            "total_variance": variance}, source=source)
         if kind == "heston-calibration":
             if any(key in inputs for key in ("spot", "rate", "div", "quotes")):
                 raise ValueError("calculator inputs must leave spot, rate, div and quotes unbound")

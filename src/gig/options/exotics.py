@@ -80,8 +80,10 @@ def heston(spot, strike, rate=0., div=0., ttm=1., call=True, *, initial_variance
             "parameter_limits": "CALLER_PARAMETERS_NOT_CALIBRATED_TO_ANY_QUOTE", "classification": "MODEL_ESTIMATE"}
 
 
-def calibrate_heston(spot, quotes, rate=0., div=0.) -> dict:
+def calibrate_heston(spot, quotes, rate=0., div=0., *, include_work_diagnostics=False) -> dict:
     """Fit bounded Heston parameters to a caller-supplied, one-underlying option strip."""
+    if not isinstance(include_work_diagnostics, bool):
+        raise ValueError("include_work_diagnostics must be a boolean")
     spot = checks.number(spot, "spot", positive=True, high=1e12)
     rate = checks.number(rate, "rate", low=-10., high=10.)
     div = checks.number(div, "div", low=-10., high=10.)
@@ -110,7 +112,16 @@ def calibrate_heston(spot, quotes, rate=0., div=0.) -> dict:
     if len({row[0] for row in parsed}) < 5 or len({row[1] for row in parsed}) < 3:
         raise ValueError("Heston calibration needs at least 5 strikes and 3 maturities")
 
+    # SciPy nfev excludes finite-difference Jacobian work. Count all price
+    # vectors, including the final report, rather than treating nfev as total work.
+    price_vectors = 0
+    maximum_price_vectors = 60*6+1
+
     def model_prices(parameters):
+        nonlocal price_vectors
+        if price_vectors >= maximum_price_vectors:
+            raise ValueError("Heston calibration exhausted its total pricing-work budget")
+        price_vectors += 1
         v0, kappa, theta, xi, rho = parameters
         return np.asarray([
             heston(spot, strike, rate, div, ttm, call, initial_variance=v0, mean_reversion=kappa,
@@ -130,7 +141,7 @@ def calibrate_heston(spot, quotes, rate=0., div=0.) -> dict:
     prices = model_prices(fitted.x)
     errors = prices-observed
     v0, kappa, theta, xi, rho = (float(value) for value in fitted.x)
-    return {
+    report = {
         "method": "HESTON_1993_BOUNDED_LEAST_SQUARES",
         "optimizer": "SCIPY_TRUST_REGION_REFLECTIVE",
         "objective": "UNWEIGHTED_SQUARED_PRICE_ERROR_NORMALIZED_BY_SPOT",
@@ -152,6 +163,15 @@ def calibrate_heston(spot, quotes, rate=0., div=0.) -> dict:
         "limits": "SINGLE_UNDERLYING_CALLER_QUOTES_BOUNDED_LOCAL_FIT_NO_MARKET_OR_PORTFOLIO_CLAIM",
         "classification": "MODEL_ESTIMATE",
     }
+
+    if include_work_diagnostics:
+        report["pricing_work"] = {"price_vector_evaluations": price_vectors,
+                                  "option_pricings": price_vectors*len(parsed),
+                                  "price_vector_evaluation_budget": maximum_price_vectors,
+                                  "objective_evaluation_budget": 60,
+                                  "finite_difference_work_included": True,
+                                  "report_version": "gig.heston-pricing-work.v1"}
+    return report
 
 
 def barrier(spot, strike, barrier_level, rate=0., div=0., vol=.2, ttm=1., call=True, *, direction, knock,
