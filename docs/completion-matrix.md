@@ -554,6 +554,16 @@ socket with client proxies disabled. It kills only that fixture process after a
 durable acknowledgment, restarts it and verifies identical XBRL replay after a
 later document correction. This is not container or mid-commit power-loss evidence.
 
+Native ARM64 CI is configured on GitHub's standard `ubuntu-24.04-arm` runner,
+guarded to public repositories only. Official free/public-runner terms and
+architecture are documented at
+https://docs.github.com/en/actions/reference/runners/github-hosted-runners .
+The job asserts Ubuntu24.04/ARM64, verifies AArch64 ELF headers, independently
+installs the CPU wheel and runs native, financial, cost and process-recovery
+acceptance. Its execution status belongs to the exact-head CI evidence; configuration
+alone is not runtime validation. Hosted ARM64 VM evidence does not establish
+physical Oracle Ampere, full ARM64 model coverage or container acceptance.
+
 Executed-cost admission also rejects padded/control-character source identities
 and malformed evidence classes. A reproduced trailing-space simulator relabeling
 bypass is closed without normalizing source evidence or promoting simulation.
