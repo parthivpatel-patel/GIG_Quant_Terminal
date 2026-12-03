@@ -435,6 +435,10 @@ def replay(corpus: FinancialCorpus, record_id: str) -> dict[str, Any]:
     again: dict[str, Any] | None
     if operation == "statements":
         again = statements(corpus, saved["document_id"])
+    elif operation == "xbrl-instance":
+        from gig.financial_intelligence.xbrl import instance
+
+        again = instance(corpus, saved["document_id"])
     elif operation == "digest":
         again = multi_document_digest(corpus, saved["query"], saved["as_of"], per_document=saved["per_document"],
                                       expand=saved["expand"], document_ids=saved["corpus_document_ids"])

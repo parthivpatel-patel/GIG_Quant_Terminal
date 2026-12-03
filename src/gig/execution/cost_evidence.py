@@ -19,6 +19,8 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import unicodedata
+from bisect import bisect_left, bisect_right
 from collections.abc import Mapping, Sequence
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -60,6 +62,15 @@ def _text(value: Any, name: str) -> str:
     if not isinstance(value, str) or not value.strip() or len(value) > 256:
         raise ValueError(f"{name} must be a nonempty string")
     return value
+
+
+def _source(value: Any, name: str) -> str:
+    source = _text(value, name)
+    # Do not silently normalize evidence identities or allow a padded known
+    # simulator label to bypass the observed-evidence admission boundary.
+    if source != source.strip() or any(unicodedata.category(character) in {"Cc", "Cf", "Cs"} for character in source):
+        raise ValueError(f"{name} requires an unpadded source identity without control characters")
+    return source
 
 
 def _side(value: Any) -> int:
@@ -113,24 +124,41 @@ def _estimate(row: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _match_prints(fills: list[dict[str, Any]], prints: list[dict[str, Any]], tolerance_ns: int) -> None:
-    claims: dict[str, list[str]] = {}
+    # Count overlapping candidate intervals instead of materializing a dense
+    # fill-by-print graph. At the admitted 5,000-row limits that graph can have
+    # 25 million edges, even when every match is necessarily ambiguous.
+    groups: dict[tuple[str, Decimal, Decimal], list[dict[str, Any]]] = {}
+    for printed in prints:
+        groups.setdefault((printed["instrument"], printed["price"], printed["size"]), []).append(printed)
+    times, changes = {}, {}
+    for key, group in groups.items():
+        group.sort(key=lambda printed: printed["observed_ns"])
+        times[key] = [printed["observed_ns"] for printed in group]
+        changes[key] = [0] * (len(group) + 1)
+    candidates: list[tuple[int, dict[str, Any] | None]] = []
     for fill in fills:
-        candidates = [p for p in prints
-                      if p["instrument"] == fill["instrument"] and p["price"] == fill["price"]
-                      and p["size"] == fill["quantity"]
-                      and abs(p["observed_ns"] - fill["executed_ns"]) <= tolerance_ns]
-        fill["_candidates"] = [p["print_id"] for p in candidates]
-        for print_id in fill["_candidates"]:
-            claims.setdefault(print_id, []).append(fill["fill_id"])
-    by_id = {p["print_id"]: p for p in prints}
-    for fill in fills:
-        candidate_ids = fill.pop("_candidates")
-        if not candidate_ids:
+        key = (fill["instrument"], fill["price"], fill["quantity"])
+        stamps = times.get(key, [])
+        start = bisect_left(stamps, fill["executed_ns"] - tolerance_ns)
+        end = bisect_right(stamps, fill["executed_ns"] + tolerance_ns)
+        count = end - start
+        candidates.append((count, groups[key][start] if count == 1 else None))
+        if count:
+            changes[key][start] += 1
+            changes[key][end] -= 1
+    claims: dict[str, int] = {}
+    for key, group in groups.items():
+        count = 0
+        for index, printed in enumerate(group):
+            count += changes[key][index]
+            claims[printed["print_id"]] = count
+    for fill, (count, candidate) in zip(fills, candidates, strict=True):
+        if not count:
             status, matched = "UNMATCHED", None
-        elif len(candidate_ids) > 1 or len(claims[candidate_ids[0]]) > 1:
+        elif count > 1 or candidate is None or claims[candidate["print_id"]] > 1:
             status, matched = "AMBIGUOUS", None
         else:
-            matched = by_id[candidate_ids[0]]
+            matched = candidate
             status = "MATCHED" if matched["source"] != fill["source"] else "SAME_SOURCE_UNVERIFIED"
         fill["print_corroboration"] = status
         fill["matched_print_id"] = None if matched is None else matched["print_id"]
@@ -138,11 +166,11 @@ def _match_prints(fills: list[dict[str, Any]], prints: list[dict[str, Any]], tol
 
 def _fill(row: Mapping[str, Any], as_of_ns: int) -> dict[str, Any]:
     evidence_class = row["evidence_class"]
-    if evidence_class not in FILL_CLASSES:
+    if not isinstance(evidence_class, str) or evidence_class not in FILL_CLASSES:
         raise ValueError("unsupported fill evidence class")
     if evidence_class == BROKER:
         raise ValueError("BROKER_RECONCILED evidence requires an authorized broker connection; brokerage is disabled")
-    source = _text(row["source"], "source")
+    source = _source(row["source"], "source")
     if evidence_class == OBSERVED and source.lower() in SIMULATOR_SOURCES:
         raise ValueError("simulator output cannot be admitted as observed historical execution")
     executed = aware_timestamp(row["executed_at"])
@@ -177,12 +205,12 @@ def _fill(row: Mapping[str, Any], as_of_ns: int) -> dict[str, Any]:
             raise ValueError("post-trade midpoint must follow execution and precede the cutoff")
         impact = side * (_decimal(post["mid"], "post_trade_mid", positive=True) - mid) * quantity
         impact_state = "MEASURED_PRICE_MOVE_NOT_CAUSAL"
-        _text(post["source"], "post_trade.source")
+        _source(post["source"], "post_trade.source")
     notional = price * quantity
     return {
         "fill_id": _text(row["fill_id"], "fill_id"), "instrument": _text(row["instrument"], "instrument"),
         "side": row["side"], "evidence_class": evidence_class, "source": source,
-        "arrival_source": _text(arrival["source"], "arrival.source"),
+        "arrival_source": _source(arrival["source"], "arrival.source"),
         "quantity": quantity, "price": price, "notional": notional, "arrival_mid": mid,
         "executed_at": executed.isoformat(), "executed_ns": executed.value,
         "arrival_at": arrival_at.isoformat(), "arrival_ns": arrival_at.value,
@@ -200,7 +228,7 @@ def _print(row: Mapping[str, Any], as_of_ns: int) -> dict[str, Any]:
     return {"print_id": _text(row["print_id"], "print_id"), "instrument": _text(row["instrument"], "instrument"),
             "price": _decimal(row["price"], "price", positive=True),
             "size": _decimal(row["size"], "size", positive=True),
-            "observed_ns": observed.value, "source": _text(row["source"], "source")}
+            "observed_ns": observed.value, "source": _source(row["source"], "source")}
 
 
 def _participation(fill: dict[str, Any], prints: list[dict[str, Any]], limit: Decimal | None) -> None:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from setuptools import setup
+from setuptools import Extension, setup
 from setuptools.command.build_ext import build_ext as _build_ext
 
 try:
@@ -13,17 +13,27 @@ except ImportError:
 
 
 class OptionalBuildExt(_pybind_build):  # type: ignore[misc]
-    def build_extensions(self) -> None:
+    def build_extension(self, ext) -> None:
         try:
-            super().build_extensions()
+            super().build_extension(ext)
         except Exception as exc:
-            print("GIG C++ extension not built (Python fallback active):", exc)
-            self.extensions = []
+            print(f"GIG optional extension {ext.name} not built (explicit native mode unavailable):", exc)
+            self._failed_extensions = getattr(self, "_failed_extensions", set()) | {ext.name}
+
+    def build_extensions(self) -> None:
+        super().build_extensions()
+        failed = getattr(self, "_failed_extensions", set())
+        self.extensions = [ext for ext in self.extensions if ext.name not in failed]
 
 
-ext_modules = []
+ext_modules = [
+    # A private C ABI library loaded through ctypes, not a Python module. The
+    # platform-tagged filename ensures wheels never mix host architectures.
+    Extension("gig.native._rolling", ["src/cpp/rolling.cpp"], language="c++",
+              extra_compile_args=["-std=c++20", "-O3", "-Wall", "-Wextra", "-Werror"]),
+]
 if Pybind11Extension is not None:
-    ext_modules = [
+    ext_modules += [
         Pybind11Extension(
             "gig._speed",
             ["src/cpp/speed.cpp"],

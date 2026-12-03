@@ -172,6 +172,17 @@ class CostEvidenceHTTPTests(unittest.IsolatedAsyncioTestCase):
         await self.client.aclose()
         self.clock.cancel()
 
+    async def test_source_identity_and_evidence_class_errors_are_safely_serialized(self):
+        for field, value in (("source", "offline-simulator "), ("evidence_class", {}), ("evidence_class", [])):
+            payload = request()
+            payload['fills'][0][field] = value
+            response = await self.client.post('/api/v1/analytics/cost-evidence', json=payload)
+            with self.subTest(field=field, value=value):
+                self.assertEqual(response.status_code, 422, response.text)
+                self.assertEqual(response.json()['error']['code'], 'INVALID_REQUEST')
+                self.assertNotIn('unhashable', response.text)
+                self.assertNotIn('offline-simulator', response.text)
+
     async def test_envelope_and_rejections(self):
         response = await self.client.post("/api/v1/analytics/cost-evidence", json=request())
         self.assertEqual(response.status_code, 200, response.text)

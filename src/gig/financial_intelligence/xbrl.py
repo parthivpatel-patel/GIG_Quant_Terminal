@@ -1,0 +1,228 @@
+"""Bounded standalone XBRL instance extraction; declarations are not verified facts.
+
+No taxonomy/schema fetching, inline XBRL, dimensions, tuples, fractions or unit
+division. XML entities/DTDs reject before parsing. Original element byte ranges
+are retained; none of this establishes issuer identity or filing authenticity.
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+from dataclasses import dataclass, field
+from datetime import date
+from decimal import Decimal
+from typing import Any
+from xml.parsers import expat
+
+from gig.financial_intelligence.research import IMPLEMENTATION
+from gig.financial_intelligence.store import FinancialCorpus, digest
+
+PROTOCOL = "gig.xbrl-instance-declarations.v1"
+X = "http://www.xbrl.org/2003/instance}"
+NIL = "http://www.w3.org/2001/XMLSchema-instance}nil"
+LINK = "http://www.xbrl.org/2003/linkbase}schemaRef"
+
+
+@dataclass
+class _Node:
+    name: str
+    attrs: dict[str, str]
+    start: int
+    namespaces: dict[str, str]
+    opening_end: int = 0
+    end: int = 0
+    text: str = ""
+    children: list[_Node] = field(default_factory=list)
+
+
+def _tree(raw: bytes) -> _Node:
+    if not 1 <= len(raw) <= 32768 or b"<!DOCTYPE" in raw.upper() or b"<!ENTITY" in raw.upper():
+        raise ValueError("bounded XBRL without DTDs or entities required")
+    raw.decode("utf-8", errors="strict")
+    encoding = re.search(rb"<\?xml\b[^?]*\bencoding\s*=\s*['\"]([^'\"]+)['\"]", raw, re.I)
+    if encoding and encoding[1].upper() not in {b"UTF-8", b"UTF8"}:
+        raise ValueError("XBRL source must declare UTF-8")
+    parser = expat.ParserCreate(namespace_separator="}")
+    stack: list[_Node] = []
+    roots: list[_Node] = []
+    pending: dict[str, str] = {}
+    count = 0
+    def opening_end(at):
+        quote = None
+        for index in range(at, len(raw)):
+            byte = raw[index]
+            if quote is not None:
+                if byte == quote:
+                    quote = None
+            elif byte in (34, 39):
+                quote = byte
+            elif byte == 62:
+                return index+1
+        raise ValueError("incomplete XBRL opening tag")
+    def namespace(prefix, uri):
+        if len(pending) >= 32:
+            raise ValueError("XBRL namespace budget exceeded")
+        pending[prefix or ""] = uri or ""
+    def start(name, attrs):
+        nonlocal count
+        count += 1
+        if count > 1024 or len(stack) >= 16 or len(attrs) > 16:
+            raise ValueError("XBRL structure budget exceeded")
+        inherited = stack[-1].namespaces if stack else {}
+        namespaces = {**inherited, **pending}
+        pending.clear()
+        if len(namespaces) > 32:
+            raise ValueError("XBRL namespace budget exceeded")
+        node = _Node(name, attrs, parser.CurrentByteIndex, namespaces)
+        node.opening_end = opening_end(node.start)
+        (stack[-1].children if stack else roots).append(node)
+        stack.append(node)
+    def end(name):
+        node = stack.pop()
+        at = parser.CurrentByteIndex
+        # Expat points at the closing '<', or after '/>' for an empty element.
+        node.end = node.opening_end if raw[node.opening_end-2:node.opening_end] == b"/>" else raw.index(b">", at)+1
+    def text(body):
+        if stack:
+            stack[-1].text += body
+    parser.StartNamespaceDeclHandler = namespace
+    parser.StartElementHandler, parser.EndElementHandler, parser.CharacterDataHandler = start, end, text
+    try:
+        parser.Parse(raw, True)
+    except expat.ExpatError as exc:
+        raise ValueError("invalid standalone XBRL XML") from exc
+    if len(roots) != 1 or roots[0].name != X+"xbrl":
+        raise ValueError("standalone XBRL instance root required")
+    return roots[0]
+
+
+def _one(node: _Node, name: str) -> _Node:
+    matches = [child for child in node.children if child.name == X+name]
+    if len(matches) != 1:
+        raise ValueError("one declared XBRL "+name+" required")
+    return matches[0]
+
+
+def _date(node: _Node) -> str:
+    value = node.text.strip()
+    if node.children or date.fromisoformat(value).isoformat() != value:
+        raise ValueError("XBRL periods require exact calendar dates")
+    return value
+
+
+def _context(node: _Node) -> dict[str, Any]:
+    entity, period = _one(node, "entity"), _one(node, "period")
+    identifier = _one(entity, "identifier")
+    if (len(node.children) != 2 or len(entity.children) != 1 or identifier.children
+            or not identifier.text.strip() or not identifier.attrs.get("scheme")):
+        raise ValueError("dimensions, segments and incomplete entities are unsupported")
+    instant = [child for child in period.children if child.name == X+"instant"]
+    if instant and len(period.children) == 1:
+        dates = {"kind": "INSTANT", "instant": _date(instant[0])}
+    elif not instant and len(period.children) == 2:
+        beginning, ending = _date(_one(period, "startDate")), _date(_one(period, "endDate"))
+        if beginning > ending:
+            raise ValueError("XBRL duration is reversed")
+        dates = {"kind": "DURATION", "start_date": beginning, "end_date": ending}
+    else:
+        raise ValueError("unsupported XBRL period")
+    return {"declared_entity": identifier.text.strip(), "declared_scheme": identifier.attrs["scheme"],
+            "entity_identity_state": "UNVERIFIED_DECLARATION", "period": dates}
+
+
+def _unit(node: _Node) -> str:
+    measure = _one(node, "measure")
+    if len(node.children) != 1 or measure.children:
+        raise ValueError("compound XBRL units are unsupported")
+    parts = measure.text.strip().split(":")
+    prefix, local = (parts[0], parts[1]) if len(parts) == 2 else ("", parts[0])
+    if len(parts) > 2 or not re.fullmatch(r"[A-Za-z_][\w.-]*", local) or prefix not in measure.namespaces:
+        raise ValueError("XBRL unit QName is unresolved")
+    return "{"+measure.namespaces[prefix]+"}"+local
+
+
+def instance(corpus: FinancialCorpus, document_id: str) -> dict[str, Any]:
+    document = corpus.document(document_id)
+    metadata = document["metadata"]
+    raw = corpus.original_bytes(document_id)
+    root = _tree(raw)
+    def citation(node):
+        quoted = raw[node.start:node.end]
+        return {"document_id": metadata["document_id"], "raw_sha256": metadata["raw_sha256"],
+                "source_start": node.start, "source_end": node.end, "source_excerpt": quoted.decode("utf-8"),
+                "quoted_bytes_sha256": hashlib.sha256(quoted).hexdigest(),
+                "binding_scope": "ORIGINAL_XML_ELEMENT_NOT_SAVED_QUERY"}
+    contexts: dict[str, dict[str, Any]] = {}
+    units: dict[str, dict[str, Any]] = {}
+    for name, target, parser in (("context", contexts, _context), ("unit", units, _unit)):
+        for node in [n for n in root.children if n.name == X+name]:
+            identity = node.attrs.get("id")
+            if not identity or identity in target or len(target) >= 16:
+                raise ValueError("bounded distinct XBRL context/unit IDs required")
+            target[identity] = {"declaration": parser(node), "citation": citation(node)}
+    rows: list[dict[str, Any]] = []
+    unsupported: list[dict[str, Any]] = []
+    seen: dict[tuple[str, str, str], Decimal | None] = {}
+    for node in root.children:
+        if node.name in {X+"context", X+"unit", LINK}:
+            continue
+        if len(rows)+len(unsupported) >= 128:
+            raise ValueError("XBRL fact budget exceeded")
+        if node.children or "}" not in node.name or not node.attrs.get("contextRef"):
+            raise ValueError("XBRL tuples and unbound facts are unsupported")
+        if set(node.attrs)-{"contextRef", "unitRef", "decimals", "precision", "id", NIL}:
+            raise ValueError("unsupported XBRL fact attributes")
+        context_id, unit_id = node.attrs["contextRef"], node.attrs.get("unitRef", "")
+        if context_id not in contexts or (unit_id and unit_id not in units):
+            raise ValueError("XBRL fact has an unknown context or unit")
+        if not unit_id:
+            unsupported.append({"concept": node.name, "state": "UNAVAILABLE_NONNUMERIC_OR_UNIT_MISSING", "citation": citation(node)})
+            continue
+        nil = node.attrs.get(NIL, "false")
+        if nil not in {"true", "false", "1", "0"}:
+            raise ValueError("invalid XBRL nil declaration")
+        text = node.text.strip()
+        value = None
+        if nil in {"true", "1"}:
+            if text:
+                raise ValueError("nil XBRL fact cannot contain a value")
+        else:
+            if len(text) > 64 or not re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)", text):
+                raise ValueError("bounded exact XBRL decimal required")
+            number = Decimal(text)
+            exponent = number.as_tuple().exponent
+            if len(number.as_tuple().digits) > 34 or not isinstance(exponent, int) or exponent < -18:
+                raise ValueError("XBRL decimal precision is unsupported")
+            value = format(number, "f")
+        accuracy = node.attrs.get("decimals")
+        if "precision" in node.attrs or (accuracy is not None and accuracy != "INF" and
+                (not re.fullmatch(r"-?[0-9]{1,2}", accuracy) or not -18 <= int(accuracy) <= 18)):
+            raise ValueError("unsupported XBRL declared accuracy")
+        key = (node.name, context_id, unit_id)
+        numeric = None if value is None else Decimal(value)
+        duplicate = "NOT_DUPLICATED" if key not in seen else (
+            "DUPLICATE_SAME_VALUE" if seen[key] == numeric else "CONFLICTING_DECLARED_VALUES")
+        seen.setdefault(key, numeric)
+        rows.append({"concept": node.name, "context_id": context_id, "unit_id": unit_id,
+                     "decimal_value": value, "raw_value": text, "declared_decimals": accuracy,
+                     "value_state": "UNAVAILABLE_DECLARED_NIL" if value is None else "DECLARED_NOT_VERIFIED",
+                     "accuracy_state": "UNKNOWN" if accuracy is None else "DECLARED_NOT_VERIFIED",
+                     "duplicate_state": duplicate, "citation": citation(node)})
+    body = {"implementation": IMPLEMENTATION, "operation": "xbrl-instance", "parser_protocol": PROTOCOL,
+            "document_id": metadata["document_id"], "as_of": metadata["known_at"], "known_at": metadata["known_at"],
+            "classification": metadata["classification"], "raw_sha256": metadata["raw_sha256"],
+            "source": {key: metadata[key] for key in ("source_url", "license", "license_note", "publication_time",
+                                                     "publication_state", "source_acquired_at", "known_at", "normalization")},
+            "contexts": contexts, "units": units, "rows": rows, "unsupported_facts": unsupported,
+            "numeric_values_state": "AVAILABLE" if any(row["decimal_value"] is not None for row in rows)
+                                    else "UNAVAILABLE_NO_DECLARED_NUMERIC_VALUES",
+            "schema_references_not_fetched": sum(n.name == LINK for n in root.children),
+            "schema_validation_state": "UNAVAILABLE_NOT_PERFORMED", "content_truth_state": "UNKNOWN",
+            "issuer_identity_state": "UNKNOWN", "source_authenticity_state": "UNKNOWN", "trading_approved": False,
+            "generative_state": "UNAVAILABLE", "certified": False,
+            "limitations": ["Extracts literal standalone XBRL declarations, not verified issuer facts or validated accounting",
+                            "No taxonomy/schema fetching or validation, inline XBRL, dimensions, tuples, fractions or compound units",
+                            "Context reporting periods do not establish publication or historical information availability",
+                            "Duplicate diagnostics compare same-ID-bound literal numeric values, not XBRL rounding-interval consistency",
+                            "Element byte binding is not a saved-query citation audit or source authenticity"]}
+    return {**body, "record_id": digest(body)}

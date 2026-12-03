@@ -520,3 +520,36 @@ not an observed print. Replay preserves pinned inputs and original source text.
 No broker activity, economic validation, production promotion or certification.
 Docker daemon observation unavailable; physicalARM64/Ampere unverified;
 Family34blocked;fully_funded_certified=false;T4_NOT_CERTIFIED;§139UNSUPPLIED.
+
+## Bounded standalone XBRL declarations
+
+Financial Intelligence extracts exact numeric declarations from an explicitly
+admitted original XBRL instance, with context periods, declared entity text,
+resolved simple-unit QNames, nil/missingness and conflicting-duplicate diagnostics.
+Facts, contexts and units bind original UTF-8 element byte ranges. Immutable
+research records and HTTP/workbench replay retain document identity, acquisition
+clock and license provenance after restart or later revisions. The included
+instance is authored SYNTHETIC data, not a fetched filing.
+No schema/taxonomy fetching or validation, inline XBRL, dimensions, tuples,
+fractions or compound units. Fact identity/truth/authenticity remain unverified;
+context periods do not establish historical information availability. DTDs,
+entities, unsupported scaling/accuracy, foreign references and budgets reject
+before saving a research result.32combined financial tests and14typed modules
+pass locally; final browser, full regression and publication gates remain in
+the feature PR evidence. Existing text statements still report XBRL unavailable.
+
+## Installed native wheel boundary
+
+The wheel build now compiles and includes the private C ABI rolling library
+alongside the sector-neutralization extension. Loading remains explicit and
+package-local; imports never compile code or search system library paths.
+One optional extension failure no longer discards another successful build.
+An independently installed x86_64 wheel passes25native/operations tests and
+11subtests with no skips. CI now asserts both installed kernels before running
+their numerical, missing-library, recovery and lookup tests. This verifies
+wheel behavior, not Docker startup or physicalARM64/Ampere acceptance.
+
+Executed-cost admission also rejects padded/control-character source identities
+and malformed evidence classes. A reproduced trailing-space simulator relabeling
+bypass is closed without normalizing source evidence or promoting simulation.
+Unit and HTTP regressions verify rejection and safe error serialization.

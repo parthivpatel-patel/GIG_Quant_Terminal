@@ -131,6 +131,15 @@ class FinancialCorpus:
     def admit_html(self, payload):
         return self.admit(*ingest.html_document(payload))
 
+    def original_bytes(self, document_id: str) -> bytes:
+        """Read validated immutable original bytes, never a rendered reconstruction."""
+        metadata = self.document(document_id)["metadata"]
+        with closing(self._connect()) as db:
+            row = db.execute("SELECT raw FROM documents WHERE id=?", (metadata["document_id"],)).fetchone()
+        if row is None or hashlib.sha256(row[0]).hexdigest() != metadata["raw_sha256"]:
+            raise ValueError("financial original bytes changed")
+        return bytes(row[0])
+
     def document(self, document_id):
         document_id = _sha(document_id)
         if not self.path.exists():
