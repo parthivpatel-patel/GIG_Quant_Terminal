@@ -63,6 +63,15 @@ def _text(value: Any, name: str) -> str:
     return value
 
 
+def _source(value: Any, name: str) -> str:
+    source = _text(value, name)
+    # Do not silently normalize evidence identities or allow a padded known
+    # simulator label to bypass the observed-evidence admission boundary.
+    if source != source.strip() or any(ord(character) < 32 or ord(character) == 127 for character in source):
+        raise ValueError(f"{name} requires an unpadded source identity without control characters")
+    return source
+
+
 def _side(value: Any) -> int:
     if value not in ("BUY", "SELL"):
         raise ValueError("side must be BUY or SELL")
@@ -156,11 +165,11 @@ def _match_prints(fills: list[dict[str, Any]], prints: list[dict[str, Any]], tol
 
 def _fill(row: Mapping[str, Any], as_of_ns: int) -> dict[str, Any]:
     evidence_class = row["evidence_class"]
-    if evidence_class not in FILL_CLASSES:
+    if not isinstance(evidence_class, str) or evidence_class not in FILL_CLASSES:
         raise ValueError("unsupported fill evidence class")
     if evidence_class == BROKER:
         raise ValueError("BROKER_RECONCILED evidence requires an authorized broker connection; brokerage is disabled")
-    source = _text(row["source"], "source")
+    source = _source(row["source"], "source")
     if evidence_class == OBSERVED and source.lower() in SIMULATOR_SOURCES:
         raise ValueError("simulator output cannot be admitted as observed historical execution")
     executed = aware_timestamp(row["executed_at"])
@@ -195,12 +204,12 @@ def _fill(row: Mapping[str, Any], as_of_ns: int) -> dict[str, Any]:
             raise ValueError("post-trade midpoint must follow execution and precede the cutoff")
         impact = side * (_decimal(post["mid"], "post_trade_mid", positive=True) - mid) * quantity
         impact_state = "MEASURED_PRICE_MOVE_NOT_CAUSAL"
-        _text(post["source"], "post_trade.source")
+        _source(post["source"], "post_trade.source")
     notional = price * quantity
     return {
         "fill_id": _text(row["fill_id"], "fill_id"), "instrument": _text(row["instrument"], "instrument"),
         "side": row["side"], "evidence_class": evidence_class, "source": source,
-        "arrival_source": _text(arrival["source"], "arrival.source"),
+        "arrival_source": _source(arrival["source"], "arrival.source"),
         "quantity": quantity, "price": price, "notional": notional, "arrival_mid": mid,
         "executed_at": executed.isoformat(), "executed_ns": executed.value,
         "arrival_at": arrival_at.isoformat(), "arrival_ns": arrival_at.value,
@@ -218,7 +227,7 @@ def _print(row: Mapping[str, Any], as_of_ns: int) -> dict[str, Any]:
     return {"print_id": _text(row["print_id"], "print_id"), "instrument": _text(row["instrument"], "instrument"),
             "price": _decimal(row["price"], "price", positive=True),
             "size": _decimal(row["size"], "size", positive=True),
-            "observed_ns": observed.value, "source": _text(row["source"], "source")}
+            "observed_ns": observed.value, "source": _source(row["source"], "source")}
 
 
 def _participation(fill: dict[str, Any], prints: list[dict[str, Any]], limit: Decimal | None) -> None:

@@ -41,5 +41,7 @@
     "Python allocator tracing excludes untracked native allocations",
     "Single host CPU measurements are not a universal latency guarantee",
     "All inputs are authored synthetic ambiguity fixtures, not observed executions"
-  ]
+  ],
+  "measured_candidate_source_commit": "6b7ab7e515febdd19e02101891e302b804745308",
+  "matching_function_sha256": "597c509789651355c4871210934859e133511cc994d297fcf089fcc165af4bbf"
 }

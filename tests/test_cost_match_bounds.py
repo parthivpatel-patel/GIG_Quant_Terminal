@@ -77,3 +77,24 @@ class CostMatchingBoundsTests(unittest.TestCase):
         self.assertEqual(first['fills'], second['fills'])
         self.assertEqual(first['classes'], second['classes'])
         self.assertFalse(second['claims']['simulated_promoted_by_prints'])
+
+    def test_padded_or_control_character_source_labels_reject_in_every_evidence_role(self):
+        for label in ['offline-simulator ', ' offline-simulator', 'offline-simulator\t', 'offline-simulator\x00']:
+            payload = request()
+            payload['fills'][0]['evidence_class'] = 'OBSERVED_HISTORICAL'
+            payload['fills'][0]['source'] = label
+            with self.subTest(source=repr(label)), self.assertRaises(ValueError):
+                cost_evidence_report(payload)
+        for role in ('arrival', 'post_trade', 'print'):
+            payload = request()
+            selected = payload['prints'][0] if role == 'print' else payload['fills'][0][role]
+            selected['source'] += ' '
+            with self.subTest(role=role), self.assertRaises(ValueError):
+                cost_evidence_report(payload)
+
+    def test_malformed_evidence_classes_are_admission_errors(self):
+        for value in ({}, [], True, None, 1):
+            payload = request()
+            payload['fills'][0]['evidence_class'] = value
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                cost_evidence_report(payload)

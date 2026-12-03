@@ -548,3 +548,8 @@ An independently installed x86_64 wheel passes25native/operations tests and
 11subtests with no skips. CI now asserts both installed kernels before running
 their numerical, missing-library, recovery and lookup tests. This verifies
 wheel behavior, not Docker startup or physicalARM64/Ampere acceptance.
+
+Executed-cost admission also rejects padded/control-character source identities
+and malformed evidence classes. A reproduced trailing-space simulator relabeling
+bypass is closed without normalizing source evidence or promoting simulation.
+Unit and HTTP regressions verify rejection and safe error serialization.

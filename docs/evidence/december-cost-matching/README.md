@@ -21,3 +21,8 @@ prints and complete report/HTTP latency is not measured. It establishes neither
 a universal performance guarantee nor economic usefulness. The correctness
 suite uses a separate brute-force oracle, randomized/permuted inputs, inclusive
 boundaries, shared ambiguous claims and the full admission limit.
+
+The measured module hash refers to the pinned candidate source commit. A later
+admission repair rejects padded/control-character source identities and malformed
+evidence classes; it changes module bytes while preserving the measured matching
+function. Its separate SHA-256 is recorded without altering the measurements.
