@@ -79,7 +79,8 @@ class CostMatchingBoundsTests(unittest.TestCase):
         self.assertFalse(second['claims']['simulated_promoted_by_prints'])
 
     def test_padded_or_control_character_source_labels_reject_in_every_evidence_role(self):
-        for label in ['offline-simulator ', ' offline-simulator', 'offline-simulator\t', 'offline-simulator\x00']:
+        for label in ['offline-simulator ', ' offline-simulator', 'offline-simulator\t', 'offline-simulator\x00',
+                      'offline-simulator\u200b', 'offline-simulator\u202e']:
             payload = request()
             payload['fills'][0]['evidence_class'] = 'OBSERVED_HISTORICAL'
             payload['fills'][0]['source'] = label
