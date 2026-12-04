@@ -113,7 +113,7 @@
   for (const [key] of boundedFamilies) workspaceActions[boundedKind(key)] = "research-model";
   workspaceActions["workspace-options-overlay-replay"] = "options-overlay-replay";
   Object.assign(workspaceActions, { "workspace-economic-research": "economic-research", "workspace-economic-replay": "economic-replay", "workspace-microstructure-admit": "microstructure-admit", "workspace-microstructure-research": "microstructure-research", "workspace-microstructure-replay": "microstructure-replay", "workspace-funded-risk": "funded-risk", "workspace-funded-risk-replay": "funded-risk-replay" });
-  for (const operation of ["initialize", "register", "reserve", "dispatch", "fill", "cancel", "mark", "settle", "state", "replay"]) workspaceActions["workspace-funded-" + operation] = "funded-account";
+  for (const operation of ["initialize", "register", "reserve", "dispatch", "fill", "cancel", "mark", "settle", "state", "replay", "period"]) workspaceActions["workspace-funded-" + operation] = "funded-account";
   Object.assign(workspaceActions, { "workspace-lifecycle-configure": "funded-lifecycle", "workspace-lifecycle-split": "funded-lifecycle", "workspace-lifecycle-dividend": "funded-lifecycle", "workspace-lifecycle-apply": "funded-lifecycle", "workspace-lifecycle-state": "funded-lifecycle", "workspace-lifecycle-replay": "funded-lifecycle", "workspace-statement-admit": "statement-admit", "workspace-statement-reconcile": "statement-reconcile", "workspace-statement-replay": "statement-replay", "workspace-observed-fetch": "observed-reference", "workspace-observed-admit": "observed-reference", "workspace-observed-research": "observed-reference", "workspace-observed-replay": "observed-reference" });
   workspaceActions["workspace-observed-evaluate"] = "observed-reference";
   workspaceActions["workspace-observed-evaluation-replay"] = "observed-reference";
@@ -988,6 +988,7 @@
   examples["workspace-funded-mark"] = { operation: "mark", now: fundedNow, marks: { SYN101: { price: "110", as_of: fundedNow }, [fundedOption]: { price: "2.924497", as_of: fundedNow } }, max_age_seconds: 3600 };
   examples["workspace-funded-settle"] = { operation: "settle", now: "2026-12-02T15:49:00Z", settlement_id: "authored-funded-expiry-1", instrument_id: fundedOption, spot: "100", observed_at: "2026-12-02T15:49:00Z", available_at: "2026-12-02T15:49:00Z", fee: "0" };
   examples["workspace-funded-state"] = { operation: "state", now: fundedNow };
+  examples["workspace-funded-period"] = { operation: "period-attribution", now: fundedNow, opening_snapshot_id: "0".repeat(64), closing_snapshot_id: "0".repeat(64) };
   examples["workspace-funded-replay"] = { operation: "replay", now: fundedNow, snapshot_id: "0".repeat(64) };
   examples["workspace-economic-research"] = { kind: "CPU", run_ids: ["0".repeat(64)], now: pipelineStamp(79), annualization: 98280, cost_bps_grid: [0, 10], slippage_bps_grid: [0, 5], notional: 10000, participation_limit: .1, declared_trials: 4, bootstrap_repetitions: 100, block_size: 5, seed: 17 };
   examples["workspace-economic-replay"] = { report_id: "0".repeat(64) };
@@ -1145,6 +1146,11 @@
     if (kind === "workspace-economic-research" && workflowReferences.run_id) example.run_ids = [workflowReferences.run_id];
     if (kind === "workspace-economic-replay" && workflowReferences.economic_report_id) example.report_id = workflowReferences.economic_report_id;
     if (kind === "workspace-microstructure-replay" && workflowReferences.microstructure_report_id) example.report_id = workflowReferences.microstructure_report_id;
+    if (kind === "workspace-funded-period") {
+      if (workflowReferences.funded_period_open_id) example.opening_snapshot_id = workflowReferences.funded_period_open_id;
+      if (workflowReferences.funded_snapshot_id) example.closing_snapshot_id = workflowReferences.funded_snapshot_id;
+      if (workflowReferences.funded_snapshot_at) example.now = workflowReferences.funded_snapshot_at;
+    }
     if (kind === "workspace-funded-replay" && workflowReferences.funded_snapshot_id) example.snapshot_id = workflowReferences.funded_snapshot_id;
     if (["workspace-funded-risk", "workspace-funded-factor-risk"].includes(kind) && workflowReferences.options_run_id) example.options_run_ids = [workflowReferences.options_run_id];
     if (kind === "workspace-funded-risk-replay" && workflowReferences.funded_risk_id) example.report_id = workflowReferences.funded_risk_id;
@@ -1196,6 +1202,7 @@
       "workspace-funded-mark": "Reconcile SIMULATED positions, exact cash, premium and fee flows using explicit fresh marks. Missing liabilities and unsupported financing remain unknown; no global funding certification is implied.",
       "workspace-funded-settle": "Apply the declared European CASH-settlement assumption using an explicit underlying observation at exact expiry. No physical delivery, American early exercise or observed broker assignment is inferred.",
       "workspace-funded-state": "Inspect the separate SIMULATED cash-account lifecycle and funding evidence. This does not fetch quotes, place orders or replace missing marks.",
+      "workspace-funded-period": "Compare two chronological, reconciled USD account snapshots. Changes in cash, market value and dividend receivables must agree with realized and unrealized P&L, dividend income and fees.",
       "workspace-funded-replay": "Verify and reload an immutable SIMULATED account snapshot. Historical replay does not reapprove a current portfolio or reset its capital.",
       "workspace-economic-research": "Evaluate saved admitted out-of-sample research under explicit cost, slippage, capacity and multiple-trial assumptions. Bootstrap/statistical diagnostics do not establish validated profitability, alpha or production suitability.",
       "workspace-economic-replay": "Replay the saved economic research report and its source/model identities. No missing or delisted security outcome is replaced with zero.",
@@ -1415,7 +1422,15 @@
         if (action === "research-strategy" && identity(result.data.screen_id)) workflowReferences.screen_id = result.data.screen_id;
         if (action === "portfolio-accounting" && identity(result.data.checkpoint_id)) { workflowReferences.checkpoint_id = result.data.checkpoint_id; workflowReferences.overlay_id = null; }
         if (action === "options-overlay" && identity(result.data.overlay_id)) workflowReferences.overlay_id = result.data.overlay_id;
-        if (action === "funded-account" && identity(result.data.snapshot_id)) workflowReferences.funded_snapshot_id = result.data.snapshot_id;
+        if (action === "funded-account" && identity(result.data.snapshot_id)) {
+          if (workflowReferences.funded_snapshot_at && result.data.as_of !== workflowReferences.funded_snapshot_at) {
+            const utcKey = value => value.replace(/(?:\.(\d+))?(?:Z|\+00:00)$/, (_, digits = "") => "." + digits.padEnd(9, "0") + "Z");
+            workflowReferences.funded_period_open_id = utcKey(result.data.as_of) > utcKey(workflowReferences.funded_snapshot_at)
+              ? workflowReferences.funded_snapshot_id : null;
+          }
+          workflowReferences.funded_snapshot_id = result.data.snapshot_id;
+          workflowReferences.funded_snapshot_at = result.data.as_of;
+        }
         if (action === "economic-research" && identity(result.data.report_id)) workflowReferences.economic_report_id = result.data.report_id;
         if (action === "microstructure-admit" && identity(result.data.snapshot_id)) workflowReferences.microstructure_snapshot_id = result.data.snapshot_id;
         if (action === "microstructure-research" && identity(result.data.report_id)) workflowReferences.microstructure_report_id = result.data.report_id;
@@ -1463,6 +1478,14 @@
     const data = result.data;
     if (!["AVAILABLE", "STALE"].includes(result.state) || !isObject(data)) return;
     const entries = [];
+    if (data.period_id && Array.isArray(data.rows)) {
+      entries.push(["Opening NAV (USD)", data.opening_nav], ["Closing NAV (USD)", data.closing_nav],
+        ["Period P&L (USD)", data.nav_change], ["Cash movement", data.cash_change],
+        ["Position market value movement", data.market_value_change], ["Dividend receivable movement", data.dividend_receivable_change],
+        ["Dividend income", data.dividend_income_change], ["Reserved cash movement", data.reserved_cash_change]);
+      for (const row of data.rows.slice(0, 16)) entries.push([row.instrument_id,
+        "Realized " + row.realized_gross_change + " · unrealized " + row.unrealized_change + " · fees " + row.fees_incurred]);
+    }
     if (data.structures_id && data.greek_units && Array.isArray(data.rows)) {
       entries.push(["Research decision", data.as_of], ["Eligible verticals", data.rows.length],
         ["Excluded leg pairs", Object.entries(data.exclusions).map(([key, count]) => key.replaceAll("_", " ") + " " + count).join(" · ")]);
