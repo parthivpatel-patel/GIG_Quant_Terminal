@@ -98,7 +98,7 @@ class ResearchAllocationWorkspace:
 
     @_exact
     def build(self, payload: dict[str, Any]) -> Contract:
-        _fields(payload, {"run_id", "signal_id", "screen_id", "pair_run_id", "max_turnover", "max_transaction_cost", "now", "initial_cash", "n_long", "n_short", "gross_leverage",
+        _fields(payload, {"run_id", "signal_id", "screen_id", "size_id", "pair_run_id", "max_turnover", "max_transaction_cost", "now", "initial_cash", "n_long", "n_short", "gross_leverage",
                           "max_name_weight", "lot_size", "max_age_seconds", "annualization",
                           "metadata", "limits", "commission_bps", "slippage_bps", "price_tick"},
                 {"now", "initial_cash", "n_long", "n_short", "gross_leverage",
@@ -165,6 +165,22 @@ class ResearchAllocationWorkspace:
             return self._contract(None, at.isoformat(), state=State.UNAVAILABLE)
         if not run["usable_for_portfolio"] or aware_timestamp(run["as_of"]) > at:
             return self._contract(None, at.isoformat(), state=State.UNAVAILABLE)
+        size_caps = None
+        if "size_id" in request:
+            from gig.service.research_strategy import ResearchStrategyWorkspace
+            strategies = ResearchStrategyWorkspace(self.base_dir)
+            try:
+                sized = strategies.load_size(request["size_id"])
+            except FileNotFoundError:
+                return self._contract(None, at.isoformat(), state=State.UNAVAILABLE)
+            if source_key != "screen_id" or sized["screen_id"] != source_id or sized["dataset_id"] != run["dataset_id"]:
+                raise ValueError("size caps require the same saved screen and dataset")
+            if aware_timestamp(sized["as_of"]) != at or Decimal(sized["request"]["lot_size"]) != lot:
+                raise ValueError("size caps require the same decision time and lot")
+            if strategies._invalidation_hits(screen_id=source_id, size_id=sized["size_id"]):
+                return self._contract(None, at.isoformat(), state=State.UNAVAILABLE)
+            size_caps = {r["instrument_id"]: Decimal(r["quantity"]) * (1 if r["side"] == "buy" else -1)
+                         for r in sized["rows"]}
         current, open_orders = self._positions()
         if open_orders:
             return self._contract(None, at.isoformat(), state=State.UNKNOWN)
@@ -237,6 +253,12 @@ class ResearchAllocationWorkspace:
             nav, actual_cash = Decimal(account["nav"]), Decimal(account["cash"])
         if nav <= 0:
             return self._contract(None, at.isoformat(), state=State.ERROR)
+        if size_caps is not None:
+            for symbol in size_caps.keys() & marks.keys():
+                pinned_mark = sized["marks"].get(symbol)
+                if (not pinned_mark or aware_timestamp(pinned_mark["as_of"]) != aware_timestamp(marks[symbol]["as_of"])
+                        or Decimal(pinned_mark["price"]) != Decimal(marks[symbol].get("source_price", marks[symbol]["price"]))):
+                    raise ValueError("allocation mark differs from the pinned size evidence")
         if pair_weights is None:
             weights = dollar_neutral_quantiles(pd.Series(scores).sort_index(), n_long=long_count, n_short=short_count,
                                                max_name_weight=name, gross_leverage=gross)
@@ -252,6 +274,11 @@ class ResearchAllocationWorkspace:
             weights *= min(1., gross/total_gross, name/maximum_name)
         targets = {symbol: int(Fraction(Decimal(str(weights.get(symbol, 0)))) * Fraction(nav)
                                / Fraction(Decimal(marks[symbol]["price"])) / Fraction(lot)) * lot for symbol in symbols}
+        if size_caps is not None:
+            for symbol, target in targets.items():
+                cap = size_caps.get(symbol, Decimal(0))
+                targets[symbol] = (min(abs(cap), abs(target)).copy_sign(target)
+                                   if cap * target > 0 else Decimal(0))
         prior_weights: dict[str, Fraction] = {s: Fraction(current.get(s, Decimal(0)) * Decimal(marks[s]["price"])) / Fraction(nav) for s in symbols}
         target_weights: dict[str, Fraction] = {s: Fraction(targets[s] * Decimal(marks[s]["price"])) / Fraction(nav) for s in symbols}
         deltas = {s: target_weights[s] - prior_weights[s] for s in symbols}
@@ -336,6 +363,11 @@ class ResearchAllocationWorkspace:
                 prior = oms.connection.execute("SELECT wire FROM allocation_preparations WHERE identity=?", (document["allocation_id"],)).fetchone()
                 if prior:
                     return Contract(bytes(prior[0]))
+                if "size_id" in document["request"]:
+                    from gig.service.research_strategy import ResearchStrategyWorkspace
+                    if ResearchStrategyWorkspace(self.base_dir)._invalidation_hits(
+                            screen_id=document["request"]["screen_id"], size_id=document["request"]["size_id"]):
+                        return self._contract(None, at, state=State.UNAVAILABLE)
                 DurableTWAPScheduler(oms, outbox, create=False).ensure_not_before(at)
                 if oms.kill_switch:
                     raise ValueError("offline kill switch is engaged")

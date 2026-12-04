@@ -85,6 +85,49 @@ class StrategyTests(unittest.TestCase):
         missing = self.strategies.replay_size({"size_id": "0" * 64}).to_dict()
         self.assertEqual(missing["state"], "UNAVAILABLE")
 
+    def test_offline_targets_and_fills_respect_pinned_size_caps(self):
+        sized = self.strategies.size({
+            "screen_id": self.screen["screen_id"], "now": self.now,
+            "portfolio_notional": "100000", "max_name_notional": "400",
+            "lot_size": 1, "vol_scale": "1", "max_age_seconds": 86400,
+        }).to_dict()["data"]
+        self.assertTrue(sized["rows"])
+        caps = {row["instrument_id"]: (row["side"], float(row["quantity"])) for row in sized["rows"]}
+        request = {**self.payload, "size_id": sized["size_id"], "fill": True}
+        with self.assertRaisesRegex(ValueError, "decision time and lot"):
+            self.strategies.run({**request, "lot_size": 2})
+        response = self.strategies.run(request).to_dict()
+        self.assertEqual(response["state"], "AVAILABLE", response)
+        plan = self.strategies.allocations.load(response["data"]["allocation_id"])
+        self.assertEqual(plan["request"]["size_id"], sized["size_id"])
+        self.assertTrue(response["data"]["fills"])
+        for fill in response["data"]["fills"]:
+            side, maximum = caps[fill["instrument_id"]]
+            self.assertEqual(fill["side"], side)
+            self.assertLessEqual(float(fill["quantity"]), maximum)
+
+    def test_cycle_forwards_calculator_and_records_execution_cap(self):
+        journal = CalculatorJournalWorkspace(self.base)
+        ids = [row["instrument_id"] for row in self.screen["rows"]]
+        cov = journal.run({"operation": "from-dataset", "dataset_id": self.screen["dataset_id"],
+                           "kind": "ledoit-wolf", "instruments": ids, "field": "return_1", "inputs": {}}).to_dict()["data"]
+        run_ids = SignalWorkspace(self.base).load(self.screen["signal_id"])["run_ids"]
+        discovery = dict(run_ids=run_ids, now=self.now, lookback=20, min_ic_observations=5,
+                         buy_threshold=0.0, sell_threshold=-0.01)
+        screen = self.strategies.screens.discover(discovery).to_dict()["data"]
+        parity = journal.run({"operation": "from-screen", "screen_id": screen["screen_id"],
+                              "record_id": cov["record_id"], "kind": "risk-parity", "inputs": {}}).to_dict()["data"]
+        request = {k: v for k, v in self.payload.items() if k != "screen_id"}
+        request.update(discovery, max_name_notional="5000", portfolio_notional="100000",
+                       calculator_record_id=parity["record_id"])
+        cycle = self.strategies.cycle(request).to_dict()
+        self.assertEqual(cycle["state"], "AVAILABLE", cycle)
+        data = cycle["data"]
+        size = self.strategies.load_size(data["size_id"])
+        self.assertEqual(size["calculator_record_id"], parity["record_id"])
+        self.assertEqual(data["execution_quantity_cap_source"], size["size_id"])
+        self.assertEqual(self.strategies.allocations.load(data["allocation_id"])["request"]["size_id"], size["size_id"])
+
     def test_size_overlays_regime_risk_parity_calculator_weights(self):
         journal = CalculatorJournalWorkspace(self.base)
         instruments = [row["instrument_id"] for row in self.screen["rows"][:2]]

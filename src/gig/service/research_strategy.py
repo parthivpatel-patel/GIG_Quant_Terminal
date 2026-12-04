@@ -97,7 +97,7 @@ class ResearchStrategyWorkspace:
         )
 
     def run(self, payload: dict[str, Any]) -> Contract:
-        allowed = {"screen_id", "now", "initial_cash", "n_long", "n_short", "gross_leverage",
+        allowed = {"screen_id", "size_id", "now", "initial_cash", "n_long", "n_short", "gross_leverage",
                    "max_name_weight", "lot_size", "max_age_seconds", "annualization", "metadata",
                    "limits", "commission_bps", "slippage_bps", "price_tick", "max_turnover",
                    "max_transaction_cost", "fill"}
@@ -208,7 +208,7 @@ class ResearchStrategyWorkspace:
                    "annualization", "metadata", "limits", "commission_bps", "slippage_bps",
                    "price_tick", "max_turnover", "max_transaction_cost", "fill", "document_id",
                    "nlp_profile", "estimate_cost", "spread_bps", "impact_eta", "findings_id",
-                   "calculator_record_id", "cost_rebalance", "rebalance_mode",
+                   "cap_to_size", "calculator_record_id", "cost_rebalance", "rebalance_mode",
                    "min_trade_notional", "max_one_way_bps", "max_cost_nav", "alpha_scale",
                    "factor_rebalance", "factor_rebalance_mode", "n_factors", "min_obs",
                    "shrinkage", "max_ex_ante_vol", "max_systematic_share", "exposure_id"}
@@ -216,6 +216,10 @@ class ResearchStrategyWorkspace:
                                             "initial_cash", "n_long", "n_short", "gross_leverage",
                                             "max_name_weight", "lot_size", "max_age_seconds",
                                             "annualization", "metadata", "limits"})
+        cap_to_size = fields.get("cap_to_size", False)
+        if type(cap_to_size) is not bool:
+            raise ValueError("cap_to_size must be a boolean")
+        cap_to_size = cap_to_size or "findings_id" in fields or "calculator_record_id" in fields
         estimate = fields.get("estimate_cost", False)
         if not isinstance(estimate, bool):
             raise ValueError("estimate_cost must be a boolean")
@@ -261,7 +265,7 @@ class ResearchStrategyWorkspace:
         for key in ("max_age_seconds", "vol_scale", "target_volatility", "max_expected_shortfall",
                     "regime_short_bars", "regime_long_bars", "max_gross_exposure",
                     "max_adv_participation", "previous_size_id", "max_size_turnover",
-                    "annualization", "findings_id"):
+                    "annualization", "findings_id", "calculator_record_id"):
             if key in fields:
                 size_payload[key] = fields[key]
         if "max_adv_participation" in fields and "adv_lookback_bars" in fields:
@@ -364,7 +368,7 @@ class ResearchStrategyWorkspace:
                                       error=factor_rebalanced.get("error"),
                                       readiness="RESEARCH_ONLY")
             factor_reb_data = factor_rebalanced["data"]
-        size_only = {"run_ids", "dataset_id", "pair_run_id", "mode", "momentum_lookback",
+        size_only = {"cap_to_size", "run_ids", "dataset_id", "pair_run_id", "mode", "momentum_lookback",
                      "reversion_lookback", "momentum_weight", "reversion_weight", "lookback",
                      "min_ic_observations", "buy_threshold", "sell_threshold", "previous_screen_id",
                      "portfolio_notional", "max_name_notional", "vol_scale", "target_volatility",
@@ -378,6 +382,8 @@ class ResearchStrategyWorkspace:
                      "shrinkage", "max_ex_ante_vol", "max_systematic_share", "exposure_id"}
         simulate_payload = {key: fields[key] for key in fields if key not in size_only}
         simulate_payload["screen_id"] = screen["screen_id"]
+        if cap_to_size:
+            simulate_payload["size_id"] = sized["data"]["size_id"]
         simulated = self.run(simulate_payload).to_dict()
         if simulated["state"] != State.AVAILABLE.value or not isinstance(simulated.get("data"), dict):
             return Contract.admit(simulated["state"], simulated.get("data"),
@@ -444,6 +450,8 @@ class ResearchStrategyWorkspace:
                 "Broker connectivity stays disabled; trading stays unapproved.",
             ],
         }
+        if cap_to_size:
+            body["execution_quantity_cap_source"] = sized["data"]["size_id"]
         identity = _hash(body)
         document = {**body, "cycle_id": identity}
         self._path("cycles").mkdir(parents=True, exist_ok=True)
@@ -1832,7 +1840,7 @@ class ResearchStrategyWorkspace:
             for row in screen_rows:
                 alloc_weight = allocation_weights.get(row["instrument_id"])
                 updated = dict(row)
-                if alloc_weight is None or alloc_weight == 0.0:
+                if not alloc_weight or row["stance"] == "RESEARCH_HOLD" or row["research_weight"] == 0:
                     updated["research_weight"] = 0.0
                 else:
                     sign = 1.0 if float(row.get("research_weight", 0)) >= 0 else -1.0
@@ -1840,7 +1848,10 @@ class ResearchStrategyWorkspace:
                         sign = -1.0
                     elif row.get("stance") == "RESEARCH_BUY":
                         sign = 1.0
-                    updated["research_weight"] = sign * abs(float(alloc_weight))
+                    adjustment = 1.0
+                    if findings and row.get("fi_weight_adjusted"):
+                        adjustment = findings["request"]["weight_demote"] ** min(row["fi_mention_count"], 8)
+                    updated["research_weight"] = sign * abs(float(alloc_weight)) * adjustment
                     updated["allocation_weight_source"] = weight_kind
                 remapped.append(updated)
             screen_rows = remapped
