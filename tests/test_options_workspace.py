@@ -5,7 +5,10 @@ import copy
 import sqlite3
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
+from unittest.mock import patch
 
 import pandas as pd
 
@@ -98,6 +101,104 @@ class OptionsWorkspaceTests(unittest.TestCase):
         run = reopened.load(original["data"]["run_id"])
         run["rows"][0]["midpoint"] = -1
         self.assertGreater(reopened.load(original["data"]["run_id"])["rows"][0]["midpoint"], 0)
+
+    def test_backfilled_revision_changes_new_run_but_not_pinned_replay(self):
+        self.workspace.ingest(option_fixture())
+        request = option_request(as_of=LATER, max_age_seconds=600)
+        original = self.workspace.run(request).to_dict()
+        revision_at = "2026-11-02T15:04:59.999999999Z"
+        revision = option_fixture(acquired_at=revision_at, knowledge_at=revision_at)
+        revision["quotes"][0]["bid"] += .5
+        revision["quotes"][0]["ask"] += .5
+        self.workspace.ingest(revision)
+        reopened = OptionsWorkspace(self.base)
+        fresh = reopened.run(request).to_dict()
+        self.assertNotEqual(fresh["data"]["source_snapshot_id"], original["data"]["source_snapshot_id"])
+        self.assertEqual(reopened.replay({"run_id": original["data"]["run_id"]}).to_dict(), original)
+
+    def _concurrent_admissions(self, first, second):
+        # Block both connections at their first attempted write. Under deferred
+        # transactions both could read an absent identity before either committed.
+        connect = sqlite3.connect
+        attempts = [Event(), Event()]
+        waiting = iter(attempts)
+
+        def traced_connect(*args, **kwargs):
+            db = connect(*args, **kwargs)
+            ready = next(waiting)
+
+            def trace(statement):
+                if statement.startswith(("BEGIN IMMEDIATE", "INSERT OR IGNORE INTO contracts")):
+                    ready.set()
+
+            db.set_trace_callback(trace)
+            return db
+
+        index = self.base / "options-research/options.sqlite"
+        with ThreadPoolExecutor(max_workers=2) as pool, connect(index) as gate, patch(
+            "gig.service.options_workspace.sqlite3.connect", side_effect=traced_connect
+        ):
+            gate.execute("BEGIN IMMEDIATE")
+            futures = [pool.submit(self.workspace.ingest, payload) for payload in (first, second)]
+            try:
+                self.assertTrue(all(event.wait(5) for event in attempts))
+            finally:
+                gate.commit()
+            results = []
+            for future in futures:
+                try:
+                    results.append(future.result().to_dict()["data"])
+                except ValueError as exc:
+                    results.append(str(exc))
+            return results
+
+    def test_concurrent_identity_conflicts_never_acknowledge_two_winners(self):
+        self.workspace.ingest(option_fixture())
+        for conflict in ("same_revision", "reassigned_contract", "identical_retry"):
+            with self.subTest(conflict=conflict):
+                first = option_fixture(source=conflict)
+                first["quotes"] = [first["quotes"][0]]
+                first["quotes"][0]["contract_id"] = conflict
+                second = copy.deepcopy(first)
+                if conflict == "same_revision":
+                    second["quotes"][0]["ask"] += .5
+                elif conflict == "reassigned_contract":
+                    second["source"] += "-other"
+                    second["quotes"][0]["multiplier"] += 1
+                results = self._concurrent_admissions(first, second)
+                if conflict == "identical_retry":
+                    self.assertEqual(results[0], results[1])
+                else:
+                    self.assertIn("conflicting option revision at identical knowledge time"
+                                  if conflict == "same_revision" else
+                                  "contract identity cannot silently change economic terms", results)
+                winners = [result for result in results if isinstance(result, dict)]
+                self.assertEqual(len(winners), 2 if conflict == "identical_retry" else 1)
+                for winner in winners:
+                    self.assertEqual(self.workspace._snapshot(winner["snapshot_id"])["quotes"], winner["quotes"])
+
+    def test_inconsistent_legacy_contract_catalog_cannot_reach_risk_or_replay(self):
+        self.workspace.ingest(option_fixture())
+        saved = self.workspace.run(option_request()).to_dict()["data"]
+        with sqlite3.connect(self.base / "options-research/options.sqlite") as db:
+            db.execute("UPDATE contracts SET terms='{}' WHERE contract=?", (saved["rows"][0]["contract_id"],))
+        with self.assertRaisesRegex(ValueError, "contract registry"):
+            self.workspace.load(saved["run_id"])
+        with self.assertRaisesRegex(ValueError, "contract registry"):
+            self.workspace.run(option_request())
+
+    def test_full_run_index_accepts_retry_without_writing_rejected_run(self):
+        self.workspace.ingest(option_fixture())
+        saved = self.workspace.run(option_request()).to_dict()
+        identity = saved["data"]["run_id"]
+        index = self.base / "options-research/options.sqlite"
+        with sqlite3.connect(index) as db:
+            db.executemany("INSERT INTO runs VALUES(?,?,?)",
+                           [(str(i), KNOWN, saved["data"]["source_snapshot_id"]) for i in range(999)])
+        with self.assertRaisesRegex(ValueError, "retention"):
+            self.workspace.run(option_request(rate=.03))
+        self.assertEqual(list((index.parent / "runs").glob("*.json")), [index.parent / "runs" / (identity+".json")])
+        self.assertEqual(self.workspace.run(option_request()).to_dict(), saved)
 
     def test_pipeline_matches_published_bsm_reference_and_nanosecond_staleness(self):
         # Standard European ATM reference, S=K=100,r=.05,q=0,T=1,sigma=.2.

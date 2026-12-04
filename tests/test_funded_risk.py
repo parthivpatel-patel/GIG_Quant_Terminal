@@ -88,6 +88,22 @@ class FundedRiskTests(unittest.TestCase):
         loaded["rows"][0]["actual_quantity"] = 999
         self.assertEqual(self.workspace.load(identity)["rows"][0]["actual_quantity"], 1)
 
+    def test_initial_risk_and_current_admission_diverge_after_historical_backfill(self):
+        later = {**self.request, "now": (NOW+timedelta(seconds=2)).isoformat()}
+        report = self.workspace.run(later).to_dict()
+        options = OptionsWorkspace(self.base)
+        snapshot = options._snapshot(options.load(self.ids[0])["source_snapshot_id"])
+        snapshot.pop("snapshot_id")
+        snapshot["acquired_at"] = snapshot["knowledge_at"] = (NOW+timedelta(seconds=1)).isoformat()
+        snapshot["quotes"][0]["bid"] += .1
+        snapshot["quotes"][0]["ask"] += .1
+        options.ingest(snapshot)
+        reopened = FundedRiskWorkspace(self.base)
+        self.assertEqual(reopened.run(later).to_dict()["state"], "UNAVAILABLE")
+        self.assertEqual(reopened.replay({"report_id": report["data"]["report_id"]}).to_dict(), report)
+        with self.oms() as oms:
+            self.assertFalse(oms.kill_switch)
+
     def test_unknown_models_and_wrong_terms_cannot_turn_into_zero_risk(self):
         missing = {**self.request, "options_run_ids": self.ids[:1]}
         self.assertEqual(self.workspace.run(missing).to_dict()["state"], "UNAVAILABLE")
