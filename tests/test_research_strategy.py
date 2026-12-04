@@ -1563,11 +1563,19 @@ class StrategyTests(unittest.TestCase):
         underlying = self.screen["rows"][0]["instrument_id"]
         options = OptionsWorkspace(self.base)
         fixture = option_fixture(underlying_id=underlying)
+        offset = pd.Timestamp(later) - pd.Timestamp(fixture["knowledge_at"])
+        for key in ("event_at", "acquired_at", "knowledge_at", "spot_event_at", "spot_knowledge_at"):
+            fixture[key] = (pd.Timestamp(fixture[key]) + offset).isoformat()
+        for quote in fixture["quotes"]:
+            quote["expiry"] = (pd.Timestamp(quote["expiry"]) + offset).isoformat()
         options.ingest(fixture)
-        option_run = options.run(option_request(underlying_id=underlying)).to_dict()["data"]
+        option_run = options.run(option_request(underlying_id=underlying,
+            observation_at=fixture["event_at"], as_of=later)).to_dict()["data"]
         names = " and ".join(row["instrument_id"].replace("US:", "NYSE:")
                              for row in self.screen["rows"][:2])
-        admitted = FinancialIntelligenceWorkspace(self.base).run({
+        fi = FinancialIntelligenceWorkspace(self.base)
+        fi.corpus.clock = lambda: later
+        admitted = fi.run({
             "operation": "admit-authored",
             "source_id": "watch-enrich-fixture",
             "title": "Authored watch enrichment fixture",

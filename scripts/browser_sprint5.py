@@ -23,6 +23,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--evidence-dir", type=Path, required=True)
     parser.add_argument("--axe", type=Path)
+    parser.add_argument("--executable")
     args = parser.parse_args()
     output = args.evidence_dir.absolute()
     output.mkdir(parents=True, exist_ok=True)
@@ -57,7 +58,7 @@ def main():
             try:
                 wait_ready(url, server)
                 with sync_playwright() as pw:
-                    browser = pw.chromium.launch(headless=True, args=["--no-sandbox"], env=env)
+                    browser = pw.chromium.launch(headless=True, args=["--no-sandbox"], env=env, executable_path=args.executable)
                     report["chromium_version"] = browser.version
                     context = browser.new_context(viewport={"width": 1440, "height": 1100}, reduced_motion="reduce")
                     context.route("**/*", lambda route: route.continue_() if route.request.url.startswith(url + "/") else route.abort())
@@ -142,6 +143,12 @@ def main():
                               pair["data"]["run_id"], admitted["data"]["snapshot_id"], option["data"]["run_id"], signal["data"]["signal_id"]]))
                     check("session comparison retains submitted identities", page.locator("#experiment-comparison").is_visible()
                           and "Session-only comparison" in page.locator("#comparison-policy").inner_text())
+                    action("research-factor", "research-screen", change={"buy_threshold": 0.0, "sell_threshold": -0.0000001})
+                    spreads = action("research-options-structures", "research-screen")
+                    check("paired contract risk is presented with modeled spread costs",
+                          bool(spreads["data"]["rows"]) and "buy ask / sell bid USD" in page.locator("#analysis-summary").inner_text()
+                          and "underlying units" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "vertical-spread-evidence.png"))
                     page.locator("#replay-asof").fill("2026-11-02T15:49:00Z")
                     page.locator("#replay-asof").press("Tab")
                     page.wait_for_function(ready)

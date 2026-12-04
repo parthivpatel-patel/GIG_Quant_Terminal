@@ -600,3 +600,15 @@ contract-year with unknown historical publication and revision clocks. The
 research estimates positioning error and grants no allocation eligibility.
 The ledger result was read after restart and reproduced from the same official
 source. [Saved report, source attribution and fold-level evidence](evidence/cftc-positioning-director/observed-study.json)
+
+## Research decisions, offline execution and observed outcomes
+
+| Workflow | Verified behavior | Acceptance boundary |
+| --- | --- | --- |
+| Portfolio construction | Saved return panels supply instrument betas against their equal-weight panel. Offline cycle targets respect signed size limits, skipped trades and volatility reductions before preparation. | A panel beta measures sensitivity to that panel. Supplied sector identities and research constraints retain their own provenance. |
+| Financial monitoring | Saved watches can annotate a bounded cycle at its decision time. Gate and weight policies use newly matched, cited passages. Ambiguous tickers stay unresolved. | Local corpus acquisition and watch scheduling require their respective running services or explicit caller ticks. |
+| Point-in-time evaluation | Future signals are excluded from decision-time monitoring. PCA loadings use the decision panel. Later matched outcome panels support attribution and close-based stop and profit diagnostics. Partial paths are excluded from confirmed outcome rates. | Synthetic acceptance exercises the software. Economic validation requires suitable observed evidence. |
+| Schedule recovery | Competing callers serialize. A saved action result resumes under the original clock. A worker killed after offline fills and before its result receipt leaves the cycle fenced for reconciliation. | No automatic retry of ambiguous offline effects. |
+| Derivatives | Matched European verticals retain source clocks, contract identities, multipliers, bid/ask sensitivities and aggregate model Greeks. Stale inputs and inconsistent debit profiles are excluded. | Quote scenarios assume synchronized legs and zero fees. Liquidity, simultaneous fills and vendor entitlements remain unverified. |
+
+[Browser check reports, screenshots and digests](evidence/december-research-integration/)

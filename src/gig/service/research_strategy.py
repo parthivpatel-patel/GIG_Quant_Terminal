@@ -254,7 +254,8 @@ class ResearchStrategyWorkspace:
         screen = discovered["data"]
         enrich_data = None
         if "document_id" in fields:
-            enrich_payload = {"screen_id": screen["screen_id"], "document_id": fields["document_id"]}
+            enrich_payload = {"screen_id": screen["screen_id"], "document_id": fields["document_id"],
+                              "decision_at": fields["now"]}
             if "nlp_profile" in fields:
                 enrich_payload["nlp_profile"] = fields["nlp_profile"]
             enriched = self.screens.enrich_mentions(enrich_payload).to_dict()
@@ -547,7 +548,8 @@ class ResearchStrategyWorkspace:
         screen_id = monitor["latest_screen_id"]
         enrich_data = None
         if "document_id" in fields:
-            enrich_payload = {"screen_id": screen_id, "document_id": fields["document_id"]}
+            enrich_payload = {"screen_id": screen_id, "document_id": fields["document_id"],
+                              "decision_at": fields["now"]}
             if "nlp_profile" in fields:
                 enrich_payload["nlp_profile"] = fields["nlp_profile"]
             enriched = self.screens.enrich_mentions(enrich_payload).to_dict()
@@ -584,7 +586,7 @@ class ResearchStrategyWorkspace:
         scan_data = None
         if "options_run_ids" in fields:
             scanned = self.screens.scan_options({
-                "screen_id": screen_id, "options_run_ids": fields["options_run_ids"],
+                "screen_id": screen_id, "options_run_ids": fields["options_run_ids"], "decision_at": fields["now"],
             }).to_dict()
             if scanned["state"] != State.AVAILABLE.value or not isinstance(scanned.get("data"), dict):
                 return Contract.admit(scanned["state"], scanned.get("data"),

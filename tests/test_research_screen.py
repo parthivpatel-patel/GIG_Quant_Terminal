@@ -437,6 +437,33 @@ class ScreenFlowTests(unittest.TestCase):
             [row["structure_rank"] for row in structures["data"]["rows"]],
             list(range(1, len(structures["data"]["rows"]) + 1)),
         )
+        body = structures["data"]
+        selected = body["rows"][0]
+        run = options.load(selected["options_run_id"])
+        quotes = {row["contract_id"]: row for row in run["rows"]}
+        long, short = quotes[selected["long_contract_id"]], quotes[selected["short_contract_id"]]
+        self.assertEqual(body["as_of"], run["as_of"])
+        self.assertEqual(selected["source_snapshot_id"], run["source_snapshot_id"])
+        self.assertAlmostEqual(selected["modeled_greeks"]["delta"], 100*(long["greeks"]["delta"]-short["greeks"]["delta"]))
+        self.assertAlmostEqual(selected["quote_side_scenario"]["premium_usd"], 100*(long["ask"]-short["bid"]))
+        self.assertGreater(selected["quote_side_scenario"]["premium_usd"], selected["net_premium"])
+        for method in (self.screens.scan_options, self.screens.discover_option_structures):
+            with self.subTest(method=method.__name__), self.assertRaisesRegex(ValueError, "postdates"):
+                method({"screen_id": screen["screen_id"], "options_run_ids": runs, "decision_at": screen["as_of"]})
+        stale = self.screens.discover_option_structures({"screen_id": screen["screen_id"], "options_run_ids": runs,
+            "decision_at": (pd.Timestamp(run["observation_at"]) + pd.Timedelta(seconds=60, nanoseconds=1)).isoformat()}).to_dict()["data"]
+        self.assertEqual(stale["rows"], [])
+        self.assertEqual(stale["exclusions"]["stale_or_expired"], len(runs))
+        changed = option_fixture(underlying_id=screen["rows"][0]["instrument_id"], source="mixed-multiplier")
+        for row in changed["quotes"]:
+            row["contract_id"] = "MIXED-" + row["contract_id"]
+            row["multiplier"] = 10 if row["strike"] == 100 else 100
+        options.ingest(changed)
+        mixed = options.run(option_request(underlying_id=changed["underlying_id"], source=changed["source"], positions=[])).to_dict()["data"]
+        rejected = self.screens.discover_option_structures({"screen_id": screen["screen_id"],
+            "options_run_ids": [mixed["run_id"]]}).to_dict()["data"]
+        self.assertEqual(rejected["rows"], [])
+        self.assertGreater(rejected["exclusions"]["incompatible_multiplier"], 0)
         scan_replay = self.screens.replay_options_scan({
             "scan_id": scanned["data"]["scan_id"],
         }).to_dict()

@@ -1463,6 +1463,17 @@
     const data = result.data;
     if (!["AVAILABLE", "STALE"].includes(result.state) || !isObject(data)) return;
     const entries = [];
+    if (data.structures_id && data.greek_units && Array.isArray(data.rows)) {
+      entries.push(["Research decision", data.as_of], ["Eligible verticals", data.rows.length],
+        ["Excluded leg pairs", Object.entries(data.exclusions).map(([key, count]) => key.replaceAll("_", " ") + " " + count).join(" · ")]);
+      for (const row of data.rows.slice(0, 6)) {
+        const side = row.quote_side_scenario;
+        entries.push([row.long_contract_id + " / " + row.short_contract_id,
+          "Midpoint debit USD " + row.net_premium.toFixed(2) + " · buy ask / sell bid USD " + side.premium_usd.toFixed(2)
+          + " · modeled delta " + row.modeled_greeks.delta.toFixed(2) + " underlying units"]);
+      }
+      entries.push(["Pricing assumptions", "European expiry payoff, one matched contract per leg. Displayed quotes do not establish executable size or simultaneous fills."]);
+    }
     if (data.findings_id && data.evidence_as_of) entries.push(["Screen as of", data.screen_as_of], ["Financial evidence as of", data.evidence_as_of], ["Annotation available from", data.as_of]);
     if (typeof data.verification_id === "string") {
       entries.push(["Verification scope", "Immutable byte provenance only"], ["Verification ID", data.verification_id], ["Saved query", data.snapshot_id], ["Passage", data.passage_id], ["Source bytes SHA-256", data.source_bytes_sha256], ["Quoted bytes SHA-256", data.quoted_bytes_sha256], ["Original source quote", data.source_excerpt], ["Normalized passage", data.normalized_passage], ["Text / byte relationship", data.direct_text_byte_match ? "Exact UTF-8 source text" : "Rendered text; original source bytes shown separately"], ["Original-byte range", `${data.source_start}–${data.source_end}`], ["Source license", data.source_license], ["Financial truth / issuer identity", `${data.content_truth_state} / ${data.issuer_identity_state}`], ["Signature / freshness", `${data.signature_state} / ${data.freshness_state}`], ["Persistence", "Read only · no new state written"]);
