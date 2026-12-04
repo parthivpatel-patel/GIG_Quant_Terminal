@@ -662,24 +662,32 @@ class ResearchStrategyWorkspace:
                               evidence="HASH_VERIFIED_RESEARCH_OPPORTUNITY_WATCH",
                               identity_key="watch_id")
 
+    def _outcome_panel(self, dataset: dict[str, Any], fields: dict[str, Any], decision: str) -> tuple[dict[str, Any], pd.Timestamp]:
+        outcome = (PersistedDatasetWorkspace(self.base_dir).load(fields["outcome_dataset_id"])
+                   if "outcome_dataset_id" in fields else dataset)
+        at = _evidence_clock(fields.get("now", decision), outcome, {"as_of": decision})
+        if any(dataset["request"][key] != outcome["request"].get(key)
+               for key in dataset["request"] if key not in {"as_of", "end"}):
+            raise ValueError("outcome dataset must preserve the decision panel source, universe and return conventions")
+        return outcome, at
+
     def exit_eval(self, payload: dict[str, Any]) -> Contract:
         """Historical stop-loss / take-profit path evaluation on saved research sizes.
 
         Uses the saved dataset return panel after the size decision clock.
         Results are research-only path diagnostics, not broker exits.
         """
-        fields = _fields(payload, {"size_id", "stop_loss_pct", "take_profit_pct", "horizon_bars"},
+        fields = _fields(payload, {"size_id", "now", "outcome_dataset_id", "stop_loss_pct", "take_profit_pct", "horizon_bars"},
                          {"size_id", "stop_loss_pct", "take_profit_pct", "horizon_bars"})
         stop = _positive(fields["stop_loss_pct"], "stop_loss_pct")
         take = _positive(fields["take_profit_pct"], "take_profit_pct")
         if stop > Decimal("1") or take > Decimal("5"):
             raise ValueError("stop_loss_pct or take_profit_pct exceeds the research bound")
-        horizon = int(fields["horizon_bars"])
-        if not 1 <= horizon <= 252:
-            raise ValueError("horizon_bars must lie between 1 and 252")
+        horizon = integer(fields["horizon_bars"], "horizon_bars", 1, 252)
         try:
             sized = self.load_size(fields["size_id"])
             dataset = PersistedDatasetWorkspace(self.base_dir).load(sized["dataset_id"])
+            outcome_dataset, at = self._outcome_panel(dataset, fields, sized["as_of"])
         except FileNotFoundError:
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
                                   classification="UNAVAILABLE", scope="workspace.research-strategy",
@@ -688,19 +696,19 @@ class ResearchStrategyWorkspace:
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
                                   classification="UNAVAILABLE", scope="workspace.research-strategy",
                                   error=public_error("DATA_UNAVAILABLE"))
-        panel = pd.DataFrame(dataset["panel_rows"])
+        panel = pd.DataFrame(outcome_dataset["panel_rows"])
         if "return_1" not in panel or "timestamp" not in panel:
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
                                   classification="UNAVAILABLE", scope="workspace.research-strategy",
                                   error=public_error("DATA_UNAVAILABLE"))
         decision = aware_timestamp(sized["as_of"])
+        grid = panel.pivot(index="timestamp", columns="instrument_id", values="return_1")
+        grid.index = pd.to_datetime(grid.index, utc=True)
+        window = grid.loc[(grid.index > decision) & (grid.index <= at)].sort_index().head(horizon)
         rows_out: list[dict[str, Any]] = []
         for row in sized["rows"]:
             symbol = row["instrument_id"]
-            series = panel.loc[panel["instrument_id"] == symbol, ["timestamp", "return_1"]].copy()
-            series["timestamp"] = pd.to_datetime(series["timestamp"], utc=True)
-            series = series.sort_values("timestamp")
-            forward = series.loc[series["timestamp"] > decision].head(horizon)
+            forward = window.reindex(columns=[symbol])[symbol]
             if forward.empty:
                 rows_out.append({
                     "instrument_id": symbol, "side": row["side"], "outcome": "NO_FORWARD_PATH",
@@ -711,12 +719,18 @@ class ResearchStrategyWorkspace:
                 continue
             sign = 1.0 if row["side"] == "buy" else -1.0
             wealth = 1.0
-            outcome = "HORIZON"
+            outcome = "PARTIAL_PATH"
+            bars_observed = 0
             hit_bar = None
             path_return = None
-            for index, (_, point) in enumerate(forward.iterrows(), start=1):
-                wealth *= 1.0 + sign * float(point["return_1"])
-                path_return = wealth - 1.0
+            for index, daily in enumerate(forward, start=1):
+                if not np.isfinite(daily):
+                    break
+                wealth *= 1.0 + float(daily)
+                path_return = sign * (wealth - 1.0)
+                bars_observed = index
+                if index == horizon:
+                    outcome = "HORIZON"
                 if path_return <= -float(stop):
                     outcome = "STOP_LOSS"
                     hit_bar = index
@@ -727,16 +741,19 @@ class ResearchStrategyWorkspace:
                     break
             rows_out.append({
                 "instrument_id": symbol, "side": row["side"], "outcome": outcome,
-                "bars_observed": int(len(forward) if hit_bar is None else hit_bar),
+                "bars_observed": bars_observed,
                 "path_return": None if path_return is None else float(path_return),
                 "hit_bar": hit_bar, "stop_loss_pct": str(stop), "take_profit_pct": str(take),
                 "trading_approved": False,
             })
         counts = {key: sum(1 for row in rows_out if row["outcome"] == key)
-                  for key in ("STOP_LOSS", "TAKE_PROFIT", "HORIZON", "NO_FORWARD_PATH")}
+                  for key in ("STOP_LOSS", "TAKE_PROFIT", "HORIZON", "NO_FORWARD_PATH", "PARTIAL_PATH")}
         body = {
             "schema_version": EXIT_EVAL,
-            "as_of": sized["as_of"],
+            "as_of": at.isoformat(),
+            "decision_as_of": sized["as_of"],
+            "outcome_dataset_id": outcome_dataset["dataset_id"],
+            "return_basis": "SIGNED_FIXED_UNITS_FROM_ENTRY_CLOSE_EXCLUDING_COSTS",
             "dataset_id": sized["dataset_id"],
             "screen_id": sized["screen_id"],
             "size_id": sized["size_id"],
@@ -809,20 +826,25 @@ class ResearchStrategyWorkspace:
         dataset_ids = {item["dataset_id"] for item in evaluations}
         if len(dataset_ids) != 1:
             raise ValueError("exit evaluations must share one dataset identity")
-        totals = {"STOP_LOSS": 0, "TAKE_PROFIT": 0, "HORIZON": 0, "NO_FORWARD_PATH": 0, "names": 0}
+        if len({item["size_id"] for item in evaluations}) != len(evaluations):
+            raise ValueError("duplicate position book in exit feedback")
+        if len({dumps(item["request"]) for item in evaluations}) != 1 or len({
+                item.get("return_basis", "LEGACY_SIGNED_PERIOD_COMPOUNDING") for item in evaluations}) != 1:
+            raise ValueError("exit feedback requires comparable barriers, horizons and return conventions")
+        totals = {"STOP_LOSS": 0, "TAKE_PROFIT": 0, "HORIZON": 0, "NO_FORWARD_PATH": 0, "PARTIAL_PATH": 0, "names": 0}
         path_returns: list[float] = []
         for item in evaluations:
-            for key in ("STOP_LOSS", "TAKE_PROFIT", "HORIZON", "NO_FORWARD_PATH"):
+            for key in ("STOP_LOSS", "TAKE_PROFIT", "HORIZON", "NO_FORWARD_PATH", "PARTIAL_PATH"):
                 totals[key] += int(item["metrics"].get(key, 0))
             totals["names"] += int(item["metrics"].get("names", 0))
             for row in item["rows"]:
-                if row.get("path_return") is not None:
+                if row["outcome"] in {"STOP_LOSS", "TAKE_PROFIT", "HORIZON"} and row.get("path_return") is not None:
                     path_returns.append(float(row["path_return"]))
         observed = totals["STOP_LOSS"] + totals["TAKE_PROFIT"] + totals["HORIZON"]
         mean_path = (sum(path_returns) / len(path_returns)) if path_returns else None
         body = {
             "schema_version": FEEDBACK,
-            "as_of": max(item["as_of"] for item in evaluations),
+            "as_of": max(aware_timestamp(item["as_of"]) for item in evaluations).isoformat(),
             "dataset_id": next(iter(dataset_ids)),
             "exit_eval_ids": [sha256(i) for i in ids],
             "source": evaluations[-1]["source"],
@@ -3514,7 +3536,7 @@ class ResearchStrategyWorkspace:
             sized = self.load_size(fields["size_id"])
             datasets = PersistedDatasetWorkspace(self.base_dir)
             dataset = datasets.load(sized["dataset_id"])
-            outcome = datasets.load(fields["outcome_dataset_id"]) if "outcome_dataset_id" in fields else dataset
+            outcome, at = self._outcome_panel(dataset, fields, sized["as_of"])
         except FileNotFoundError:
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
                                   classification="UNAVAILABLE", scope="workspace.research-strategy",
@@ -3523,10 +3545,6 @@ class ResearchStrategyWorkspace:
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
                                   classification="UNAVAILABLE", scope="workspace.research-strategy",
                                   error=public_error("DATA_UNAVAILABLE"))
-        at = _evidence_clock(fields["now"], sized, outcome)
-        if any(dataset["request"][key] != outcome["request"].get(key)
-               for key in dataset["request"] if key not in {"as_of", "end"}):
-            raise ValueError("outcome dataset must preserve the decision panel source, universe and return conventions")
         decision = aware_timestamp(sized["as_of"])
         portfolio = Decimal(sized["request"]["portfolio_notional"])
         if portfolio <= 0:

@@ -270,6 +270,28 @@ class StrategyTests(unittest.TestCase):
         self.assertEqual(len(body["path"]), body["metrics"]["bars_observed"])
         self.assertIn("cumulative_systematic", body["metrics"])
         self.assertIn("cumulative_specific", body["metrics"])
+        exit_request = {"size_id": sized["data"]["size_id"], "outcome_dataset_id": self.screen["dataset_id"],
+                        "now": self.now, "horizon_bars": 5, "stop_loss_pct": "1", "take_profit_pct": "5"}
+        evaluation = self.strategies.exit_eval(exit_request).to_dict()["data"]
+        self.assertEqual(pd.Timestamp(evaluation["as_of"]), pd.Timestamp(self.now))
+        self.assertEqual(pd.Timestamp(evaluation["decision_as_of"]), pd.Timestamp(earlier))
+        panel = pd.DataFrame(PersistedDatasetWorkspace(self.base).load(self.screen["dataset_id"])["panel_rows"])
+        panel["timestamp"] = pd.to_datetime(panel["timestamp"], utc=True)
+        for row in evaluation["rows"]:
+            observed = panel.loc[(panel["timestamp"] > pd.Timestamp(earlier))
+                                 & (panel["instrument_id"] == row["instrument_id"])].sort_values("timestamp").head(5)
+            expected = (1 + observed.return_1).prod() - 1
+            self.assertEqual(row["outcome"], "HORIZON")
+            self.assertAlmostEqual(row["path_return"], expected if row["side"] == "buy" else -expected, places=12)
+        partial = self.strategies.exit_eval({**exit_request, "horizon_bars": 20}).to_dict()["data"]
+        self.assertTrue(all(row["outcome"] == "PARTIAL_PATH" for row in partial["rows"]))
+        feedback = self.strategies.feedback({"exit_eval_ids": [partial["exit_eval_id"]]}).to_dict()["data"]
+        self.assertEqual(feedback["metrics"]["observed_paths"], 0)
+        self.assertIsNone(feedback["metrics"]["mean_path_return"])
+        with self.assertRaisesRegex(ValueError, "duplicate position book"):
+            self.strategies.feedback({"exit_eval_ids": [evaluation["exit_eval_id"], partial["exit_eval_id"]]})
+        with self.assertRaisesRegex(ValueError, "postdates"):
+            self.strategies.exit_eval({**exit_request, "now": earlier})
         last = body["path"][-1]
         self.assertAlmostEqual(
             last["cumulative_total"],
