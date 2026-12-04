@@ -1,0 +1,51 @@
+name: Isolated container recovery
+
+on:
+  push:
+    branches: [development/gig-hosted-container-gate, development/gig-ui-redesign]
+    paths:
+      - .github/workflows/hosted-container.yml
+      - scripts/check_container_recovery.py
+      - scripts/sprint8_operations_check.py
+      - Dockerfile
+      - .dockerignore
+  pull_request:
+    branches: [development/gig-ui-redesign]
+    paths:
+      - .github/workflows/hosted-container.yml
+      - scripts/check_container_recovery.py
+      - scripts/sprint8_operations_check.py
+      - Dockerfile
+      - .dockerignore
+
+permissions:
+  contents: read
+
+jobs:
+  container-recovery:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 23
+    env:
+      GIG_BROKER_CONNECTIVITY_ENABLED: 'false'
+      GIG_TRADING_AUTHORIZED: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Gate fresh image and isolated offline restart
+        run: |
+          python3 scripts/check_container_recovery.py --build --evidence-dir "$RUNNER_TEMP/gig-container-recovery"
+      - name: Publish observed capacity and lifecycle evidence
+        if: always()
+        run: |
+          printf '## Isolated container acceptance\n\nCommit %s\n\n' "$(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+          for record in "$RUNNER_TEMP"/gig-container-recovery/*.json; do
+            if test -f "$record" && test "$(basename "$record")" != source.json; then
+              printf '\n%s\n\n' "$(basename "$record")" >> "$GITHUB_STEP_SUMMARY"
+              cat "$record" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+          if test -f "$RUNNER_TEMP/gig-container-recovery/build.txt"; then
+            tail -80 "$RUNNER_TEMP/gig-container-recovery/build.txt"
+          fi
