@@ -309,7 +309,7 @@ def watch_history(corpus: FinancialCorpus, check_ids: list[str]) -> dict[str, An
     rows = []
     watch: dict[str, Any] = {}
     previous: dict[str, Any] = {}
-    classifications = set()
+    classifications: set[str] = set()
     for identity in check_ids:
         check = load(corpus, identity)
         if check["operation"] != "watch-check":
