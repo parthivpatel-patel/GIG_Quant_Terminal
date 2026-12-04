@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 
+from gig.research_org import positioning_experiment as positioning
 from gig.research_org.treasury_experiment import FIXTURE, PROVENANCE
 from gig.research_org.treasury_experiment import HYPOTHESIS_ID as TREASURY_PARENT
 
@@ -84,10 +85,9 @@ def build_registry(templates: tuple[ResearchTemplate, ...]):
 
 
 _POSITIONING = ResearchTemplate(
-    "cftc-emini-asset-manager-long-share-v1", "cftc-emini-asset-manager-long-share-2023-v1",
-    "cftc-tff-sp500-emini-2023", "job-emini-asset-manager-long-share-v1", "emini_long_share",
-    "Does last week's asset-manager long share of E-mini S&P 500 open interest beat a purged training-median forecast?",
-    "purged-long-share-persistence-mae", 1, 70, 8, family="futures-positioning", estimated_cost_units=2,
+    positioning.OBJECTIVE_ID, positioning.HYPOTHESIS_ID, positioning.DATASET_ID,
+    "job-emini-asset-manager-long-share-v1", "emini_long_share", positioning.QUESTION,
+    positioning.METHOD, 1, 70, 8, family="futures-positioning", estimated_cost_units=2,
     module="gig.research_org.positioning_experiment")
 
 REGISTRY = build_registry((*TEMPLATES, *_EQUITY, _POSITIONING))

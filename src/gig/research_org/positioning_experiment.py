@@ -9,7 +9,12 @@ from fractions import Fraction
 from typing import Any
 
 from gig.data.cftc_positions import SP500_EMINI, canonical_date
-from gig.data.equity_positioning import DATASET_ID, PROVENANCE_SHA256, RAW_SHA256, load_equity_positions
+from gig.data.equity_positioning import (
+    DATASET_ID,
+    PROVENANCE_SHA256,
+    RAW_SHA256,
+    load_equity_positions,
+)
 from gig.research.bootstrap import stationary_bootstrap
 from gig.research.experiment import config_hash
 
@@ -103,11 +108,13 @@ def challenge(rows: list[dict[str, Any]], metrics: dict[str, Any]) -> dict[str, 
             agrees(record.get(key), value) for key, value in
             (("actual", actual), ("prediction", prediction), ("baseline_prediction", baseline),
              ("model_score", model_losses[-1]), ("baseline_score", median_losses[-1])))
-    checks["aggregate_scores"] = bool(model_losses) and all(
-        agrees(metrics.get(key), value) for key, value in
-        (("model_mean_score", statistics.mean(model_losses) if model_losses else Fraction(0)),
-         ("baseline_mean_score", statistics.mean(median_losses) if median_losses else Fraction(0)),
-         ("mean_paired_loss_difference", (sum(model_losses) - sum(median_losses)) / 36)))
+    if model_losses:
+        checks["aggregate_scores"] = all(
+            agrees(metrics.get(key), value) for key, value in
+            (("model_mean_score", statistics.mean(model_losses)), ("baseline_mean_score", statistics.mean(median_losses)),
+             ("mean_paired_loss_difference", (sum(model_losses) - sum(median_losses)) / 36)))
+    else:
+        checks["aggregate_scores"] = False
     return {"checks": checks, "verdict": "INCONCLUSIVE" if all(checks.values()) else "REJECTED_NUMERICAL_OR_TEMPORAL_INTEGRITY",
             "review_independence": "Separate rational-number score and reporting-clock reconstruction using the same official observations.",
             "reason": "One archived contract-year; historical publication vintages and independent replication unavailable."}
@@ -134,6 +141,7 @@ def run_positioning() -> tuple[str, dict[str, Any]]:
         "interpretation": f"Held-out positioning MAE {metrics['model_mean_score']:.6f} versus training-median MAE {metrics['baseline_mean_score']:.6f}.",
         "historical_publication_time": "UNKNOWN", "revision_knowledge_time": "UNKNOWN",
         "point_in_time_backtest_eligible": False, "allocation_eligibility": "UNAVAILABLE", "economic_claim": "NONE",
+        "design_status": "EXPLORATORY_SINGLE_CONTRACT_YEAR", "freshness": "STALE_FOR_CURRENT_MARKETS",
         "independent_confirmation": False, "models_promoted": 0, "orders_submitted": 0, "total_return": None,
         "sharpe_after_cost": None, "multiplicity_adjustment": "NONE_EXPLORATORY_SINGLE_DIAGNOSTIC",
         "role_outputs": {
