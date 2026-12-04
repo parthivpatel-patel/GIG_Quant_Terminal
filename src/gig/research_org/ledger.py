@@ -7,6 +7,7 @@ import math
 import sqlite3
 import threading
 from collections.abc import Sequence
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -43,6 +44,13 @@ MAX_RUNS = 200
 class LeaseLost(RuntimeError):
     """The caller no longer owns the active research lease/claim."""
 
+
+class ClaimCancelled(LeaseLost):
+    """A still-owned attempt was explicitly cancelled before completion."""
+
+    def __init__(self, job_id: str):
+        super().__init__("research claim cancelled")
+        self.job_id = job_id
 
 
 class ResearchLedger:
@@ -104,33 +112,25 @@ class ResearchLedger:
         return int(self.status()["run_count"])
 
     def append(self, config_hash: str, report: dict[str, Any], actor: str) -> str:
-        with self._lock:
-            if self.path.is_file():
-                probe = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True)
-                try:
-                    existing = probe.execute("SELECT COUNT(*) FROM runs").fetchone()[0]
-                except sqlite3.OperationalError:
-                    existing = 0
-                finally:
-                    probe.close()
-            else:
-                existing = 0
-            if existing >= MAX_RUNS:
-                raise RuntimeError("research-org run budget is exhausted")
+        encoded = json.dumps(report, sort_keys=True, allow_nan=False)
+        with self._lock, closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
             now = datetime.now(UTC).isoformat()
-            db = self._connect()
-            try:
-                db.execute(
-                    "INSERT INTO runs (run_id, hypothesis_id, config_hash, started_at, finished_at, payload) "
-                    "VALUES (?, ?, ?, ?, ?, ?)",
-                    (config_hash, report["hypothesis_id"], config_hash, now, now,
-                     json.dumps(report, sort_keys=True, allow_nan=False)))
-                db.execute("INSERT INTO audit (at, actor, action, detail) VALUES (?, ?, ?, ?)",
-                           (now, actor, "run", report["verdict"]))
-                db.commit()
-            finally:
-                db.close()
+            _store_run(db, config_hash, report, encoded, now, reuse_existing=False)
+            db.execute("INSERT INTO audit (at, actor, action, detail) VALUES (?, ?, ?, ?)",
+                       (now, actor, "run", report["verdict"]))
         return config_hash
+
+    def record_cycle(self, config_hash: str, report: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+        """Return the persisted finding and audit the manual cycle in one transaction."""
+        encoded = json.dumps(report, sort_keys=True, allow_nan=False)
+        with self._lock, closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            now = datetime.now(UTC).isoformat()
+            last, reused = _store_run(db, config_hash, report, encoded, now, reuse_existing=True)
+            audit = ("orchestrator", "deduplicate", config_hash) if reused else ("quant+skeptic", "run", last["verdict"])
+            db.execute("INSERT INTO audit(at,actor,action,detail) VALUES (?,?,?,?)", (now, *audit))
+        return last, reused
 
     def note(self, actor: str, action: str, detail: str) -> None:
         with self._lock:
@@ -184,6 +184,12 @@ class ResearchLedger:
                     if live is not None:
                         db.commit()
                         return None
+                # Older ledgers could retain RUNNING jobs for revoked objectives.
+                # Fence those attempts before stale-claim recovery can queue them.
+                db.execute(
+                    "UPDATE jobs SET status='CANCELLED',updated_at=? WHERE status IN ('RUNNING','QUEUED') "
+                    "AND hypothesis_id IN (SELECT i.hypothesis_id FROM director_investigations i "
+                    "JOIN director_objectives o USING(objective_id) WHERE o.state='REVOKED')", (now,))
                 db.execute("UPDATE jobs SET status = 'QUEUED', updated_at = ? WHERE status = 'RUNNING'", (now,))
                 # A crash cannot reset persisted retry budgets.
                 db.execute("UPDATE jobs SET status='FAILED',error='attempt budget',updated_at=? "
@@ -247,15 +253,7 @@ class ResearchLedger:
                 db.execute("BEGIN IMMEDIATE")
                 now = datetime.now(UTC).isoformat()
                 _require_claim(db, lease_owner, job_id, attempt, now)
-                existing = db.execute("SELECT payload FROM runs WHERE config_hash=?", (config_hash,)).fetchone()
-                if existing is None:
-                    if db.execute("SELECT COUNT(*) FROM runs").fetchone()[0] >= MAX_RUNS:
-                        raise RuntimeError("research-org run budget is exhausted")
-                    db.execute("INSERT INTO runs VALUES (?,?,?,?,?,?)",
-                               (config_hash, report["hypothesis_id"], config_hash, now, now, encoded))
-                    last, deduplicated = report, False
-                else:
-                    last, deduplicated = json.loads(existing[0]), True
+                last, deduplicated = _store_run(db, config_hash, report, encoded, now, reuse_existing=True)
                 db.execute("UPDATE jobs SET status='DONE',error=NULL,updated_at=? WHERE job_id=?", (now, job_id))
                 db.execute("INSERT INTO audit(at,actor,action,detail) VALUES (?,?,?,?)",
                            (now, actor, "deduplicate" if deduplicated else "run", job_id))
@@ -460,6 +458,20 @@ class ResearchLedger:
                 db.close()
 
 
+def _store_run(db: sqlite3.Connection, config_hash: str, report: dict[str, Any],
+               encoded: str, now: str, *, reuse_existing: bool) -> tuple[dict[str, Any], bool]:
+    """Called with the SQLite write lock held across lookup, budget check and insert."""
+    if reuse_existing:
+        existing = db.execute("SELECT payload FROM runs WHERE config_hash=?", (config_hash,)).fetchone()
+        if existing is not None:
+            return json.loads(existing[0]), True
+    if db.execute("SELECT COUNT(*) FROM runs").fetchone()[0] >= MAX_RUNS:
+        raise RuntimeError("research-org run budget is exhausted")
+    db.execute("INSERT INTO runs (run_id,hypothesis_id,config_hash,started_at,finished_at,payload) "
+               "VALUES (?,?,?,?,?,?)", (config_hash, report["hypothesis_id"], config_hash, now, now, encoded))
+    return report, False
+
+
 def _scheduler_default() -> dict[str, Any]:
     return {"desired": "STOPPED", "cadence_seconds": 5.0, "lease_owner": None,
             "lease_until": None, "candidates": 0, "reason": None}
@@ -490,8 +502,10 @@ def _validate_lease(owner: str, seconds: float) -> None:
 def _require_claim(db: sqlite3.Connection, owner: str, job_id: str,
                    attempt: int | None, now: str) -> None:
     _require_lease(db, owner, now)
-    row = db.execute("SELECT 1 FROM jobs j JOIN job_claims c USING(job_id) "
-                     "WHERE j.job_id=? AND j.status='RUNNING' AND c.owner=? AND c.attempt=? AND j.attempts=c.attempt",
+    row = db.execute("SELECT j.status FROM jobs j JOIN job_claims c USING(job_id) "
+                     "WHERE j.job_id=? AND c.owner=? AND c.attempt=? AND j.attempts=c.attempt",
                      (job_id, owner, attempt)).fetchone()
-    if row is None:
+    if row is not None and row[0] == "CANCELLED":
+        raise ClaimCancelled(job_id)
+    if row is None or row[0] != "RUNNING":
         raise LeaseLost("research claim replaced")
