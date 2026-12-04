@@ -439,6 +439,10 @@ def replay(corpus: FinancialCorpus, record_id: str) -> dict[str, Any]:
         from gig.financial_intelligence.xbrl import instance
 
         again = instance(corpus, saved["document_id"])
+    elif operation == "xbrl-compare":
+        from gig.financial_intelligence.xbrl import compare_instances
+
+        again = compare_instances(corpus, saved["base_record_id"], saved["comparison_record_id"])
     elif operation == "digest":
         again = multi_document_digest(corpus, saved["query"], saved["as_of"], per_document=saved["per_document"],
                                       expand=saved["expand"], document_ids=saved["corpus_document_ids"])

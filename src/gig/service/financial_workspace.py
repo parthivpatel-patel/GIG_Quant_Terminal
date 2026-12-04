@@ -14,6 +14,7 @@ from gig.service.serialization import public_error
 from gig.service.workspace import TerminalWorkspace, _fields
 
 RESEARCH = {
+    "xbrl-compare": ({"base_record_id", "comparison_record_id"}, set(), "Same-period XBRL declaration differences"),
     "xbrl-instance": ({"document_id"}, set(), "Standalone XBRL declarations; not verified financial facts"),
     "statements": ({"document_id"}, set(), "Cited statement line items; parsed mentions, not verified facts"),
     "synthesize": ({"query", "as_of"}, {"per_document", "expand"}, "Extractive multi-document digest with citations"),
@@ -119,6 +120,10 @@ class FinancialIntelligenceWorkspace:
                 from gig.financial_intelligence.xbrl import instance
 
                 data = instance(self.corpus, payload["document_id"])
+            elif operation == "xbrl-compare":
+                from gig.financial_intelligence.xbrl import compare_instances
+
+                data = compare_instances(self.corpus, payload["base_record_id"], payload["comparison_record_id"])
             elif operation == "transcript":
                 data = documents.transcript(self.corpus, payload["document_id"], profile=options.get("nlp_profile", "v1"))
             elif operation == "compare":
