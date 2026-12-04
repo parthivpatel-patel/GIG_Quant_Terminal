@@ -19,6 +19,7 @@ from gig.service.dataset_workspace import PersistedDatasetWorkspace
 from gig.service.quant_analytics import ANALYSES, run
 from gig.service.serialization import dumps, loads, public_error
 from gig.service.workspace import TerminalWorkspace, _fields
+from gig.timestamps import aware_timestamp
 
 IMPLEMENTATION = "gig.calculator-journal.v1"
 MAX_RECORDS = 128
@@ -91,10 +92,12 @@ def aligned_returns(rows: Any, instrument_ids: Any, field: str) -> tuple[list[li
     """Keep timestamps where every requested instrument has a finite return. Do not fill the rest."""
     if field != "return_1":
         raise ValueError("aligned returns use return_1")
-    if not isinstance(instrument_ids, list) or not 2 <= len(instrument_ids) <= 64 or len(set(instrument_ids)) != len(instrument_ids):
+    if not isinstance(instrument_ids, list) or not 2 <= len(instrument_ids) <= 64:
         raise ValueError("aligned returns need 2 to 64 distinct instruments")
     if any(not isinstance(item, str) or not item or len(item) > 64 for item in instrument_ids):
         raise ValueError("instrument identity must be a short string")
+    if len(set(instrument_ids)) != len(instrument_ids):
+        raise ValueError("aligned returns need distinct instruments")
     if not isinstance(rows, list):
         raise ValueError("dataset panel is unavailable")
     order: list[str] = []
@@ -130,6 +133,58 @@ def aligned_returns(rows: Any, instrument_ids: Any, field: str) -> tuple[list[li
     if len(matrix) < 2:
         raise ValueError("dataset series is too short")
     return matrix, skipped
+
+
+def _saved_panel_betas(parent: dict[str, Any], dataset: dict[str, Any], instruments: list[str],
+                       decision_at: Any) -> tuple[list[list[float]], dict[str, Any]]:
+    """OLS slopes to the equal-weight return of this exact panel, with an intercept."""
+    cutoff = aware_timestamp(dataset["as_of"])
+    decision = aware_timestamp(decision_at)
+    if decision < cutoff:
+        raise ValueError("decision precedes the saved dataset cutoff")
+    provenance = parent["source"]
+    if (provenance.get("extraction") != "ALIGNED_RETURN_PANEL_NO_IMPUTATION"
+            or provenance.get("field") != "return_1" or provenance.get("argument") != "returns"
+            or provenance.get("dataset_classification") != dataset["classification"]):
+        raise ValueError("saved factor binding requires the original admitted return panel")
+    panel = dataset["panel_rows"]
+    matrix, skipped = aligned_returns(panel, instruments, "return_1")
+    if (matrix != parent["inputs"].get("returns") or skipped != provenance.get("skipped_all_missing_timestamps")
+            or len(matrix) != provenance.get("observations") or len(matrix) < 20):
+        raise ValueError("at least twenty complete returns matching the saved covariance inputs are required")
+    selected_symbols = set(instruments)
+    stamps = []
+    for row in panel:
+        if row["instrument_id"] in selected_symbols and row["return_1"] is not None:
+            stamp = aware_timestamp(row["timestamp"])
+            if not aware_timestamp(row["available_at"]) <= stamp <= cutoff:
+                raise ValueError("return panel contains knowledge beyond its decision clock")
+            stamps.append(stamp)
+    benchmark = [math.fsum(row) / len(row) for row in matrix]
+    average = math.fsum(benchmark) / len(benchmark)
+    centered = [value - average for value in benchmark]
+    dispersion = max(abs(value) for value in centered)
+    if dispersion <= 8 * math.ulp(max(abs(value) for row in matrix for value in row)):
+        raise ValueError("equal-weight reference return has insufficient numerical variation")
+    unit = [value / dispersion for value in centered]
+    norm = math.fsum(value * value for value in unit)
+    exposures = []
+    for column in zip(*matrix, strict=True):
+        mean = math.fsum(column) / len(column)
+        slope = math.fsum((value - mean) * ref for value, ref in zip(column, unit, strict=True)) / norm / dispersion
+        exposures.append([slope])
+    model = {"method": "OLS_WITH_INTERCEPT_EQUAL_WEIGHT_PANEL_RETURN_V1",
+             "dataset_id": dataset["dataset_id"], "covariance_record_id": parent["record_id"],
+             "instruments": instruments, "instrument_betas": [item[0] for item in exposures],
+             "first_return_at": min(stamps).isoformat(), "last_return_at": max(stamps).isoformat(),
+             "observations": len(matrix), "skipped_all_missing_timestamps": skipped}
+    return exposures, {"factor_exposure_origin": "MODEL_ESTIMATE_FROM_PINNED_PANEL_RETURNS",
+                       "decision_at": decision.isoformat(), "factor_knowledge_at": cutoff.isoformat(),
+                       "factor_knowledge_basis": "DECLARED_DATASET_AS_OF_NOT_INDEPENDENT_PUBLICATION_TIME",
+                       "factor_model_identity": hashlib.sha256(dumps(model).encode()).hexdigest(),
+                       "factor_model": model, "historical_publication_time": "UNKNOWN",
+                       "proxy_scope": "EQUAL_WEIGHT_SELECTED_INSTRUMENTS_ONLY",
+                       "uncertainty_state": "NOT_CALIBRATED", "economically_validated": False}
 
 
 class CalculatorJournal:
@@ -276,7 +331,8 @@ class CalculatorJournalWorkspace:
         return self.journal.save(kind, {**inputs, argument: matrix}, source=source)
 
     def _from_record(self, payload: dict[str, Any]) -> dict[str, Any]:
-        fields = _fields(payload, {"operation", "record_id", "kind", "inputs", "factor_exposures_by_instrument"},
+        fields = _fields(payload, {"operation", "record_id", "kind", "inputs", "factor_exposures_by_instrument",
+                                   "factor_source", "decision_at"},
                          {"operation", "record_id", "kind", "inputs"})
         kind = fields["kind"]
         if not isinstance(kind, str) or kind not in COVARIANCE_BINDINGS:
@@ -303,15 +359,25 @@ class CalculatorJournalWorkspace:
                     or any(not isinstance(item, str) for item in instruments)
                     or len(set(instruments)) != len(instruments)):
                 raise ValueError("factor allocation requires instrument-identified persisted-data covariance")
-            if (not isinstance(exposures, dict) or set(exposures) != set(instruments)
-                    or "factor_exposures" in inputs):
-                raise ValueError("factor exposures must name every covariance instrument exactly once; anonymous rows are refused")
-            inputs = {**inputs, "factor_exposures": [exposures[item] for item in instruments]}
-            source.update(factor_exposure_origin="CALLER_ASSUMPTIONS_NOT_OBSERVATIONS",
-                          factor_knowledge_at="UNKNOWN", factor_model_identity="UNKNOWN",
-                          exposure_alignment="EXACT_INSTRUMENT_IDENTITIES_IN_PINNED_COVARIANCE_ORDER")
-        elif "factor_exposures_by_instrument" in fields:
-            raise ValueError("named factor exposures are valid only for factor-neutral allocation")
+            if "factor_exposures" in inputs:
+                raise ValueError("factor exposures cannot override the bound source")
+            if "factor_source" in fields:
+                if ("factor_exposures_by_instrument" in fields or "decision_at" not in fields
+                        or fields["factor_source"] != "SAVED_PANEL_EQUAL_WEIGHT_BETA"):
+                    raise ValueError("choose one exposure source and supply the decision clock")
+                dataset = PersistedDatasetWorkspace(self.directory).load(source["dataset_id"])
+                factor_rows, evidence = _saved_panel_betas(parent, dataset, instruments, fields["decision_at"])
+                source.update(evidence)
+            else:
+                if "decision_at" in fields or not isinstance(exposures, dict) or set(exposures) != set(instruments):
+                    raise ValueError("factor exposures must name every covariance instrument exactly once; anonymous rows are refused")
+                factor_rows = [exposures[item] for item in instruments]
+                source.update(factor_exposure_origin="CALLER_ASSUMPTIONS_NOT_OBSERVATIONS",
+                              factor_knowledge_at="UNKNOWN", factor_model_identity="UNKNOWN")
+            inputs = {**inputs, "factor_exposures": factor_rows}
+            source["exposure_alignment"] = "EXACT_INSTRUMENT_IDENTITIES_IN_PINNED_COVARIANCE_ORDER"
+        elif {"factor_exposures_by_instrument", "factor_source", "decision_at"}.intersection(fields):
+            raise ValueError("factor exposure settings are valid only for factor-neutral allocation")
         return self.journal.save(kind, {**inputs, "covariance": covariance}, source=source)
 
     def _from_size(self, payload: dict[str, Any]) -> dict[str, Any]:
