@@ -27,6 +27,7 @@ SECTIONS = ("command-center", "markets", "signals", "portfolio", "risk", "models
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--evidence-dir", type=Path, required=True)
+    parser.add_argument("--executable", help="Path to an installed Chromium browser")
     args = parser.parse_args()
     out = args.evidence_dir.absolute()
     out.mkdir(parents=True, exist_ok=True)
@@ -90,7 +91,7 @@ def main() -> int:
                 check("malformed JSON rejected without echo", exc.code == 400 and "not json" not in body, exc.code)
 
             with sync_playwright() as pw:
-                browser = pw.chromium.launch(headless=True, timeout=30000, args=["--no-sandbox"], env=env)
+                browser = pw.chromium.launch(executable_path=args.executable, headless=True, timeout=30000, args=["--no-sandbox"], env=env)
                 report["browser_version"] = browser.version
                 context = browser.new_context(viewport={"width": 1440, "height": 1000}, reduced_motion="reduce")
 
@@ -127,6 +128,9 @@ def main() -> int:
                 output = page.locator("#analytics-output").inner_text()
                 check("cost evidence rendered in workbench output", "BROKER_DISCONNECTED" in output)
                 page.screenshot(path=str(out / "cost-evidence.png"), full_page=False)
+                benchmark = next(row["interval_benchmark"] for row in data["fills"] if row["fill_id"] == "authored-hist-1")
+                check("single-source fill benchmark shown", benchmark["state"] == "AVAILABLE"
+                      and benchmark["vwap"] == {"$decimal": "20.02"} and "interval_benchmark" in output)
                 first_hash = data.get("report_sha256")
 
                 status, lineage = calculate("provenance")

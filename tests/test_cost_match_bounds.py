@@ -99,3 +99,63 @@ class CostMatchingBoundsTests(unittest.TestCase):
             payload['fills'][0]['evidence_class'] = value
             with self.subTest(value=value), self.assertRaises(ValueError):
                 cost_evidence_report(payload)
+
+
+class IntervalBenchmarkTests(unittest.TestCase):
+    @staticmethod
+    def payload():
+        payload = request()
+        payload["benchmark_source"] = payload["prints"][0]["source"]
+        for fill in payload["fills"]:
+            for key in ("arrival", "post_trade"):
+                if key in fill:
+                    fill[key]["knowledge_at"] = fill[key]["observed_at"]
+        for printed in payload["prints"]:
+            printed["knowledge_at"] = printed["observed_at"]
+        return payload
+
+    def test_legacy_unclocked_fixture_replays_its_published_v2_digest(self):
+        result = cost_evidence_report(request())
+        self.assertEqual(result["report_sha256"], "217c38920cadac53f4e120106733e265aa9388e7d3375c92fef4f3d08db96e4c")
+        self.assertNotIn("interval_benchmark", result["fills"][0])
+
+    def test_weighted_reference_and_unavailable_instruments(self):
+        payload = self.payload()
+        fill = payload["fills"][1]
+        price = payload["prints"][0]
+        opening, end = fill["arrival"]["observed_at"], fill["executed_at"]
+        def trade(identity, level, quantity, stamp):
+            return dict(price, print_id=identity, price=level, size=quantity, observed_at=stamp, knowledge_at=stamp,
+                        instrument=fill["instrument"])
+        payload["prints"] = [trade("first", "10", "3", opening), trade("last", "20", "1", end),
+                             dict(trade("second-feed", "999", "1", end), source="other-tape")]
+        result = cost_evidence_report(payload)
+        row = result["fills"][1]["interval_benchmark"]
+        self.assertEqual((row["print_count"], row["volume"], row["vwap"]), (2, 4, Decimal("12.5")))
+        self.assertEqual(row["side_adjusted_bps"], (Decimal("12.5") - Decimal(fill["price"])) * 800)
+        self.assertIsNone(result["fills"][0]["interval_benchmark"]["vwap"])
+        payload["prints"].reverse()
+        self.assertEqual(cost_evidence_report(payload)["fills"], result["fills"])
+        payload["fills"][1]["source"] = price["source"].upper()
+        row = cost_evidence_report(payload)["fills"][1]["interval_benchmark"]
+        self.assertEqual((row["reason"], row["volume"]), ("SAME_SOURCE", None))
+
+    def test_missing_late_and_impossible_vintages_reject(self):
+        for role in ("arrival", "post_trade", "print"):
+            for invalid in (None, "2026-01-01T00:00:00Z", "2026-09-30T21:00:00.000000001Z"):
+                payload = self.payload()
+                obj = payload["prints"][0] if role == "print" else payload["fills"][0][role]
+                if invalid is None:
+                    del obj["knowledge_at"]
+                else:
+                    obj["knowledge_at"] = invalid
+                with self.subTest(role=role, invalid=invalid), self.assertRaises(ValueError):
+                    cost_evidence_report(payload)
+        payload = self.payload()
+        payload["fills"][0]["arrival"]["knowledge_at"] = "2026-09-30T14:00:05.000000001Z"
+        with self.assertRaises(ValueError):
+            cost_evidence_report(payload)
+        payload = self.payload()
+        payload["benchmark_source"] = "ＳＹＮＴＨＥＴＩＣ"
+        with self.assertRaises(ValueError):
+            cost_evidence_report(payload)
