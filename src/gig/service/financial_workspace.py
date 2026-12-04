@@ -20,6 +20,7 @@ RESEARCH = {
     "synthesize": ({"query", "as_of"}, {"per_document", "expand"}, "Extractive multi-document digest with citations"),
     "watch-create": ({"query", "as_of"}, {"limit", "expand", "retrieval_mode", "latent_dimensions"},
                      "Saved research watch; checked only on explicit request"),
+    "watch-history": ({"check_ids"}, set(), "Passage changes between saved watch checks"),
     "watch-check": ({"watch_id", "as_of"}, set(), "Explicit watch check against its saved baseline"),
     "investigate": ({"title", "questions", "as_of"}, {"director_objective_id"},
                     "Cited investigation report; extractive findings only"),
@@ -138,8 +139,10 @@ class FinancialIntelligenceWorkspace:
                 data = research.multi_document_digest(self.corpus, payload["query"], payload["as_of"], **options)
             elif operation == "watch-create":
                 data = research.watch_create(self.corpus, payload["query"], payload["as_of"], **options)
+            elif operation == "watch-history":
+                data = research.watch_history(self.corpus, payload["check_ids"])
             elif operation == "watch-check":
-                data = research.watch_check(self.corpus, research.load(self.corpus, payload["watch_id"]), payload["as_of"])
+                data = research.watch_check(self.corpus, research.replay(self.corpus, payload["watch_id"]), payload["as_of"])
             elif operation == "investigation-source-review":
                 data = research.review_investigation(self.corpus, payload["record_id"])
             elif operation == "investigate":

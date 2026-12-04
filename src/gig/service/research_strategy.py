@@ -1741,6 +1741,11 @@ class ResearchStrategyWorkspace:
                                   error=public_error("DATA_UNAVAILABLE"))
         if findings is not None and findings["screen_id"] != screen["screen_id"]:
             raise ValueError("findings_id must reference the same screen_id")
+        if findings is not None:
+            if "evidence_as_of" not in findings:
+                raise ValueError("rerun the financial annotation to establish its evidence cutoff")
+            if aware_timestamp(findings["as_of"]) > aware_timestamp(fields["now"]):
+                raise ValueError("financial annotation evidence postdates the sizing decision")
         allocation_weights: dict[str, float] | None = None
         if allocation_record is not None:
             from gig.service.calculator_journal import SIZE_WEIGHT_KINDS

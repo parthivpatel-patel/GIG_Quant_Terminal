@@ -220,6 +220,8 @@ class ScreenFlowTests(unittest.TestCase):
             "signal_id": self.signal["signal_id"], "buy_threshold": 0.0, "sell_threshold": -0.01,
         }).to_dict()["data"]
         fi = FinancialIntelligenceWorkspace(self.base)
+        evidence_at = (pd.Timestamp(self.now) + pd.Timedelta(nanoseconds=1)).isoformat()
+        fi.corpus.clock = lambda: evidence_at
         admitted = fi.run({
             "operation": "admit-authored",
             "source_id": "size-findings-fixture",
@@ -248,12 +250,16 @@ class ScreenFlowTests(unittest.TestCase):
             "lot_size": 1, "max_age_seconds": 86_400, "vol_scale": "1",
         }).to_dict()
         self.assertEqual(baseline["state"], "AVAILABLE", baseline)
-        overlaid = ResearchStrategyWorkspace(self.base).size({
+        sizing_request = {
             "screen_id": screen["screen_id"], "now": self.now,
             "portfolio_notional": "100000", "max_name_notional": "50000",
             "lot_size": 1, "max_age_seconds": 86_400, "vol_scale": "1",
             "findings_id": findings["data"]["findings_id"],
-        }).to_dict()
+        }
+        self.assertEqual(pd.Timestamp(findings["data"]["as_of"]), pd.Timestamp(evidence_at))
+        with self.assertRaisesRegex(ValueError, "postdates"):
+            ResearchStrategyWorkspace(self.base).size(sizing_request)
+        overlaid = ResearchStrategyWorkspace(self.base).size({**sizing_request, "now": evidence_at}).to_dict()
         self.assertEqual(overlaid["state"], "AVAILABLE", overlaid)
         self.assertEqual(overlaid["data"]["findings_id"], findings["data"]["findings_id"])
         self.assertTrue(overlaid["data"]["metrics"]["findings_applied"])
