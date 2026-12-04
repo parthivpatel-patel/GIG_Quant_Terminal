@@ -124,6 +124,15 @@ def main():
               and replay["data"]["replay_state"] == "REPRODUCED_FROM_PINNED_INPUTS")
         page.locator("#analytics-kind").select_option("workspace-calculator-factor-neutral")
         check("proposal/replay does not overwrite the covariance handoff", json.loads(page.locator("#analytics-input").input_value())["record_id"] == covariance_id)
+        response, modeled, summary = run("workspace-calculator-panel-beta", {"decision_at": seeded["data"]["as_of"]})
+        check("beta-target study uses the saved panel and shows its provenance", response.status == 200
+              and modeled["data"]["source"]["parent_record_id"] == covariance_id
+              and "Equal-weight selected instruments" in summary and "Historical publication" in summary
+              and "Beta target / achieved" in summary and "SYNTHETIC" in summary)
+        response, replay, _ = run("workspace-calculator-replay")
+        check("beta-target proposal replays with the same exposures", response.status == 200
+              and replay["data"]["source"]["factor_model_identity"] == modeled["data"]["source"]["factor_model_identity"]
+              and replay["data"]["result"] == modeled["data"]["result"])
         event = "2026-11-02T15:00:00+00:00"
         quotes = []
         for days in (90, 180, 360):
