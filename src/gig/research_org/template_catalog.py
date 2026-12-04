@@ -83,7 +83,14 @@ def build_registry(templates: tuple[ResearchTemplate, ...]):
     return MappingProxyType({row.objective_id: row for row in templates})
 
 
-REGISTRY = build_registry(TEMPLATES + _EQUITY)
+_POSITIONING = ResearchTemplate(
+    "cftc-emini-asset-manager-long-share-v1", "cftc-emini-asset-manager-long-share-2023-v1",
+    "cftc-tff-sp500-emini-2023", "job-emini-asset-manager-long-share-v1", "emini_long_share",
+    "Does last week's asset-manager long share of E-mini S&P 500 open interest beat a purged training-median forecast?",
+    "purged-long-share-persistence-mae", 1, 70, 8, family="futures-positioning", estimated_cost_units=2,
+    module="gig.research_org.positioning_experiment")
+
+REGISTRY = build_registry((*TEMPLATES, *_EQUITY, _POSITIONING))
 
 
 def investigations() -> tuple[ResearchTemplate, ...]:
@@ -114,6 +121,9 @@ def dataset_readiness(dataset_id: str) -> dict[str, Any]:
     if dataset_id == "uci-dow-jones-weekly-2011":
         from gig.research_org.equity_experiments import dataset_readiness as equity_readiness
         return equity_readiness()
+    if dataset_id == _POSITIONING.dataset_id:
+        from gig.data.equity_positioning import dataset_readiness as positioning_readiness
+        return positioning_readiness()
     if dataset_id not in {row.dataset_id for row in investigations()}:
         return {"dataset_id": dataset_id, "state": "UNAVAILABLE", "reason": "Dataset is not registered.", "sha256": None}
     try:

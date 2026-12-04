@@ -69,6 +69,9 @@ def dataset_readiness() -> dict[str, Any]:
                 "reason": "Pinned official equity positioning evidence missing or rejected; no replacement observations."}
     return {"state": "AVAILABLE", "dataset_id": DATASET_ID, "observations": len(rows),
             "sha256": RAW_SHA256, "acquired_at": meta["acquired_at"], "publication_time": "UNKNOWN",
+            "provider": meta["provider"], "source_url": SOURCE_URL, "license_url": POLICY_URL,
+            "attribution": meta["attribution"], "classification": "HISTORICAL", "revision_knowledge_time": "UNKNOWN",
+            "funded_allocation_eligible": False, "reason": "Pinned CFTC weekly aggregate position counts; historical publication vintages unavailable.",
             "point_in_time_backtest_eligible": False, "equity_cash_quotes_available": False}
 
 
