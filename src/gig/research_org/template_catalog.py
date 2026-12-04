@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 
+from gig.research_org import positioning_experiment as positioning
 from gig.research_org.treasury_experiment import FIXTURE, PROVENANCE
 from gig.research_org.treasury_experiment import HYPOTHESIS_ID as TREASURY_PARENT
 
@@ -83,7 +84,13 @@ def build_registry(templates: tuple[ResearchTemplate, ...]):
     return MappingProxyType({row.objective_id: row for row in templates})
 
 
-REGISTRY = build_registry(TEMPLATES + _EQUITY)
+_POSITIONING = ResearchTemplate(
+    positioning.OBJECTIVE_ID, positioning.HYPOTHESIS_ID, positioning.DATASET_ID,
+    "job-emini-asset-manager-long-share-v1", "emini_long_share", positioning.QUESTION,
+    positioning.METHOD, 1, 70, 8, family="futures-positioning", estimated_cost_units=2,
+    module="gig.research_org.positioning_experiment")
+
+REGISTRY = build_registry((*TEMPLATES, *_EQUITY, _POSITIONING))
 
 
 def investigations() -> tuple[ResearchTemplate, ...]:
@@ -114,6 +121,9 @@ def dataset_readiness(dataset_id: str) -> dict[str, Any]:
     if dataset_id == "uci-dow-jones-weekly-2011":
         from gig.research_org.equity_experiments import dataset_readiness as equity_readiness
         return equity_readiness()
+    if dataset_id == _POSITIONING.dataset_id:
+        from gig.data.equity_positioning import dataset_readiness as positioning_readiness
+        return positioning_readiness()
     if dataset_id not in {row.dataset_id for row in investigations()}:
         return {"dataset_id": dataset_id, "state": "UNAVAILABLE", "reason": "Dataset is not registered.", "sha256": None}
     try:

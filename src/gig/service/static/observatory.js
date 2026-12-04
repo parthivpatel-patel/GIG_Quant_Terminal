@@ -159,7 +159,7 @@
     if (r.metrics && typeof r.metrics.model_mean_score === "number") {
       rows.push(["Scoring rule", r.metrics.score_name], ["Score units", r.metrics.score_units],
         ["Model mean score", num(r.metrics.model_mean_score)], ["Training-only baseline", num(r.metrics.baseline_mean_score)],
-        ["Paired score difference", num(r.metrics.mean_score_difference)],
+        ["Paired score difference", num(r.metrics.mean_score_difference ?? r.metrics.mean_paired_loss_difference)],
         ["Block uncertainty interval / difference", r.metrics.bootstrap_interval_95 && r.metrics.bootstrap_interval_95.map(num).join(" → ")],
         ["Score interpretation", r.metrics.lower_score_is_better ? "Lower is better within this scoring rule only" : "Inspect declared scoring rule"]);
       if (typeof r.metrics.diagnostic_p_value === "number") rows.push(["Exploratory diagnostic p-value", num(r.metrics.diagnostic_p_value)]);

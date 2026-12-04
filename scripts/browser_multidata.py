@@ -20,6 +20,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--evidence-dir", type=Path, required=True)
     parser.add_argument("--axe", type=Path, required=True)
+    parser.add_argument("--executable", help="Optional explicit installed Chromium executable")
     args = parser.parse_args()
     out = args.evidence_dir
     out.mkdir(parents=True, exist_ok=True)
@@ -29,7 +30,7 @@ def main() -> int:
         checks.append({"name": name, "passed": bool(passed), "detail": detail})
 
     with isolated_server(out) as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(headless=True, args=["--no-sandbox"])
+        browser = pw.chromium.launch(headless=True, args=["--no-sandbox"], executable_path=args.executable)
         version = browser.version
         context = browser.new_context(
             viewport={"width": 1600, "height": 1100}, reduced_motion="reduce"
@@ -46,10 +47,11 @@ def main() -> int:
         page = context.new_page()
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto(url + "/#observatory", wait_until="networkidle")
-        page.wait_for_function("GIGObservatory.state()?.director?.objectives.length === 5")
+        page.wait_for_function("GIGObservatory.state()?.director?.objectives.length === 6")
         check(
-            "five registered objectives across four datasets are visible",
-            page.locator("#director-objective-select option").count() == 5,
+            "six registered objectives across five datasets are visible",
+            page.locator("#director-objective-select option").count() == 6
+            and page.evaluate("GIGObservatory.state().director.datasets.length === 5"),
         )
         check(
             "no research runs before authorization",

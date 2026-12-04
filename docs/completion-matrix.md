@@ -586,3 +586,17 @@ The local VFS build remains capacity-blocked. Container recovery covers acknowle
 Revoking a Director objective cancels queued and in-flight attempts. An in-flight CPU calculation may finish, but its revoked attempt cannot publish a report or schedule a retry, including after reapproval. Manual research cycles and worker completions serialize the run-budget check, deduplication and audit writes with SQLite.
 
 The Financial Intelligence workbench compares two saved standalone XBRL reports. A comparison rechecks each original source and matches concepts, declared entity identifiers, periods and units. Unique comparable declarations produce an exact Decimal difference. Missing, ambiguous and nil declarations retain an explicit unavailable state. The signed difference is a change between the two selected declarations. Whether either source is authentic, economically true, or an issuer restatement remains unknown.
+
+## Approved CFTC E-mini positioning research
+
+The sixth Director objective compares last week's reported asset-manager long
+contracts as a fraction of E-mini S&P 500 open interest against an expanding
+training median. The study uses 52 pinned CFTC Futures Only reports for market
+code 13874A from 2023. Across 36 held-out reports, the mean absolute errors were
+0.021477 for persistence and 0.041551 for the training median. A separate
+rational-arithmetic reconstruction verified the forecasts and losses. The
+Skeptic retained an INCONCLUSIVE verdict. This is a single retrospective
+contract-year with unknown historical publication and revision clocks. The
+research estimates positioning error and grants no allocation eligibility.
+The ledger result was read after restart and reproduced from the same official
+source. [Saved report, source attribution and fold-level evidence](evidence/cftc-positioning-director/observed-study.json)
