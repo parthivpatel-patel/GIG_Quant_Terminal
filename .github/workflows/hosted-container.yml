@@ -9,6 +9,11 @@ on:
       - scripts/sprint8_operations_check.py
       - Dockerfile
       - .dockerignore
+      - pyproject.toml
+      - setup.py
+      - README.md
+      - 'src/**'
+      - 'configs/**'
   pull_request:
     branches: [development/gig-ui-redesign]
     paths:
@@ -17,6 +22,11 @@ on:
       - scripts/sprint8_operations_check.py
       - Dockerfile
       - .dockerignore
+      - pyproject.toml
+      - setup.py
+      - README.md
+      - 'src/**'
+      - 'configs/**'
 
 permissions:
   contents: read

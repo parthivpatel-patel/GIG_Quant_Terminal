@@ -568,3 +568,14 @@ Executed-cost admission also rejects padded/control-character source identities
 and malformed evidence classes. A reproduced trailing-space simulator relabeling
 bypass is closed without normalizing source evidence or promoting simulation.
 Unit and HTTP regressions verify rejection and safe error serialization.
+
+## December execution evidence, option revisions and container recovery
+
+| Workflow | Verified scope |
+| --- | --- |
+| Historical execution costs | Known simulator prints cannot corroborate an observed fill or contribute observed interval volume. Simulated arrival and post-trade quotes are rejected for observed fills. Source and knowledge times accompany the decomposition. Other source identities are caller-declared. |
+| Options and funded risk | Historical replay uses the original admitted snapshot and contract terms after a later backfill. A fresh risk evaluation checks the latest eligible revision. SQLite serializes concurrent admissions that claim the same revision or contract identity. |
+| Linux container recovery | A public standard hosted x86 runner built the source image, checked its native kernels and recovered identical execution, portfolio and risk views after an acknowledged partial fill, SIGKILL and graceful restart. The container used UID 10001, a read-only root, 768 MiB of memory and one CPU, with no host ports or external runtime network. [Executed container gate](https://github.com/parthivpatel-patel/GIG_Quant_Terminal/actions/jobs/144268318755) |
+| Recovery baseline | Integration commit `904483749eaf4d5cc286e5f67ec613a02a0a4f74` passed all eight post-merge checks. All 1,405 Git-tracked files in the independently downloaded source archive matched the published blob hashes and modes. [Hosted x86 acceptance](https://github.com/parthivpatel-patel/GIG_Quant_Terminal/actions/runs/47032364525) · [Native ARM64 subset](https://github.com/parthivpatel-patel/GIG_Quant_Terminal/actions/runs/47032364435) |
+
+The local VFS build remains capacity-blocked. Container recovery covers acknowledged writes on a retained volume. Physical Ampere, full ARM64 model coverage and power-loss recovery remain unverified.
