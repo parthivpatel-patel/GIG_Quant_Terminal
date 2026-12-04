@@ -109,10 +109,12 @@ def challenge(rows: list[dict[str, Any]], metrics: dict[str, Any]) -> dict[str, 
             (("actual", actual), ("prediction", prediction), ("baseline_prediction", baseline),
              ("model_score", model_losses[-1]), ("baseline_score", median_losses[-1])))
     if model_losses:
+        model_mean = sum(model_losses, Fraction(0)) / len(model_losses)
+        median_mean = sum(median_losses, Fraction(0)) / len(median_losses)
         checks["aggregate_scores"] = all(
             agrees(metrics.get(key), value) for key, value in
-            (("model_mean_score", statistics.mean(model_losses)), ("baseline_mean_score", statistics.mean(median_losses)),
-             ("mean_paired_loss_difference", (sum(model_losses) - sum(median_losses)) / 36)))
+            (("model_mean_score", model_mean), ("baseline_mean_score", median_mean),
+             ("mean_paired_loss_difference", model_mean - median_mean)))
     else:
         checks["aggregate_scores"] = False
     return {"checks": checks, "verdict": "INCONCLUSIVE" if all(checks.values()) else "REJECTED_NUMERICAL_OR_TEMPORAL_INTEGRITY",
