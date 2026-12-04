@@ -95,12 +95,8 @@ def status(ledger: ResearchLedger) -> dict[str, Any]:
 def run_cycle(ledger: ResearchLedger) -> dict[str, Any]:
     """Run the approved hypothesis, or return the stored run if it already exists."""
     digest, report = run_seeded()
-    existing = ledger.find(digest)
-    if existing is not None:
-        ledger.note("orchestrator", "deduplicate", digest)
-        return _public(ledger, last=existing["report"], deduplicated=True)
-    ledger.append(digest, report, actor="quant+skeptic")
-    return _public(ledger, last=report, deduplicated=False)
+    saved, deduplicated = ledger.record_cycle(digest, report)
+    return _public(ledger, last=saved, deduplicated=deduplicated)
 
 
 def _envelope_classification(data: dict[str, Any]) -> str:

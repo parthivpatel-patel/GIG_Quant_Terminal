@@ -281,3 +281,77 @@ class ResearchLeaseTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _synchronize_writers(ledger, gate):
+    connect = ledger._connect
+
+    def synchronized_connect():
+        db = connect()
+        gate.wait()
+        return db
+
+    return patch.object(ledger, "_connect", synchronized_connect)
+
+
+def test_manual_cycles_share_atomic_deduplication_and_budget(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from gig.research_org.cycle import run_cycle
+
+    first, second = ResearchLedger(tmp_path), ResearchLedger(tmp_path)
+    first._connect().close()
+    # Each process has its own instance lock. Align independent connections
+    # before either write so a read performed outside the transaction is stale.
+    gate = threading.Barrier(2, timeout=10)
+    with (_synchronize_writers(first, gate), _synchronize_writers(second, gate),
+          patch("gig.research_org.ledger.MAX_RUNS", 1), ThreadPoolExecutor(2) as pool):
+        results = list(pool.map(run_cycle, (first, second)))
+    assert sorted(r["deduplicated"] for r in results) == [False, True]
+    assert results[0]["last"] == results[1]["last"]
+    restarted = ResearchLedger(tmp_path)
+    assert restarted.count() == 1
+    assert sorted(row["action"] for row in restarted.status()["audit"]) == ["deduplicate", "run"]
+
+
+def test_concurrent_distinct_appends_cannot_exceed_run_budget(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    ResearchLedger(tmp_path)._connect().close()
+    gate = threading.Barrier(2, timeout=10)
+
+    def append(identity):
+        ledger = ResearchLedger(tmp_path)
+        with _synchronize_writers(ledger, gate):
+            try:
+                return ledger.append(identity, _report(), actor="test")
+            except RuntimeError as exc:
+                assert str(exc) == "research-org run budget is exhausted"
+                return "budget"
+
+    with patch("gig.research_org.ledger.MAX_RUNS", 1), ThreadPoolExecutor(2) as pool:
+        outcomes = list(pool.map(append, ("first", "second")))
+    assert outcomes.count("budget") == 1
+    restarted = ResearchLedger(tmp_path)
+    assert restarted.count() == 1
+    assert len(restarted.status()["audit"]) == 1
+
+
+def test_manual_cycle_rolls_back_run_if_audit_fails(tmp_path):
+    from contextlib import closing
+
+    import pytest
+
+    from gig.research_org.cycle import run_cycle
+
+    ledger = ResearchLedger(tmp_path)
+    with closing(ledger._connect()) as db, db:
+        db.execute("CREATE TRIGGER fail_manual_audit BEFORE INSERT ON audit "
+                   "BEGIN SELECT RAISE(ABORT, 'injected audit failure'); END")
+    with pytest.raises(sqlite3.IntegrityError, match="injected audit failure"):
+        run_cycle(ledger)
+    assert ResearchLedger(tmp_path).count() == 0
+    with closing(ledger._connect()) as db, db:
+        db.execute("DROP TRIGGER fail_manual_audit")
+    assert not run_cycle(ResearchLedger(tmp_path))["deduplicated"]
+    assert ledger.count() == 1
