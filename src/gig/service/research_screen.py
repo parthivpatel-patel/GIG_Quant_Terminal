@@ -27,7 +27,8 @@ OPTIONS_LINK = "gig.research-screen.options-link.v1"
 OPTIONS_SCAN = "gig.research-screen.options-scan.v1"
 OPTIONS_STRUCTURES = "gig.research-screen.options-structures.v1"
 FI_ENRICH = "gig.research-screen.fi-enrich.v1"
-FI_FINDINGS = "gig.research-screen.fi-findings.v1"
+FI_FINDINGS_V1 = "gig.research-screen.fi-findings.v1"
+FI_FINDINGS = "gig.research-screen.fi-findings.v2"
 _FI_FINDINGS_POLICIES = frozenset({"annotate", "gate-hold", "weight-adjust"})
 _FI_FINDINGS_OPS = frozenset({"investigation", "watch-check", "entity-graph"})
 STANCES = ("RESEARCH_BUY", "RESEARCH_HOLD", "RESEARCH_SELL")
@@ -1078,6 +1079,9 @@ class ResearchScreenWorkspace:
         if operation != expected or operation not in _FI_FINDINGS_OPS:
             raise ValueError(f"{sources[0]} must reference a saved {expected} record")
 
+        fi_research.replay(corpus, record_id)
+        available_at = max(aware_timestamp(screen["as_of"]), aware_timestamp(record["as_of"]))
+
         entity_mentions: list[dict[str, Any]] = []
         evidence_docs: list[str] = []
         structural_gates: dict[str, str] = {}
@@ -1185,7 +1189,9 @@ class ResearchScreenWorkspace:
 
         body = {
             "schema_version": FI_FINDINGS,
-            "as_of": screen["as_of"],
+            "as_of": available_at.isoformat(),
+            "screen_as_of": screen["as_of"],
+            "evidence_as_of": record["as_of"],
             "screen_id": screen["screen_id"],
             "dataset_id": screen["dataset_id"],
             "signal_id": screen["signal_id"],
@@ -1253,7 +1259,7 @@ class ResearchScreenWorkspace:
         document = loads(path.read_bytes())
         body = {k: v for k, v in document.items() if k != "findings_id"}
         if (document.get("findings_id") != identity or _hash(body) != identity
-                or body.get("schema_version") != FI_FINDINGS):
+                or body.get("schema_version") not in (FI_FINDINGS_V1, FI_FINDINGS)):
             raise ValueError("FI findings artifact integrity mismatch")
         return document
 
@@ -1274,7 +1280,7 @@ class ResearchScreenWorkspace:
             scope="workspace.research-screen.fi",
             source_identity=document["dataset_id"],
             model_identity=document["findings_id"],
-            model_version=FI_FINDINGS,
+            model_version=document["schema_version"],
             evidence_state="HASH_VERIFIED_RESEARCH_SCREEN_FI_FINDINGS",
             readiness="RESEARCH_ONLY",
         )

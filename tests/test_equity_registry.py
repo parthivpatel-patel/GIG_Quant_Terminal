@@ -34,7 +34,7 @@ EQUITY = tuple(r for r in investigations() if r.dataset_id == DATASET)
 
 def test_immutable_registry_rejects_duplicate_methods_and_execution_identities():
     rows = investigations()
-    assert len(rows) == 5 and len(REGISTRY) == 5
+    assert len(rows) == 6 and len(REGISTRY) == 6
     with pytest.raises(TypeError):
         REGISTRY['arbitrary'] = rows[0]
     with pytest.raises(ValueError, match='duplicate'):
@@ -147,7 +147,8 @@ def test_memory_ranking_diversifies_without_favoring_positive_results(tmp_path):
     changed = copy.deepcopy(reports)
     changed[0]['verdict'] = 'POSITIVE_UNVERIFIED'
     assert director.selection(volume_template, changed)['selection_score'] == after['selection_score']
-    assert director.status(ledger)['objectives'][-1]['selection_score'] == after['selection_score']
+    catalog = {row['objective_id']: row for row in director.status(ledger)['objectives']}
+    assert catalog[volume_template.objective_id]['selection_score'] == after['selection_score']
 
 
 def test_concurrent_planning_explicit_approval_and_durable_ranking(tmp_path):

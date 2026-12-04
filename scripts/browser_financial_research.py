@@ -97,6 +97,11 @@ def main():
         check("explicit check reports the new cited passage and sends nothing", status == 200 and checked["data"]["alert_state"] == "CHANGED"
               and [row["text"] for row in checked["data"]["new_rows"]] == ["Capital expenditures guidance was reduced."]
               and checked["data"]["notification_state"] == "NOT_SENT_LOCAL_RECORD_ONLY" and "CHANGED" in summary)
+        history_request = select("watch-history")
+        check("watch history receives the saved check identity", history_request["check_ids"] == [checked["data"]["record_id"]])
+        status, history, history_summary = run("watch-history")
+        check("watch history renders a verified transition", status == 200 and history["data"]["rows"][0]["check_id"] == history_request["check_ids"][0]
+              and "Changes between checks" in history_summary)
         status, digest, summary = run("digest")
         check("digest quotes both documents and reports disagreement", status == 200 and digest["data"]["documents_matched"] == 2
               and digest["data"]["statement_disagreements"] == 1 and digest["data"]["generative_state"] == "UNAVAILABLE"

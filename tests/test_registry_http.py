@@ -51,8 +51,10 @@ def test_new_equity_research_http_approval_restart_and_saved_replay(tmp_path):
         app = create_app(state_dir=root)
         async with app.router.lifespan_context(app), httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url='http://test') as client:
             before = (await client.get('/api/v1/research-org/director')).json()['data']
-            assert before['version'] == 3 and before['template_count'] == 5
-            for obj in before['objectives'][-2:]:
+            assert before['version'] == 3 and before['template_count'] == 6
+            equity = [row for row in before['objectives'] if row['dataset_id'] == 'uci-dow-jones-weekly-2011']
+            assert len(equity) == 2
+            for obj in equity:
                 result = await client.post('/api/v1/research-org/director', json={'action': 'approve', 'objective_id': obj['objective_id']})
                 assert result.status_code == 200
             assert (await client.get('/api/v1/research-org/status')).json()['data']['run_count'] == 0
@@ -71,7 +73,7 @@ def test_new_equity_research_http_approval_restart_and_saved_replay(tmp_path):
                     assert report['metrics']['model_mean_score'] > report['metrics']['baseline_mean_score']
                     assert report['allocation_eligibility'] == 'UNAVAILABLE'
                     assert report['orders_submitted'] == 0
-            assert result['director']['objectives'][-1]['memory_evidence']
+            assert all(row['memory_evidence'] for row in result['director']['objectives'] if row['dataset_id'] == 'uci-dow-jones-weekly-2011')
             hashes = {k: r['result_hash'] for k, r in reports.items() if k.startswith('uci-equity')}
         again = create_app(state_dir=root)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(again), base_url='http://test') as client:

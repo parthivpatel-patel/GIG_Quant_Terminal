@@ -250,6 +250,16 @@ def watch_create(corpus: FinancialCorpus, query: str, as_of: str, **settings) ->
     baseline = corpus.search(query, as_of, **settings)
     if baseline is None:
         return None
+    return _watch_record(query, settings, baseline)
+
+
+def _watch_record(query, settings, baseline):
+    if (query != baseline["query"] or settings["limit"] != baseline["limit"]
+            or settings["expand"] != baseline["expand"]
+            or settings["retrieval_mode"] != baseline.get("retrieval_mode", "bm25")
+            or (settings["retrieval_mode"] != "bm25" and settings["latent_dimensions"] != baseline["latent_dimensions"])
+            or baseline["answer_kind"] != "NOT_REQUESTED" or baseline.get("extract_facts", False)):
+        raise ValueError("watch settings differ from the pinned query")
     body = {"implementation": IMPLEMENTATION, "operation": "watch", "query": query, "settings": settings,
             "as_of": baseline["as_of"], "baseline_snapshot_id": baseline["snapshot_id"],
             "baseline_passage_ids": [r["passage_id"] for r in baseline["rows"]],
@@ -267,6 +277,13 @@ def watch_check(corpus: FinancialCorpus, watch: dict[str, Any], as_of: str) -> d
     current = corpus.search(watch["query"], at.isoformat(), **watch["settings"])
     if current is None:
         raise ValueError("watch corpus is unavailable at the requested cutoff")
+    return _check_record(watch, current)
+
+
+def _check_record(watch, current):
+    _watch_record(watch["query"], watch["settings"], current)
+    if aware_timestamp(current["as_of"]) < aware_timestamp(watch["as_of"]):
+        raise ValueError("watch check predates the saved baseline")
     before, after = set(watch["baseline_passage_ids"]), [r["passage_id"] for r in current["rows"]]
     new_rows = [r for r in current["rows"] if r["passage_id"] not in before]
     documents = set(watch["baseline_document_ids"])
@@ -282,6 +299,46 @@ def watch_check(corpus: FinancialCorpus, watch: dict[str, Any], as_of: str) -> d
             "trading_approved": False}
     body["alert_state"] = "CHANGED" if any(body[k] for k in ("new_passage_ids", "dropped_passage_ids",
                                                              "new_document_ids", "retired_document_ids")) else "UNCHANGED"
+    return {**body, "record_id": digest(body)}
+
+
+def watch_history(corpus: FinancialCorpus, check_ids: list[str]) -> dict[str, Any]:
+    """Compare consecutive pinned retrievals for one watch without a fresh query."""
+    if not isinstance(check_ids, list) or not 1 <= len(check_ids) <= 16:
+        raise ValueError("one to sixteen ordered watch checks required")
+    rows = []
+    watch: dict[str, Any] = {}
+    previous: dict[str, Any] = {}
+    classifications: set[str] = set()
+    for identity in check_ids:
+        check = load(corpus, identity)
+        if check["operation"] != "watch-check":
+            raise ValueError("a saved watch-check is required")
+        if not watch:
+            parent = load(corpus, check["watch_id"])
+            if parent["operation"] != "watch":
+                raise ValueError("saved baseline watch required")
+            previous = corpus.replay(parent["baseline_snapshot_id"])
+            watch = _watch_record(parent["query"], parent["settings"], previous)
+            if watch != parent:
+                raise ValueError("watch baseline differs from its pinned query")
+        if check["watch_id"] != watch["record_id"] or aware_timestamp(check["as_of"]) <= aware_timestamp(previous["as_of"]):
+            raise ValueError("watch history requires one watch and strictly advancing cutoffs")
+        current = corpus.replay(check["check_snapshot_id"])
+        if _check_record(watch, current) != check:
+            raise ValueError("saved change report differs from its pinned evidence")
+        classifications.update((previous["classification"], current["classification"]))
+        before = {row["passage_id"] for row in previous["rows"]}
+        after = {row["passage_id"] for row in current["rows"]}
+        rows.append({"from_as_of": previous["as_of"], "as_of": current["as_of"],
+                     "from_snapshot_id": previous["snapshot_id"], "snapshot_id": current["snapshot_id"],
+                     "check_id": identity, "added": [row for row in current["rows"] if row["passage_id"] not in before],
+                     "removed": [row for row in previous["rows"] if row["passage_id"] not in after]})
+        previous = current
+    body = {"implementation": IMPLEMENTATION, "operation": "watch-history", "watch_id": watch["record_id"],
+            "query": previous["query"], "as_of": previous["as_of"], "check_ids": check_ids,
+            "rows": rows, "classification": "SYNTHETIC" if "SYNTHETIC" in classifications else "HISTORICAL",
+            "event_occurrence_state": "UNKNOWN", "trading_approved": False}
     return {**body, "record_id": digest(body)}
 
 
@@ -447,15 +504,17 @@ def replay(corpus: FinancialCorpus, record_id: str) -> dict[str, Any]:
         again = multi_document_digest(corpus, saved["query"], saved["as_of"], per_document=saved["per_document"],
                                       expand=saved["expand"], document_ids=saved["corpus_document_ids"])
     elif operation == "watch":
-        corpus.replay(saved["baseline_snapshot_id"])
-        again = saved
+        again = _watch_record(saved["query"], saved["settings"], corpus.replay(saved["baseline_snapshot_id"]))
     elif operation == "watch-check":
-        baseline, current = corpus.replay(saved["baseline_snapshot_id"]), corpus.replay(saved["check_snapshot_id"])
-        before = {r["passage_id"] for r in baseline["rows"]}
-        if (saved["new_passage_ids"] != [r["passage_id"] for r in current["rows"] if r["passage_id"] not in before]
-                or saved["new_document_ids"] != sorted(set(current["corpus_document_ids"])-set(baseline["corpus_document_ids"]))):
-            raise ValueError("financial research replay changed")
-        again = saved
+        watch = load(corpus, saved["watch_id"])
+        if watch["operation"] != "watch":
+            raise ValueError("saved watch-check parent must be a watch")
+        baseline = _watch_record(watch["query"], watch["settings"], corpus.replay(watch["baseline_snapshot_id"]))
+        if baseline != watch:
+            raise ValueError("watch baseline differs from its pinned query")
+        again = _check_record(baseline, corpus.replay(saved["check_snapshot_id"]))
+    elif operation == "watch-history":
+        again = watch_history(corpus, saved["check_ids"])
     elif operation == "investigation":
         for finding in saved["findings"]:
             snapshot = corpus.replay(finding["snapshot_id"])

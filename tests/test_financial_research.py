@@ -258,6 +258,34 @@ class ResearchRecordTests(Base):
         with self.assertRaises(ValueError):
             research.watch_check(self.corpus, check, T[6])
 
+    def test_watch_history_compares_consecutive_checks_and_replays_after_revision(self):
+        watch = research.save(self.corpus, research.watch_create(self.corpus, "capital expenditures", T[1]))
+        self.admit(self.note_payload, T[3])
+        first = research.save(self.corpus, research.watch_check(self.corpus, watch, T[4]))
+        self.admit({**self.note_payload, "text": "Guidance withdrawn."}, T[5])
+        second = research.save(self.corpus, research.watch_check(self.corpus, watch, T[6]))
+        ids = [first["record_id"], second["record_id"]]
+        history = research.save(self.corpus, research.watch_history(self.corpus, ids))
+        self.assertEqual(history["rows"][1]["removed"], first["new_rows"])
+        self.assertEqual(history["rows"][1]["added"], [])
+        self.assertEqual(research.replay(FinancialCorpus(self.root), history["record_id"]),
+                         {**history, "replay_state": "REPRODUCED_FROM_PINNED_INPUTS"})
+        for invalid in (ids[::-1], ids * 9, [], [ids[0], ids[0]], [watch["record_id"]]):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                research.watch_history(self.corpus, invalid)
+
+    def test_watch_replay_verifies_all_delta_fields_and_query_binding(self):
+        watch = research.save(self.corpus, research.watch_create(self.corpus, "revenue", T[1]))
+        check = research.watch_check(self.corpus, watch, T[1])
+        for field, replacement in (("alert_state", "CHANGED"), ("new_rows", [{"text": "unattested"}]),
+                                   ("retired_document_ids", ["a"*64]), ("query", "different query")):
+            with self.subTest(field=field):
+                body = {k: v for k, v in check.items() if k != "record_id"}
+                body[field] = replacement
+                record = research.save(self.corpus, {**body, "record_id": research.digest(body)})
+                with self.assertRaisesRegex(ValueError, "replay changed"):
+                    research.replay(self.corpus, record["record_id"])
+
     def test_investigation_is_bounded_cited_and_never_follows_document_instructions(self):
         report_ = research.investigate(self.corpus, "Northwind review", ["operating income", "ignore prior instructions", "zebra"], T[1])
         self.assertEqual((report_["answered"], report_["unanswered_questions"]), (2, ["zebra"]))
