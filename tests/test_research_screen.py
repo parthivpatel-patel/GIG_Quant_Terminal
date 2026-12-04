@@ -77,6 +77,13 @@ class ScreenUnitTests(unittest.TestCase):
         self.assertFalse(matches[0]["trading_approved"])
 
 
+def test_foreign_venue_and_ambiguous_ticker_cannot_change_a_position():
+    rows = [{"instrument_id": id_, "research_weight": 0.2, "stance": "RESEARCH_BUY"}
+            for id_ in ["NYSE:ABC", "LSE:ABC", "NASDAQ:ONLY"]]
+    mentions = [{"mention": key} for key in ["ABC", "NASDAQ:ABC", "NYSE:ONLY", "LSE:ABC"]]
+    assert [r["instrument_id"] for r in match_mentions(rows, mentions)] == ["LSE:ABC"]
+
+
 class ScreenFlowTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()

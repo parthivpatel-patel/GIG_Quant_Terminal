@@ -119,6 +119,40 @@ class StrategyTests(unittest.TestCase):
             with self.subTest(operation=operation.__name__), self.assertRaisesRegex(ValueError, "postdates"):
                 operation({**payload, **extra})
 
+    def test_cycle_checks_saved_watch_and_only_uses_retrieved_citations(self):
+        fi = FinancialIntelligenceWorkspace(self.base)
+        stamp = pd.Timestamp(self.now) - pd.Timedelta(minutes=2)
+        fi.corpus.clock = lambda: stamp.isoformat()
+
+        def admit(source_id, raw):
+            return fi.run({"operation": "admit-authored", "source_id": source_id, "text": raw,
+                           "title": "Authored fixture", "license": "GIG-AUTHORED"}).to_dict()["data"]["document_id"]
+
+        admit("baseline", "Receivables were stable.")
+        watch = fi.run({"operation": "watch-create", "query": "receivables",
+                        "as_of": stamp.isoformat()}).to_dict()["data"]["record_id"]
+        stamp += pd.Timedelta(minutes=1)
+        included = admit("covered", "NYSE:AAA receivables increased.\nNASDAQ:BBB manufacturing increased.")
+        stamp += pd.Timedelta(seconds=1)
+        excluded = admit("other", "NASDAQ:BBB opened a factory.")
+        request = {k: v for k, v in self.payload.items() if k != "screen_id"}
+        request.update(run_ids=SignalWorkspace(self.base).load(self.screen["signal_id"])["run_ids"],
+                       lookback=20, min_ic_observations=5, buy_threshold=0.0, sell_threshold=-0.01,
+                       portfolio_notional="100000", max_name_notional="5000", fill=True,
+                       financial_watch_id=watch, financial_watch_policy="gate-hold")
+        cycle = self.strategies.cycle(request).to_dict()
+        self.assertEqual(cycle["state"], "AVAILABLE", cycle)
+        trace = cycle["data"]["financial_watch"]
+        findings = self.strategies.screens.load_fi_findings(trace["findings_id"])
+        self.assertEqual(findings["evidence_document_ids"], [included])
+        self.assertNotIn(excluded, findings["evidence_document_ids"])
+        rows = {row["instrument_id"]: row for row in findings["rows"]}
+        self.assertEqual(rows["US:AAA"]["stance_override"], "RESEARCH_HOLD")
+        self.assertEqual(rows["US:BBB"]["mention_count"], 0)
+        self.assertEqual(rows["US:AAA"]["evidence"][0]["provenance"]["source_quote"], "NYSE:AAA")
+        self.assertNotIn("US:AAA", [row["instrument_id"] for row in cycle["data"]["fills"]])
+        self.assertEqual(ResearchStrategyWorkspace(self.base).load_cycle(cycle["data"]["cycle_id"])["financial_watch"], trace)
+
     def test_cycle_forwards_calculator_and_records_execution_cap(self):
         journal = CalculatorJournalWorkspace(self.base)
         ids = [row["instrument_id"] for row in self.screen["rows"]]

@@ -1039,6 +1039,10 @@
     if (kind === "workspace-financial-entity-graph" && workflowReferences.financial_document_id) example.document_ids = [workflowReferences.financial_document_id];
     if (["workspace-financial-compare", "workspace-financial-mention-diff"].includes(kind) && workflowReferences.financial_base_document_id) Object.assign(example, { base_document_id: workflowReferences.financial_base_document_id, revised_document_id: workflowReferences.financial_document_id });
     if (kind === "workspace-financial-watch-history" && workflowReferences.watch_check_ids?.length) example.check_ids = [...workflowReferences.watch_check_ids];
+    if (kind === "workspace-research-cycle" && workflowReferences.financial_watch_id) {
+      example.financial_watch_id = workflowReferences.financial_watch_id;
+      example.financial_watch_policy = "annotate";
+    }
     if (kind === "workspace-financial-watch-check" && workflowReferences.financial_watch_id) example.watch_id = workflowReferences.financial_watch_id;
     if (kind === "workspace-financial-record-replay" && workflowReferences.financial_record_id) example.record_id = workflowReferences.financial_record_id;
     if (kind === "workspace-financial-source-review" && workflowReferences.financial_investigation_id) example.record_id = workflowReferences.financial_investigation_id;
@@ -1231,7 +1235,7 @@
       "workspace-research-strategy": "Allocate from a research screen, prepare offline intents, and optionally fill at reference prices in the offline OMS. Broker stays off; trading stays unapproved.",
       "workspace-research-size": "Convert screen research weights into capped lot sizes using admitted marks. Optional target_volatility and max_expected_shortfall scale notionals from the saved return panel. Optional calculator_record_id overlays risk-parity / HRP / max-div weights. No OMS prepare or broker order.",
       "workspace-size-from-rebalance": "Materialize a cost or factor rebalance proposal into a chained size book (provide rebalance_id or factor_rebalance_id). Enables later TCA and factor exposure on the gated book. Research-only.",
-      "workspace-research-cycle": "Discover from saved model runs, size positions and simulate offline. Allocation enforces saved size, cost and volatility proposals before offline preparation. A fully clipped book can finish with zero orders.",
+      "workspace-research-cycle": "Discover from saved model runs, size positions and simulate offline. Allocation enforces saved size, cost and volatility proposals before offline preparation. A fully clipped book can finish with zero orders. An optional saved financial watch checks the local corpus at the decision time.",
       "workspace-strategy-replay": "Reload a saved offline strategy simulation. No new orders are created.",
       "workspace-size-replay": "Reload saved research position sizes by identity. Replay does not approve trading.",
       "workspace-cycle-replay": "Reload a saved research opportunity cycle by identity. Replay does not approve trading.",

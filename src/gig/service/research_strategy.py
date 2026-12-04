@@ -215,7 +215,7 @@ class ResearchStrategyWorkspace:
                    "annualization", "metadata", "limits", "commission_bps", "slippage_bps",
                    "price_tick", "max_turnover", "max_transaction_cost", "fill", "document_id",
                    "nlp_profile", "estimate_cost", "spread_bps", "impact_eta", "findings_id",
-                   "calculator_record_id", "cost_rebalance", "rebalance_mode",
+                   "financial_watch_id", "financial_watch_policy", "calculator_record_id", "cost_rebalance", "rebalance_mode",
                    "min_trade_notional", "max_one_way_bps", "max_cost_nav", "alpha_scale",
                    "factor_rebalance", "factor_rebalance_mode", "n_factors", "min_obs",
                    "shrinkage", "max_ex_ante_vol", "max_systematic_share", "exposure_id"}
@@ -223,6 +223,12 @@ class ResearchStrategyWorkspace:
                                             "initial_cash", "n_long", "n_short", "gross_leverage",
                                             "max_name_weight", "lot_size", "max_age_seconds",
                                             "annualization", "metadata", "limits"})
+        watch_policy = fields.get("financial_watch_policy", "annotate")
+        if watch_policy not in {"annotate", "gate-hold", "weight-adjust"}:
+            raise ValueError("unknown financial watch policy")
+        if ("financial_watch_policy" in fields and "financial_watch_id" not in fields
+                or "financial_watch_id" in fields and "findings_id" in fields):
+            raise ValueError("provide a single financial watch or existing findings")
         estimate = fields.get("estimate_cost", False)
         if not isinstance(estimate, bool):
             raise ValueError("estimate_cost must be a boolean")
@@ -271,6 +277,20 @@ class ResearchStrategyWorkspace:
                     "annualization", "findings_id", "calculator_record_id"):
             if key in fields:
                 size_payload[key] = fields[key]
+        watch_check = None
+        if "financial_watch_id" in fields:
+            from gig.service.financial_workspace import FinancialIntelligenceWorkspace
+            checked = FinancialIntelligenceWorkspace(self.base_dir).run({
+                "operation": "watch-check", "watch_id": fields["financial_watch_id"], "as_of": fields["now"]})
+            if checked.to_dict()["state"] != State.AVAILABLE.value:
+                return checked
+            watch_check = checked.to_dict()["data"]
+            annotated = self.screens.annotate_fi_findings({
+                "screen_id": screen["screen_id"], "watch_check_id": watch_check["record_id"],
+                "policy": watch_policy, "nlp_profile": fields.get("nlp_profile", "v2")})
+            if annotated.to_dict()["state"] != State.AVAILABLE.value:
+                return annotated
+            size_payload["findings_id"] = annotated.to_dict()["data"]["findings_id"]
         if "max_adv_participation" in fields and "adv_lookback_bars" in fields:
             size_payload["adv_lookback_bars"] = fields["adv_lookback_bars"]
         sized = self.size(size_payload).to_dict()
@@ -379,7 +399,7 @@ class ResearchStrategyWorkspace:
                      "max_gross_exposure", "max_adv_participation", "adv_lookback_bars",
                      "previous_size_id", "max_size_turnover", "document_id", "nlp_profile",
                      "estimate_cost", "spread_bps", "impact_eta", "findings_id",
-                     "calculator_record_id", "cost_rebalance", "rebalance_mode",
+                     "financial_watch_id", "financial_watch_policy", "calculator_record_id", "cost_rebalance", "rebalance_mode",
                      "min_trade_notional", "max_one_way_bps", "max_cost_nav", "alpha_scale",
                      "factor_rebalance", "factor_rebalance_mode", "n_factors", "min_obs",
                      "shrinkage", "max_ex_ante_vol", "max_systematic_share", "exposure_id"}
@@ -457,6 +477,13 @@ class ResearchStrategyWorkspace:
             ],
         }
         body["execution_quantity_cap_source"] = sized["data"]["size_id"]
+        if watch_check is not None:
+            body["financial_watch"] = {
+                "watch_id": watch_check["watch_id"], "check_id": watch_check["record_id"],
+                "findings_id": size_payload["findings_id"], "policy": watch_policy,
+                "as_of": watch_check["as_of"], "alert_state": watch_check["alert_state"],
+                "classification": watch_check["classification"],
+            }
         identity = _hash(body)
         document = {**body, "cycle_id": identity}
         self._path("cycles").mkdir(parents=True, exist_ok=True)
@@ -1755,6 +1782,9 @@ class ResearchStrategyWorkspace:
         if findings is not None and findings["screen_id"] != screen["screen_id"]:
             raise ValueError("findings_id must reference the same screen_id")
         if findings is not None:
+            if (findings.get("evidence_kind") == "watch-check" and findings.get("policy") != "annotate"
+                    and findings.get("watch_evidence_scope") != "NEW_RETRIEVED_PASSAGES_ONLY"):
+                raise ValueError("rerun the financial annotation to bind retrieved watch passages")
             if "evidence_as_of" not in findings:
                 raise ValueError("rerun the financial annotation to establish its evidence cutoff")
             if aware_timestamp(findings["as_of"]) > aware_timestamp(fields["now"]):

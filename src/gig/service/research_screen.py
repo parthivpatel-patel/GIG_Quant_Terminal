@@ -46,35 +46,33 @@ def match_mentions(rows: list[dict[str, Any]], entity_mentions: list[dict[str, A
     """
     if not isinstance(entity_mentions, list):
         raise ValueError("entity_mentions must be a list")
-    instruments = {row["instrument_id"] for row in rows}
-    aliases: dict[str, str] = {}
-    for instrument in instruments:
-        aliases[instrument] = instrument
-        aliases[instrument.upper()] = instrument
-        if ":" in instrument:
-            suffix = instrument.split(":", 1)[1]
-            aliases[suffix] = instrument
-            aliases[suffix.upper()] = instrument
+    by_identity = {row["instrument_id"].upper(): row for row in rows}
+    by_symbol: dict[str, list[str]] = {}
+    for identity in by_identity:
+        by_symbol.setdefault(identity.split(":")[-1], []).append(identity)
     matched: list[dict[str, Any]] = []
     for mention in entity_mentions:
         if not isinstance(mention, dict) or not isinstance(mention.get("mention"), str):
             raise ValueError("entity mention requires a mention string")
-        candidates = [mention["mention"].strip()]
-        if isinstance(mention.get("symbol_mention"), str) and mention["symbol_mention"].strip():
-            candidates.append(mention["symbol_mention"].strip())
         text = mention["mention"].strip()
-        if ":" in text:
-            candidates.append(text.split(":", 1)[1].strip())
-        instrument = None
-        for candidate in candidates:
-            instrument = aliases.get(candidate) or aliases.get(candidate.upper())
-            if instrument is not None:
-                break
-        if instrument is None:
-            continue
-        row = next(item for item in rows if item["instrument_id"] == instrument)
+        key = text.upper()
+        row = by_identity.get(key)
+        if row is None:
+            namespace, separator, suffix = key.partition(":")
+            symbol_text = suffix if separator else mention.get("symbol_mention", key)
+            if not isinstance(symbol_text, str):
+                continue
+            symbol = symbol_text.strip().upper()
+            candidates = by_symbol.get(symbol, [])
+            if len(candidates) != 1:
+                continue
+            identity = candidates[0]
+            if separator and not (namespace in {"NYSE", "NASDAQ"} and identity == "US:" + symbol):
+                continue
+            row = by_identity[identity]
         matched.append({
-            "instrument_id": instrument,
+            "instrument_id": row["instrument_id"],
+            **({"provenance": mention["provenance"]} if "provenance" in mention else {}),
             "stance": row["stance"],
             "research_weight": float(row["research_weight"]),
             "mention": text,
@@ -1136,16 +1134,17 @@ class ResearchScreenWorkspace:
                     f"{len(inconsistent)} reviewed documents with INCONSISTENT checks")
         else:  # watch-check
             alert_changed = record.get("alert_state") == "CHANGED"
-            evidence_docs = list(record.get("new_document_ids") or [])
-            for document_id in evidence_docs:
-                try:
-                    admitted = corpus.document(document_id)
-                except FileNotFoundError:
-                    continue
-                extracted = nlp.extract(admitted["passages"], profile=profile)
-                for mention in extracted.get("entity_mentions", []):
-                    if isinstance(mention, dict):
-                        entity_mentions.append(mention)
+            # A watch snapshots the whole corpus, but a policy may use only
+            # new passages actually retrieved by its saved query.
+            selected: dict[str, set[str]] = {}
+            for hit in record["new_rows"]:
+                selected.setdefault(hit["document_id"], set()).add(hit["passage_id"])
+            evidence_docs = sorted(selected)
+            for document_id, wanted in selected.items():
+                passages = [p for p in corpus.document(document_id)["passages"] if p["passage_id"] in wanted]
+                if len(passages) != len(wanted):
+                    raise ValueError("saved watch citation unavailable")
+                entity_mentions.extend(nlp.extract(passages, profile=profile)["entity_mentions"])
             if alert_changed and evidence_docs:
                 structural_gates["WATCH_ALERT_CHANGED"] = "watch-check alert_state=CHANGED"
 
@@ -1157,6 +1156,7 @@ class ResearchScreenWorkspace:
             mention_counts[name] = mention_counts.get(name, 0) + 1
             evidence_by_name.setdefault(name, []).append({
                 "mention": match["mention"],
+                **({"provenance": match["provenance"]} if "provenance" in match else {}),
                 "link_state": match["link_state"],
                 "evidence_record_id": record["record_id"],
                 "evidence_operation": operation,
@@ -1206,6 +1206,7 @@ class ResearchScreenWorkspace:
             "dataset_id": screen["dataset_id"],
             "signal_id": screen["signal_id"],
             "evidence_kind": operation,
+            **({"watch_evidence_scope": "NEW_RETRIEVED_PASSAGES_ONLY"} if operation == "watch-check" else {}),
             "evidence_record_id": record["record_id"],
             "evidence_document_ids": evidence_docs,
             "source": screen["source"],

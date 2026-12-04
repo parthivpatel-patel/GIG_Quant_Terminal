@@ -93,6 +93,11 @@ def main():
             page.locator("#run-analysis").click()
         page.wait_for_function("!document.getElementById('run-analysis').disabled")
         check("second authored document admitted", exchange.value.status == 200)
+        page.locator("#analytics-kind").select_option("workspace-research-cycle")
+        cycle_request = json.loads(page.locator("#analytics-input").input_value())
+        check("research cycle receives the watch as an explicit annotation",
+              cycle_request["financial_watch_id"] == watch["data"]["record_id"]
+              and cycle_request["financial_watch_policy"] == "annotate")
         status, checked, summary = run("watch-check")
         check("explicit check reports the new cited passage and sends nothing", status == 200 and checked["data"]["alert_state"] == "CHANGED"
               and [row["text"] for row in checked["data"]["new_rows"]] == ["Capital expenditures guidance was reduced."]
