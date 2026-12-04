@@ -10,12 +10,13 @@ import hashlib
 import re
 from dataclasses import dataclass, field
 from datetime import date
-from decimal import Decimal
+from decimal import Context, Decimal, localcontext
 from typing import Any
 from xml.parsers import expat
 
-from gig.financial_intelligence.research import IMPLEMENTATION
+from gig.financial_intelligence.research import IMPLEMENTATION, load
 from gig.financial_intelligence.store import FinancialCorpus, digest
+from gig.timestamps import aware_timestamp
 
 PROTOCOL = "gig.xbrl-instance-declarations.v1"
 X = "http://www.xbrl.org/2003/instance}"
@@ -225,4 +226,78 @@ def instance(corpus: FinancialCorpus, document_id: str) -> dict[str, Any]:
                             "Context reporting periods do not establish publication or historical information availability",
                             "Duplicate diagnostics compare same-ID-bound literal numeric values, not XBRL rounding-interval consistency",
                             "Element byte binding is not a saved-query citation audit or source authenticity"]}
+    return {**body, "record_id": digest(body)}
+
+
+def _saved_instance(corpus: FinancialCorpus, record_id: str) -> dict[str, Any]:
+    saved = load(corpus, record_id)
+    if saved.get("operation") != "xbrl-instance":
+        raise ValueError("a saved XBRL instance record is required")
+    if instance(corpus, saved.get("document_id", ""))["record_id"] != saved["record_id"]:
+        raise ValueError("saved XBRL parent differs from its original declarations")
+    return saved
+
+
+FactIdentity = tuple[str, str, str, tuple[tuple[str, str], ...], str]
+
+
+def _fact_groups(report: dict[str, Any]) -> dict[FactIdentity, list[dict[str, Any]]]:
+    groups: dict[FactIdentity, list[dict[str, Any]]] = {}
+    for row in report["rows"]:
+        context = report["contexts"][row["context_id"]]["declaration"]
+        period = tuple(sorted(context["period"].items()))
+        key = (row["concept"], context["declared_scheme"], context["declared_entity"],
+               period, report["units"][row["unit_id"]]["declaration"])
+        groups.setdefault(key, []).append(row)
+    return groups
+
+
+def compare_instances(corpus: FinancialCorpus, base_record_id: str, comparison_record_id: str) -> dict[str, Any]:
+    """Subtract unique, like-for-like literal declarations from two pinned XBRL records."""
+    before = _saved_instance(corpus, base_record_id)
+    if base_record_id == comparison_record_id:
+        raise ValueError("two distinct saved XBRL instance records are required")
+    after = _saved_instance(corpus, comparison_record_id)
+    base, comparison = _fact_groups(before), _fact_groups(after)
+    rows = []
+    comparable = 0
+    # Each operand has at most 34 integer digits and 18 fractional places.
+    # One more integer digit accommodates opposite signs, independent of caller context.
+    with localcontext(Context(prec=53)):
+        for key in sorted(base.keys() | comparison.keys()):
+            concept, scheme, entity, period, unit = key
+            left, right = base.get(key, []), comparison.get(key, [])
+            delta = None
+            if not left or not right:
+                state = "UNAVAILABLE_NO_MATCHING_DECLARATION"
+            elif not all(re.fullmatch(r"[A-Za-z][A-Za-z0-9+.-]*:[^\s]+", name)
+                         for name in (concept.partition("}")[0], scheme, unit.removeprefix("{").partition("}")[0])):
+                state = "UNAVAILABLE_NON_ABSOLUTE_IDENTITY_NAMESPACE"
+            elif len(left) != 1 or len(right) != 1:
+                state = "UNAVAILABLE_AMBIGUOUS_DECLARATIONS"
+            elif left[0]["decimal_value"] is None or right[0]["decimal_value"] is None:
+                state = "UNAVAILABLE_DECLARED_NIL"
+            else:
+                delta = format(Decimal(right[0]["decimal_value"]) - Decimal(left[0]["decimal_value"]), "f")
+                state = "AVAILABLE"
+                comparable += 1
+            rows.append({"concept": concept, "declared_scheme": scheme, "declared_entity": entity,
+                         "period": dict(period), "unit": unit, "base": left, "comparison": right,
+                         "delta": delta, "delta_state": state})
+    sources = [{key: report[key] for key in ("record_id", "document_id", "classification", "known_at", "raw_sha256", "source")}
+               for report in (before, after)]
+    body = {"implementation": IMPLEMENTATION, "operation": "xbrl-compare",
+            "comparison_protocol": "gig.xbrl-like-for-like.v1", "base_record_id": base_record_id,
+            "comparison_record_id": comparison_record_id, "sources": sources,
+            "as_of": max((s["known_at"] for s in sources), key=aware_timestamp),
+            "classification": "SYNTHETIC" if any(s["classification"] == "SYNTHETIC" for s in sources) else "HISTORICAL",
+            "rows": rows, "comparable_count": comparable, "unavailable_count": len(rows) - comparable,
+            "comparison_state": "AVAILABLE" if comparable else "UNAVAILABLE_NO_COMPARABLE_DECLARATIONS",
+            "issuer_identity_state": "UNKNOWN", "source_authenticity_state": "UNKNOWN", "content_truth_state": "UNKNOWN",
+            "economic_significance_state": "UNKNOWN", "generative_state": "UNAVAILABLE", "certified": False,
+            "trading_approved": False,
+            "limitations": ["Delta subtracts the base literal from the comparison literal for the same declared period.",
+                            "Entity identity, taxonomy correspondence, source authenticity and restatement status are unverified.",
+                            "Declared decimals describe source accuracy. Differences in reported literals do not establish significance.",
+                            "Input order is selected by the caller. Local acquisition sets availability; reporting dates are descriptive."]}
     return {**body, "record_id": digest(body)}

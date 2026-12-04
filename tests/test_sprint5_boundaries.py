@@ -12,6 +12,7 @@ import httpx
 from gig.execution.oms import OfflineOMS
 from gig.service.app import create_app
 from gig.service.contracts import EnvelopeSchema
+from test_options_workspace import LATER, option_fixture, option_request
 from test_portfolio_ledger import populate, request
 
 
@@ -76,6 +77,28 @@ class Sprint5BoundaryTests(unittest.IsolatedAsyncioTestCase):
                     json={}, headers={"Origin": "https://outside.invalid"})
                 self.assertEqual(cross_origin.status_code, 403)
                 operation.assert_not_called()
+
+    async def test_saved_option_replay_and_new_run_after_backfill_and_restart(self):
+        endpoint = "/api/v1/workspace/"
+        first = await self.client.post(endpoint+"options-admit", json=option_fixture())
+        self.assertEqual(first.status_code, 200)
+        payload = option_request(as_of=LATER, max_age_seconds=600)
+        response = await self.client.post(endpoint+"options-research", json=payload)
+        self.assertEqual(response.status_code, 200)
+        original = response.json()
+        revision = option_fixture(acquired_at=LATER, knowledge_at=LATER)
+        revision["quotes"][0]["ask"] += .5
+        revised = await self.client.post(endpoint+"options-admit", json=revision)
+        self.assertEqual(revised.status_code, 200)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(state_dir=self.base)),
+                                     base_url="http://test") as client:
+            replay = await client.post(endpoint+"options-replay", json={"run_id": original["data"]["run_id"]})
+            self.assertEqual(replay.status_code, 200)
+            self.assertEqual(replay.json(), original)
+            fresh = await client.post(endpoint+"options-research", json=payload)
+            self.assertEqual(fresh.status_code, 200)
+            self.assertEqual(fresh.json()["data"]["source_snapshot_id"], revised.json()["data"]["snapshot_id"])
+            self.assertNotEqual(fresh.json()["data"]["run_id"], original["data"]["run_id"])
 
     async def test_missing_saved_replays_are_unavailable_without_creating_state(self):
         for action, key in (("pairs-replay", "run_id"), ("options-replay", "run_id"),

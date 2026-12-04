@@ -174,6 +174,20 @@ def main():
         check("saved XBRL declarations replay exactly", status == 200
               and replayed_xbrl["data"]["rows"] == xbrl["rows"]
               and replayed_xbrl["data"]["record_id"] == xbrl["record_id"])
+        authored = select("xbrl-admit")
+        status, revised_doc, _ = run("xbrl-admit", {"source_id": "comparison-xbrl", "text": authored["text"].replace("1234.50", "1250.75")})
+        status, second_xbrl, _ = run("xbrl")
+        inputs = select("xbrl-compare")
+        check("comparison uses the last two distinct extractions", status == 200 and second_xbrl["data"]["document_id"] == revised_doc["data"]["document_id"]
+              and inputs["base_record_id"] == xbrl["record_id"] and inputs["comparison_record_id"] == second_xbrl["data"]["record_id"])
+        status, compared_xbrl, summary = run("xbrl-compare")
+        comparison = compared_xbrl["data"]
+        check("same-period literal differences and missing values are readable", status == 200
+              and comparison["comparable_count"] == 2 and "16.25" in summary and "UNAVAILABLE_DECLARED_NIL" in summary
+              and "financial significance are unverified" in summary and comparison["classification"] == "SYNTHETIC")
+        status, checked_xbrl, _ = run("record-replay")
+        check("comparison replays with identical cited declarations", status == 200 and checked_xbrl["data"]["rows"] == comparison["rows"]
+              and checked_xbrl["data"]["record_id"] == comparison["record_id"] and select("xbrl-compare") == inputs)
         for theme in ("dark", "light"):
             page.evaluate("theme=>document.documentElement.dataset.theme=theme", arg=theme)
             if args.axe:

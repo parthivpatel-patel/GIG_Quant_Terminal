@@ -168,16 +168,18 @@ class FundedRiskWorkspace:
             raise ValueError("participation fraction must lie in (0,1]")
         return request
 
-    def _units(self, snapshot, request):
+    def _units(self, snapshot, request, *, current_catalog):
         now, maximum = aware_timestamp(request["now"]), request["max_age_seconds"]
         models = {}
+        options = OptionsWorkspace(self.base_dir)
         for identity in request["options_run_ids"]:
-            artifact = OptionsWorkspace(self.base_dir).load(identity)
+            artifact = options.load(identity)
             if aware_timestamp(artifact["as_of"]) > now or _seconds(now, artifact["observation_at"]) > maximum:
                 raise RiskUnavailable("option-model knowledge or freshness unavailable")
-            selected = OptionsWorkspace(self.base_dir)._select({**artifact["request"], "as_of": now.isoformat()})
-            if selected is None or selected["snapshot_id"] != artifact["source_snapshot_id"]:
-                raise RiskUnavailable("option observation revised; new research required")
+            if current_catalog:
+                selected = options._select({**artifact["request"], "as_of": now.isoformat()})
+                if selected is None or selected["snapshot_id"] != artifact["source_snapshot_id"]:
+                    raise RiskUnavailable("option observation revised; new research required")
             for quote in artifact["rows"]:
                 if quote["contract_id"] in models:
                     raise ValueError("ambiguous duplicate option-model identity")
@@ -370,7 +372,10 @@ class FundedRiskWorkspace:
                     if len(values) > 100000 or any(aware_timestamp(v[0]) > aware_timestamp(at) for v in values):
                         raise RiskUnavailable("risk cannot precede execution knowledge")
         snapshot = snapshot_override if snapshot_override is not None else self.book._snapshot(oms, at, request["marks"], request["max_age_seconds"])
-        account, units = snapshot["account"], self._units(snapshot, request)
+        account = snapshot["account"]
+        # New admissions check all currently known revisions. Historical replay
+        # recomputes from the verified model and snapshot IDs saved at admission.
+        units = self._units(snapshot, request, current_catalog=snapshot_override is None)
         quantities = {key: float(value) for key, value in account["effective_positions"].items() if Decimal(value)}
         orders = [o for o in snapshot["orders"] if o["state"] not in TERMINAL]
         existing_clients = {o["client_id"] for o in snapshot["orders"]}

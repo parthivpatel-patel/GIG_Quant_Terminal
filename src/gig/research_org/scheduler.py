@@ -45,7 +45,7 @@ def tick(ledger: ResearchLedger, *, lease_owner: str | None = None,
     import threading
     import uuid
 
-    from gig.research_org.ledger import LeaseLost
+    from gig.research_org.ledger import ClaimCancelled, LeaseLost
 
     owner = lease_owner or uuid.uuid4().hex
     acquired = (ledger.acquire_lease(owner, lease_seconds) if lease_owner is None
@@ -59,6 +59,10 @@ def tick(ledger: ResearchLedger, *, lease_owner: str | None = None,
     heartbeat.start()
     try:
         return _tick_under_lease(ledger, owner)
+    except ClaimCancelled as exc:
+        payload = status(ledger)
+        payload["tick"] = {"action": "cancelled", "job_id": exc.job_id, "deduplicated": False}
+        return payload
     except LeaseLost:
         return _tick_busy(ledger)
     finally:

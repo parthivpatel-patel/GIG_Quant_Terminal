@@ -42,7 +42,7 @@ def approve(ledger: ResearchLedger, objective_id: str, *, revoked: bool = False)
             "DO UPDATE SET state=excluded.state, updated_at=excluded.updated_at",
             (objective_id, "REVOKED" if revoked else "APPROVED", now))
         if revoked:
-            db.execute("UPDATE jobs SET status='CANCELLED',updated_at=? WHERE job_id=? AND status='QUEUED'",
+            db.execute("UPDATE jobs SET status='CANCELLED',updated_at=? WHERE job_id=? AND status IN ('QUEUED','RUNNING')",
                        (now, template.job_id))
         db.execute("INSERT INTO audit(at,actor,action,detail) VALUES (?,?,?,?)",
                    (now, "director", "revoke" if revoked else "approve", objective_id))
@@ -207,7 +207,9 @@ def admit_claim(ledger: ResearchLedger, job_id: str) -> bool:
     template = next((row for row in investigations() if row.job_id == job_id), None)
     if template is None:
         return True
-    _, plans, _ = _rows(ledger)
+    objectives, plans, _ = _rows(ledger)
+    if not any(row["objective_id"] == template.objective_id and row["state"] == "APPROVED" for row in objectives):
+        return False
     plan = next((row for row in plans if row["hypothesis_id"] == template.hypothesis_id), None)
     if plan is None:
         return False

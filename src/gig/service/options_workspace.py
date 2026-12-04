@@ -123,6 +123,11 @@ class OptionsWorkspace:
         return document
 
     @staticmethod
+    def _contract_terms(document: dict[str, Any], quote: dict[str, Any]) -> str:
+        return dumps({"underlying_id": document["underlying_id"], "currency": document["currency"],
+                      **{k: quote[k] for k in ("expiry", "strike", "right", "multiplier", "style")}})
+
+    @staticmethod
     def _snapshot_contract(document: dict[str, Any]) -> Contract:
         return Contract.admit(State.AVAILABLE,
             {"title": "Admitted historical European options evidence", **document,
@@ -141,6 +146,7 @@ class OptionsWorkspace:
         index.parent.mkdir(parents=True, exist_ok=True)
         with sqlite3.connect(index) as connection:
             connection.execute("PRAGMA synchronous=FULL")
+            connection.execute("BEGIN IMMEDIATE")
             connection.execute("CREATE TABLE IF NOT EXISTS snapshots(source TEXT,underlying TEXT,event TEXT,acquired TEXT,known TEXT,digest TEXT,classification TEXT,PRIMARY KEY(source,underlying,event,known))")
             connection.execute("CREATE TABLE IF NOT EXISTS contracts(contract TEXT PRIMARY KEY,terms TEXT NOT NULL)")
             previous = connection.execute("SELECT digest FROM snapshots WHERE source=? AND underlying=? AND event=? AND known=?",
@@ -150,8 +156,7 @@ class OptionsWorkspace:
             if previous is None and connection.execute("SELECT COUNT(*) FROM snapshots").fetchone()[0] >= 1000:
                 raise ValueError("options snapshot retention bound exceeded")
             for quote in document["quotes"]:
-                terms = dumps({"underlying_id": document["underlying_id"], "currency": document["currency"],
-                    **{k: quote[k] for k in ("expiry", "strike", "right", "multiplier", "style")}})
+                terms = self._contract_terms(document, quote)
                 existing = connection.execute("SELECT terms FROM contracts WHERE contract=?", (quote["contract_id"],)).fetchone()
                 if existing is not None and existing[0] != terms:
                     raise ValueError("contract identity cannot silently change economic terms")
@@ -173,6 +178,13 @@ class OptionsWorkspace:
                 tuple(document[k] for k in ("source", "underlying_id", "event_at", "knowledge_at"))).fetchone()
             if row != (document["acquired_at"], identity, document["classification"]):
                 raise ValueError("option snapshot index differs from immutable evidence")
+            # Older stores can contain conflicting terms admitted by concurrent writers.
+            expected = {quote["contract_id"]: self._contract_terms(document, quote) for quote in document["quotes"]}
+            placeholders = ",".join("?" for _ in expected)
+            terms = connection.execute(f"SELECT contract,terms FROM contracts WHERE contract IN ({placeholders})",
+                                       tuple(expected))
+            if dict(terms) != expected:
+                raise ValueError("option contract registry differs from immutable evidence")
         return document
 
     @staticmethod
@@ -369,9 +381,9 @@ class OptionsWorkspace:
         identity = hashlib.sha256(encoded).hexdigest()
         artifact["run_id"] = identity
         result = self._contract(artifact)
-        write_immutable(self._path(f"runs/{identity}.json"), encoded)
         with sqlite3.connect(self._path("options.sqlite")) as connection:
             connection.execute("PRAGMA synchronous=FULL")
+            connection.execute("BEGIN IMMEDIATE")
             connection.execute("CREATE TABLE IF NOT EXISTS runs(run_id TEXT PRIMARY KEY,as_of TEXT NOT NULL,snapshot_id TEXT NOT NULL)")
             previous = connection.execute("SELECT as_of,snapshot_id FROM runs WHERE run_id=?", (identity,)).fetchone()
             expected = (artifact["as_of"], artifact["source_snapshot_id"])
@@ -379,10 +391,11 @@ class OptionsWorkspace:
                 raise ValueError("options run index conflicts with immutable artifact")
             if previous is None and connection.execute("SELECT COUNT(*) FROM runs").fetchone()[0] >= 1000:
                 raise ValueError("options experiment retention bound exceeded")
+            write_immutable(self._path(f"runs/{identity}.json"), encoded)
             connection.execute("INSERT OR IGNORE INTO runs VALUES(?,?,?)", (identity, *expected))
         return result
 
-    def load(self, run_id: str) -> dict[str, Any]:
+    def _load_inputs(self, run_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
         run_id = _identity(run_id)
         encoded = self._path(f"runs/{run_id}.json").read_bytes()
         artifact = loads(encoded)
@@ -392,18 +405,24 @@ class OptionsWorkspace:
             row = connection.execute("SELECT as_of,snapshot_id FROM runs WHERE run_id=?", (run_id,)).fetchone()
         if row != (artifact["as_of"], artifact["source_snapshot_id"]):
             raise ValueError("options experiment index differs from immutable run")
-        self._snapshot(artifact["source_snapshot_id"])
-        return {**artifact, "run_id": run_id}
+        document = self._snapshot(artifact["source_snapshot_id"])
+        request = artifact["request"]
+        if (any(document[key] != request[key] for key in ("source", "classification", "underlying_id"))
+                or document["event_at"] != request["observation_at"]
+                or aware_timestamp(document["knowledge_at"]) > aware_timestamp(request["as_of"])):
+            raise ValueError("pinned option snapshot outside original request")
+        return {**artifact, "run_id": run_id}, document
+
+    def load(self, run_id: str) -> dict[str, Any]:
+        artifact, _ = self._load_inputs(run_id)
+        return artifact
 
     def replay(self, payload: dict[str, Any]) -> Contract:
         _fields(payload, {"run_id"}, {"run_id"})
         try:
-            artifact = self.load(payload["run_id"])
+            artifact, document = self._load_inputs(payload["run_id"])
         except FileNotFoundError:
             return self._missing()
-        document = self._select(artifact["request"])
-        if document is None or document["snapshot_id"] != artifact["source_snapshot_id"]:
-            raise ValueError("original option research knowledge window changed")
         recomputed = self._compute(document, artifact["request"])
         if _digest(recomputed) != artifact["run_id"]:
             raise ValueError("options experiment deterministic replay mismatch")
