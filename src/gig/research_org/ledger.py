@@ -44,6 +44,13 @@ class LeaseLost(RuntimeError):
     """The caller no longer owns the active research lease/claim."""
 
 
+class ClaimCancelled(LeaseLost):
+    """A still-owned attempt was explicitly cancelled before completion."""
+
+    def __init__(self, job_id: str):
+        super().__init__("research claim cancelled")
+        self.job_id = job_id
+
 
 class ResearchLedger:
     def __init__(self, directory: Path):
@@ -184,6 +191,12 @@ class ResearchLedger:
                     if live is not None:
                         db.commit()
                         return None
+                # Older ledgers could retain RUNNING jobs for revoked objectives.
+                # Fence those attempts before stale-claim recovery can queue them.
+                db.execute(
+                    "UPDATE jobs SET status='CANCELLED',updated_at=? WHERE status IN ('RUNNING','QUEUED') "
+                    "AND hypothesis_id IN (SELECT i.hypothesis_id FROM director_investigations i "
+                    "JOIN director_objectives o USING(objective_id) WHERE o.state='REVOKED')", (now,))
                 db.execute("UPDATE jobs SET status = 'QUEUED', updated_at = ? WHERE status = 'RUNNING'", (now,))
                 # A crash cannot reset persisted retry budgets.
                 db.execute("UPDATE jobs SET status='FAILED',error='attempt budget',updated_at=? "
@@ -490,8 +503,10 @@ def _validate_lease(owner: str, seconds: float) -> None:
 def _require_claim(db: sqlite3.Connection, owner: str, job_id: str,
                    attempt: int | None, now: str) -> None:
     _require_lease(db, owner, now)
-    row = db.execute("SELECT 1 FROM jobs j JOIN job_claims c USING(job_id) "
-                     "WHERE j.job_id=? AND j.status='RUNNING' AND c.owner=? AND c.attempt=? AND j.attempts=c.attempt",
+    row = db.execute("SELECT j.status FROM jobs j JOIN job_claims c USING(job_id) "
+                     "WHERE j.job_id=? AND c.owner=? AND c.attempt=? AND j.attempts=c.attempt",
                      (job_id, owner, attempt)).fetchone()
-    if row is None:
+    if row is not None and row[0] == "CANCELLED":
+        raise ClaimCancelled(job_id)
+    if row is None or row[0] != "RUNNING":
         raise LeaseLost("research claim replaced")

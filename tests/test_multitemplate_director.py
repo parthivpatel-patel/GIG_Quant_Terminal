@@ -224,3 +224,52 @@ def test_legacy_plaintext_treasury_plan_remains_compatible(tmp_path):
     assert director.admit_claim(ledger, director.FOLLOWUP_JOB["job_id"])
     result = scheduler.tick(ledger)
     assert result["tick"]["action"] == "ran" and ledger.count() == 4
+
+
+@pytest.mark.parametrize("runner_fails", [False, True])
+def test_revocation_fences_inflight_report_and_retry_even_after_reapproval(tmp_path, runner_fails):
+    ledger = ResearchLedger(tmp_path)
+    _finish_seeds(ledger)
+    calls = []
+    result_runner = _runner(ECB, calls)
+
+    def revoked_runner():
+        report = result_runner()
+        other = ResearchLedger(tmp_path)
+        director.approve(other, ECB.objective_id, revoked=True)
+        director.approve(other, ECB.objective_id)
+        if runner_fails:
+            raise ValueError("interrupted fixture")
+        return report
+
+    with (patch.object(director, "dataset_readiness", side_effect=_ready),
+          patch.dict(scheduler.RUNNERS, {"ecb_risk": revoked_runner})):
+        director.approve(ledger, ECB.objective_id)
+        assert director.propose(ledger) == "added"
+        result = scheduler.tick(ledger)
+        restarted = ResearchLedger(tmp_path)
+        job = next(row for row in restarted.jobs() if row["job_id"] == ECB.job_id)
+        assert job["status"] == "CANCELLED"
+        assert job["attempts"] == 1
+        assert result["tick"]["action"] == "cancelled"
+        assert result["tick"]["job_id"] == ECB.job_id
+        assert restarted.count() == 3
+        assert not restarted.find_hypothesis(ECB.hypothesis_id)
+        assert director.propose(restarted) == "already-planned"
+        assert scheduler.tick(restarted)["tick"]["action"] == "idle"
+        assert calls == [ECB.hypothesis_id]
+
+
+def test_restart_fences_legacy_revoked_running_claim(tmp_path):
+    ledger = ResearchLedger(tmp_path)
+    with patch.object(director, "dataset_readiness", side_effect=_ready):
+        director.approve(ledger, ECB.objective_id)
+        assert director.propose(ledger) == "added"
+        assert ledger.recover_and_claim(())["job_id"] == ECB.job_id
+        with closing(ledger._connect()) as db, db:
+            db.execute("UPDATE director_objectives SET state='REVOKED' WHERE objective_id=?", (ECB.objective_id,))
+        restarted = ResearchLedger(tmp_path)
+        assert not director.admit_claim(restarted, ECB.job_id)
+        assert restarted.recover_and_claim(()) is None
+        assert restarted.jobs()[0]["status"] == "CANCELLED"
+        assert restarted.jobs()[0]["attempts"] == 1
