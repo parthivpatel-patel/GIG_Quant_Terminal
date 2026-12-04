@@ -129,6 +129,9 @@ def main() -> int:
         finding_text = page.locator("#observatory-finding").inner_text()
         check("Laboratory shows the saved positioning scores and units", metrics["score_name"] in finding_text
               and metrics["score_units"] in finding_text and "Training-only baseline" in finding_text)
+        paired = page.get_by_text("Paired score difference", exact=True).locator("xpath=following-sibling::dd[1]").inner_text()
+        check("Laboratory renders the saved signed paired loss difference",
+              paired == f"{metrics['mean_paired_loss_difference']:.3f}")
         page.locator(".observatory-laboratory").screenshot(path=str(args.evidence_dir / "cftc-positioning-study.png"))
         screenshots.append("cftc-positioning-study.png")
         page.reload(wait_until="networkidle")
