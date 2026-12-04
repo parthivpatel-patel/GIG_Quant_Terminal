@@ -1,8 +1,8 @@
 """Competing and interrupted workers must not execute the same offline cycle twice."""
-from concurrent.futures import ThreadPoolExecutor
-from multiprocessing import get_context
 import os
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from multiprocessing import get_context
 from threading import Event
 from unittest.mock import patch
 
@@ -69,9 +69,9 @@ def test_receipt_recovery_preserves_original_clock_orders_and_budget(tmp_path):
             raise OSError("interrupted after action receipt")
         return write_immutable(path, payload)
 
-    with patch("gig.service.research_strategy.write_immutable", side_effect=interrupt_after_result):
-        with pytest.raises(OSError, match="after action receipt"):
-            ws.tick_schedule(request)
+    with (patch("gig.service.research_strategy.write_immutable", side_effect=interrupt_after_result),
+          pytest.raises(OSError, match="after action receipt")):
+        ws.tick_schedule(request)
     restarted = ResearchStrategyWorkspace(tmp_path)
     with patch.object(restarted, "cycle", side_effect=AssertionError("must reuse the saved cycle")):
         later = (pd.Timestamp(request["now"]) + pd.Timedelta(hours=1)).isoformat()
