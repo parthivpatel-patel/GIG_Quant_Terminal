@@ -111,6 +111,35 @@ class CostEvidenceTests(unittest.TestCase):
         self.assertEqual(obs["print_corroboration"], "SAME_SOURCE_UNVERIFIED")
         self.assertEqual(obs["evidence_state"], "CALLER_ASSERTED_UNCORROBORATED")
 
+    def test_mixed_tapes_exclude_only_simulator_prints_before_ambiguity_and_volume(self):
+        payload = request()
+        for row in list(payload["prints"]):
+            payload["prints"].append(dict(row, print_id="sim-"+row["print_id"], source="OFFLINE-OMS"))
+        original = copy.deepcopy(payload)
+        report = cost_evidence_report(payload)
+        self.assertEqual(report, cost_evidence_report(payload))
+        self.assertEqual(payload, original)
+        self.assertEqual(report["prints_admitted"], 6)
+        self.assertEqual(report["prints_excluded_simulator_source"], 3)
+        sell = report["fills"][1]
+        self.assertEqual(sell["evidence_state"], "OBSERVED_PRINT_CORROBORATED")
+        self.assertEqual(sell["matched_print_id"], "p-1")
+        self.assertEqual(sell["observed_interval_volume"], Decimal("600"))
+
+    def test_simulation_can_use_its_own_quotes_with_explicit_market_move_provenance(self):
+        for role in ("arrival", "post_trade"):
+            payload = request()
+            fill = payload["fills"][0]
+            fill[role]["source"] = "OFFLINE-OMS"
+            result = cost_evidence_report(payload)["fills"][0]
+            with self.subTest(role=role):
+                self.assertEqual(result["evidence_state"], "SIMULATED_NOT_MARKET_EXECUTION")
+                self.assertEqual(result["market_impact_state"], "SIMULATED_QUOTE_MOVE_NOT_CAUSAL")
+                self.assertEqual(result["market_impact"], Decimal("4.00"))
+                self.assertEqual(result["post_trade_source"], fill["post_trade"]["source"])
+                self.assertEqual(result["post_trade_at"], "2026-09-30T14:05:00+00:00")
+                self.assertEqual(result["knowledge_at"], "2026-09-30T14:00:05+00:00")
+
     def test_fail_closed_inputs(self):
         cases = []
         broker = request()
@@ -182,6 +211,36 @@ class CostEvidenceHTTPTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.json()['error']['code'], 'INVALID_REQUEST')
                 self.assertNotIn('unhashable', response.text)
                 self.assertNotIn('offline-simulator', response.text)
+
+    async def test_simulator_or_same_source_tape_cannot_establish_observed_costs_or_volume(self):
+        for source, expected in (("offline-oms", "UNMATCHED"), ("ＳＹＮＴＨＥＴＩＣ", "UNMATCHED"),
+                                 ("AUTHORED-EXECUTION-REPORT", "SAME_SOURCE_UNVERIFIED")):
+            payload = request()
+            for printed in payload["prints"]:
+                printed["source"] = source
+            response = await self.client.post("/api/v1/analytics/cost-evidence", json=payload)
+            with self.subTest(source=source):
+                self.assertEqual(response.status_code, 200, response.text)
+                result = response.json()["data"]
+                sell = result["fills"][1]
+                self.assertEqual(sell["print_corroboration"], expected)
+                self.assertIsNone(sell["observed_interval_volume"])
+                self.assertEqual(sell["capacity_state"], "UNKNOWN_NO_INDEPENDENT_PRINTS")
+                self.assertEqual(result["classes"]["OBSERVED_HISTORICAL"]["count"], 0)
+                self.assertEqual(result["classes"]["OBSERVED_UNCORROBORATED_EXCLUDED"]["count"], 2)
+                self.assertFalse(result["claims"]["broker_reconciled"])
+
+    async def test_simulated_arrival_and_post_quotes_are_rejected_for_observed_fills(self):
+        for role in ("arrival", "post_trade"):
+            payload = request()
+            fill = payload["fills"][1]
+            fill["post_trade"] = {"mid": "1.1", "observed_at": "2026-09-30T15:00:01Z", "source": "authored-quote"}
+            fill[role]["source"] = "offline-simulator"
+            response = await self.client.post("/api/v1/analytics/cost-evidence", json=payload)
+            with self.subTest(role=role):
+                self.assertEqual(response.status_code, 422, response.text)
+                self.assertEqual(response.json()["error"]["code"], "INVALID_REQUEST")
+                self.assertNotIn("offline-simulator", response.text)
 
     async def test_envelope_and_rejections(self):
         response = await self.client.post("/api/v1/analytics/cost-evidence", json=request())
