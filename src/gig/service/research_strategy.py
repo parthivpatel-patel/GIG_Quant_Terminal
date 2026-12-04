@@ -66,6 +66,13 @@ def _positive(value: Any, name: str) -> Decimal:
     return number
 
 
+def _evidence_clock(now: Any, *records: dict[str, Any] | None) -> pd.Timestamp:
+    at = aware_timestamp(now)
+    if any(record is not None and aware_timestamp(record["as_of"]) > at for record in records):
+        raise ValueError("saved research evidence postdates the decision")
+    return at
+
+
 class ResearchStrategyWorkspace:
     def __init__(self, base_dir: Path):
         self.workspace = TerminalWorkspace(base_dir)
@@ -99,7 +106,7 @@ class ResearchStrategyWorkspace:
         )
 
     def run(self, payload: dict[str, Any]) -> Contract:
-        allowed = {"screen_id", "now", "initial_cash", "n_long", "n_short", "gross_leverage",
+        allowed = {"screen_id", "size_id", "rebalance_id", "factor_rebalance_id", "now", "initial_cash", "n_long", "n_short", "gross_leverage",
                    "max_name_weight", "lot_size", "max_age_seconds", "annualization", "metadata",
                    "limits", "commission_bps", "slippage_bps", "price_tick", "max_turnover",
                    "max_transaction_cost", "fill"}
@@ -144,7 +151,7 @@ class ResearchStrategyWorkspace:
                                   readiness="RESEARCH_ONLY")
         prep = prepared["data"]
         fills: list[dict[str, Any]] = []
-        if fill:
+        if fill and prep["rows"]:
             self.execution.run({"operation": "dispatch", "now": fields["now"]})
             for client, row in zip(prep["prepared_client_ids"], prep["rows"], strict=True):
                 filled = self.execution.run({
@@ -263,7 +270,7 @@ class ResearchStrategyWorkspace:
         for key in ("max_age_seconds", "vol_scale", "target_volatility", "max_expected_shortfall",
                     "regime_short_bars", "regime_long_bars", "max_gross_exposure",
                     "max_adv_participation", "previous_size_id", "max_size_turnover",
-                    "annualization", "findings_id"):
+                    "annualization", "findings_id", "calculator_record_id"):
             if key in fields:
                 size_payload[key] = fields[key]
         if "max_adv_participation" in fields and "adv_lookback_bars" in fields:
@@ -380,6 +387,11 @@ class ResearchStrategyWorkspace:
                      "shrinkage", "max_ex_ante_vol", "max_systematic_share", "exposure_id"}
         simulate_payload = {key: fields[key] for key in fields if key not in size_only}
         simulate_payload["screen_id"] = screen["screen_id"]
+        simulate_payload["size_id"] = sized["data"]["size_id"]
+        if rebalance_data is not None:
+            simulate_payload["rebalance_id"] = rebalance_data["rebalance_id"]
+        if factor_reb_data is not None:
+            simulate_payload["factor_rebalance_id"] = factor_reb_data["factor_rebalance_id"]
         simulated = self.run(simulate_payload).to_dict()
         if simulated["state"] != State.AVAILABLE.value or not isinstance(simulated.get("data"), dict):
             return Contract.admit(simulated["state"], simulated.get("data"),
@@ -446,6 +458,7 @@ class ResearchStrategyWorkspace:
                 "Broker connectivity stays disabled; trading stays unapproved.",
             ],
         }
+        body["execution_quantity_cap_source"] = sized["data"]["size_id"]
         identity = _hash(body)
         document = {**body, "cycle_id": identity}
         self._path("cycles").mkdir(parents=True, exist_ok=True)
@@ -493,7 +506,7 @@ class ResearchStrategyWorkspace:
         fields = _fields(payload, allowed, {"signal_ids", "now", "portfolio_notional",
                                             "max_name_notional", "lot_size"})
         monitor_payload = {key: fields[key] for key in fields
-                           if key in {"signal_ids", "buy_threshold", "sell_threshold"}}
+                           if key in {"signal_ids", "buy_threshold", "sell_threshold", "now"}}
         monitored = self.screens.monitor(monitor_payload).to_dict()
         if monitored["state"] != State.AVAILABLE.value or not isinstance(monitored.get("data"), dict):
             return Contract.admit(monitored["state"], monitored.get("data"),
@@ -1849,7 +1862,7 @@ class ResearchStrategyWorkspace:
                                       classification="UNAVAILABLE",
                                       scope="workspace.research-strategy",
                                       error=public_error("DATA_UNAVAILABLE"))
-        at = aware_timestamp(fields["now"])
+        at = _evidence_clock(fields["now"], screen, dataset, previous_size)
         portfolio = _positive(fields["portfolio_notional"], "portfolio_notional")
         name_cap = _positive(fields["max_name_notional"], "max_name_notional")
         lot = int(fields["lot_size"])
@@ -1904,7 +1917,7 @@ class ResearchStrategyWorkspace:
             for row in screen_rows:
                 alloc_weight = allocation_weights.get(row["instrument_id"])
                 updated = dict(row)
-                if alloc_weight is None or alloc_weight == 0.0:
+                if not alloc_weight or row["stance"] == "RESEARCH_HOLD" or row["research_weight"] == 0:
                     updated["research_weight"] = 0.0
                 else:
                     sign = 1.0 if float(row.get("research_weight", 0)) >= 0 else -1.0
@@ -1912,7 +1925,10 @@ class ResearchStrategyWorkspace:
                         sign = -1.0
                     elif row.get("stance") == "RESEARCH_BUY":
                         sign = 1.0
-                    updated["research_weight"] = sign * abs(float(alloc_weight))
+                    adjustment = 1.0
+                    if findings and row.get("fi_weight_adjusted"):
+                        adjustment = findings["request"]["weight_demote"] ** min(row["fi_mention_count"], 8)
+                    updated["research_weight"] = sign * abs(float(alloc_weight)) * adjustment
                     updated["allocation_weight_source"] = weight_kind
                 remapped.append(updated)
             screen_rows = remapped
@@ -2008,7 +2024,8 @@ class ResearchStrategyWorkspace:
                     and row["corporate_action_policy"] == source_policy
                     and (symbol not in marks
                          or aware_timestamp(row["timestamp"]) > aware_timestamp(marks[symbol]["as_of"]))):
-                marks[symbol] = {"price": str(row["close"]), "as_of": row["timestamp"]}
+                marks[symbol] = {"price": str(row["close"]), "as_of": row["timestamp"],
+                                 "source_sha256": row["snapshot_hash"]}
         if set(marks) != set(symbols):
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
                                   classification="UNAVAILABLE", scope="workspace.research-strategy",
@@ -2378,7 +2395,7 @@ class ResearchStrategyWorkspace:
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
                                   classification="UNAVAILABLE", scope="workspace.research-strategy",
                                   error=public_error("DATA_UNAVAILABLE"))
-        at = aware_timestamp(fields["now"])
+        at = _evidence_clock(fields["now"], source, proposal)
         lot = int(fields.get("lot_size", source["request"]["lot_size"]))
         if lot < 1:
             raise ValueError("lot_size must be a positive integer")
@@ -2565,7 +2582,7 @@ class ResearchStrategyWorkspace:
                                       classification="UNAVAILABLE",
                                       scope="workspace.research-strategy",
                                       error=public_error("DATA_UNAVAILABLE"))
-        at = aware_timestamp(fields["now"])
+        at = _evidence_clock(fields["now"], sized, previous)
         spread_bps = _positive(fields.get("spread_bps", "4"), "spread_bps")
         commission_bps = _positive(fields.get("commission_bps", "1"), "commission_bps")
         if spread_bps > Decimal("500") or commission_bps > Decimal("500"):
@@ -2812,7 +2829,7 @@ class ResearchStrategyWorkspace:
                                       classification="UNAVAILABLE",
                                       scope="workspace.research-strategy",
                                       error=public_error("DATA_UNAVAILABLE"))
-        at = aware_timestamp(fields["now"])
+        at = _evidence_clock(fields["now"], sized, cost, previous)
         portfolio = Decimal(sized["request"]["portfolio_notional"])
         target = {
             row["instrument_id"]: Decimal(row["target_notional"]) * (
@@ -3080,7 +3097,7 @@ class ResearchStrategyWorkspace:
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
                                   classification="UNAVAILABLE", scope="workspace.research-strategy",
                                   error=public_error("DATA_UNAVAILABLE"))
-        at = aware_timestamp(fields["now"])
+        at = _evidence_clock(fields["now"], sized)
         n_factors = int(fields.get("n_factors", 3))
         if not 1 <= n_factors <= 8:
             raise ValueError("n_factors must lie between 1 and 8")
@@ -3277,7 +3294,7 @@ class ResearchStrategyWorkspace:
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
                                   classification="UNAVAILABLE", scope="workspace.research-strategy",
                                   error=public_error("DATA_UNAVAILABLE"))
-        at = aware_timestamp(fields["now"])
+        at = _evidence_clock(fields["now"], sized)
         exposure: dict[str, Any] | None = None
         if "exposure_id" in fields:
             try:
@@ -3287,6 +3304,7 @@ class ResearchStrategyWorkspace:
                                       classification="UNAVAILABLE",
                                       scope="workspace.research-strategy",
                                       error=public_error("DATA_UNAVAILABLE"))
+            _evidence_clock(at, exposure)
             if exposure["size_id"] != sized["size_id"]:
                 raise ValueError("exposure_id must reference the same size_id")
             if exposure["dataset_id"] != sized["dataset_id"]:
@@ -3441,7 +3459,7 @@ class ResearchStrategyWorkspace:
         into systematic (common-factor) and specific contributions. Research
         diagnostics only — not broker P&L or trading approval.
         """
-        fields = _fields(payload, {"size_id", "now", "horizon_bars", "n_factors", "min_obs",
+        fields = _fields(payload, {"size_id", "now", "horizon_bars", "outcome_dataset_id", "n_factors", "min_obs",
                                    "lookback", "shrinkage", "annualization"},
                          {"size_id", "now", "horizon_bars"})
         horizon = int(fields["horizon_bars"])
@@ -3464,7 +3482,9 @@ class ResearchStrategyWorkspace:
             raise ValueError("annualization must be a positive integer")
         try:
             sized = self.load_size(fields["size_id"])
-            dataset = PersistedDatasetWorkspace(self.base_dir).load(sized["dataset_id"])
+            datasets = PersistedDatasetWorkspace(self.base_dir)
+            dataset = datasets.load(sized["dataset_id"])
+            outcome = datasets.load(fields["outcome_dataset_id"]) if "outcome_dataset_id" in fields else dataset
         except FileNotFoundError:
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
                                   classification="UNAVAILABLE", scope="workspace.research-strategy",
@@ -3473,7 +3493,10 @@ class ResearchStrategyWorkspace:
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
                                   classification="UNAVAILABLE", scope="workspace.research-strategy",
                                   error=public_error("DATA_UNAVAILABLE"))
-        at = aware_timestamp(fields["now"])
+        at = _evidence_clock(fields["now"], sized, outcome)
+        if any(dataset["request"][key] != outcome["request"].get(key)
+               for key in dataset["request"] if key not in {"as_of", "end"}):
+            raise ValueError("outcome dataset must preserve the decision panel source, universe and return conventions")
         decision = aware_timestamp(sized["as_of"])
         portfolio = Decimal(sized["request"]["portfolio_notional"])
         if portfolio <= 0:
@@ -3511,7 +3534,9 @@ class ResearchStrategyWorkspace:
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
                                   classification="UNAVAILABLE", scope="workspace.research-strategy",
                                   error=public_error("DATA_UNAVAILABLE"))
-        forward = wide.loc[wide.index > decision].head(horizon)
+        outcomes = pd.DataFrame(outcome["panel_rows"]).pivot(index="timestamp", columns="instrument_id", values="return_1")
+        outcomes.index = pd.to_datetime(outcomes.index, utc=True)
+        forward = outcomes.loc[(outcomes.index > decision) & (outcomes.index <= at)].sort_index().reindex(columns=symbols).head(horizon)
         b = model.exposures.reindex(index=symbols).fillna(0.0).to_numpy(dtype=float)
         w = weights.reindex(symbols).fillna(0.0).to_numpy(dtype=float)
         # OLS factor scores per bar: f = (B'B)^{-1} B' r for held names.
@@ -3528,7 +3553,9 @@ class ResearchStrategyWorkspace:
         factor_names = list(model.exposures.columns)
         cum_factors = {name: 0.0 for name in factor_names}
         for stamp, row in forward.iterrows():
-            r = row.reindex(symbols).fillna(0.0).to_numpy(dtype=float)
+            r = row.to_numpy(dtype=float)
+            if not np.isfinite(r).all():
+                break
             total = float(w @ r)
             scores = gram_inv @ (b.T @ r)
             factor_parts = {
@@ -3558,6 +3585,7 @@ class ResearchStrategyWorkspace:
             "schema_version": FACTOR_ATTRIBUTION,
             "as_of": at.isoformat(),
             "dataset_id": sized["dataset_id"],
+            "outcome_dataset_id": outcome["dataset_id"],
             "screen_id": sized["screen_id"],
             "size_id": sized["size_id"],
             "source": sized["source"],
@@ -3587,13 +3615,14 @@ class ResearchStrategyWorkspace:
             "classification": "MODEL_ESTIMATE",
             "metrics": {
                 "bars_observed": len(path_rows),
+                "outcome_status": "COMPLETE" if len(path_rows) == horizon else ("PARTIAL" if path_rows else "UNAVAILABLE"),
                 "horizon_bars": horizon,
-                "cumulative_total": cum_total,
-                "cumulative_systematic": cum_systematic,
-                "cumulative_specific": cum_specific,
-                "factor_cumulative": cum_factors,
+                "cumulative_total": cum_total if path_rows else None,
+                "cumulative_systematic": cum_systematic if path_rows else None,
+                "cumulative_specific": cum_specific if path_rows else None,
+                "factor_cumulative": cum_factors if path_rows else None,
                 "systematic_share_of_path": (
-                    cum_systematic / cum_total if cum_total != 0 else float("nan")),
+                    cum_systematic / cum_total if cum_total != 0 else None),
                 "trading_approved": False,
             },
             "notes": [

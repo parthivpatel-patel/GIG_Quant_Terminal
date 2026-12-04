@@ -85,6 +85,62 @@ class StrategyTests(unittest.TestCase):
         missing = self.strategies.replay_size({"size_id": "0" * 64}).to_dict()
         self.assertEqual(missing["state"], "UNAVAILABLE")
 
+    def test_offline_targets_and_fills_respect_pinned_size_caps(self):
+        sized = self.strategies.size({
+            "screen_id": self.screen["screen_id"], "now": self.now,
+            "portfolio_notional": "100000", "max_name_notional": "400",
+            "lot_size": 1, "vol_scale": "1", "max_age_seconds": 86400,
+        }).to_dict()["data"]
+        self.assertTrue(sized["rows"])
+        caps = {row["instrument_id"]: (row["side"], float(row["quantity"])) for row in sized["rows"]}
+        request = {**self.payload, "size_id": sized["size_id"], "fill": True}
+        with self.assertRaisesRegex(ValueError, "decision time and lot"):
+            self.strategies.run({**request, "lot_size": 2})
+        response = self.strategies.run(request).to_dict()
+        self.assertEqual(response["state"], "AVAILABLE", response)
+        plan = self.strategies.allocations.load(response["data"]["allocation_id"])
+        self.assertEqual(plan["request"]["size_id"], sized["size_id"])
+        self.assertTrue(response["data"]["fills"])
+        for fill in response["data"]["fills"]:
+            side, maximum = caps[fill["instrument_id"]]
+            self.assertEqual(fill["side"], side)
+            self.assertLessEqual(float(fill["quantity"]), maximum)
+
+    def test_saved_analytics_cannot_predate_the_position_book(self):
+        sized = self.strategies.size({"screen_id": self.screen["screen_id"], "now": self.now,
+                                      "portfolio_notional": "100000", "max_name_notional": "5000",
+                                      "lot_size": 1}).to_dict()["data"]
+        before = (pd.Timestamp(self.now) - pd.Timedelta(1, "ns")).isoformat()
+        payload = {"size_id": sized["size_id"], "now": before}
+        for operation, extra in [(self.strategies.estimate_cost, {}),
+                                 (self.strategies.factor_attribution, {"horizon_bars": 5}),
+                                 (self.strategies.factor_exposure, {}),
+                                 (self.strategies.factor_rebalance, {"mode": "SHRINK_TO_VOL", "max_ex_ante_vol": "1"})]:
+            with self.subTest(operation=operation.__name__), self.assertRaisesRegex(ValueError, "postdates"):
+                operation({**payload, **extra})
+
+    def test_cycle_forwards_calculator_and_records_execution_cap(self):
+        journal = CalculatorJournalWorkspace(self.base)
+        ids = [row["instrument_id"] for row in self.screen["rows"]]
+        cov = journal.run({"operation": "from-dataset", "dataset_id": self.screen["dataset_id"],
+                           "kind": "ledoit-wolf", "instruments": ids, "field": "return_1", "inputs": {}}).to_dict()["data"]
+        run_ids = SignalWorkspace(self.base).load(self.screen["signal_id"])["run_ids"]
+        discovery = dict(run_ids=run_ids, now=self.now, lookback=20, min_ic_observations=5,
+                         buy_threshold=0.0, sell_threshold=-0.01)
+        screen = self.strategies.screens.discover(discovery).to_dict()["data"]
+        parity = journal.run({"operation": "from-screen", "screen_id": screen["screen_id"],
+                              "record_id": cov["record_id"], "kind": "risk-parity", "inputs": {}}).to_dict()["data"]
+        request = {k: v for k, v in self.payload.items() if k != "screen_id"}
+        request.update(discovery, max_name_notional="5000", portfolio_notional="100000",
+                       calculator_record_id=parity["record_id"])
+        cycle = self.strategies.cycle(request).to_dict()
+        self.assertEqual(cycle["state"], "AVAILABLE", cycle)
+        data = cycle["data"]
+        size = self.strategies.load_size(data["size_id"])
+        self.assertEqual(size["calculator_record_id"], parity["record_id"])
+        self.assertEqual(data["execution_quantity_cap_source"], size["size_id"])
+        self.assertEqual(self.strategies.allocations.load(data["allocation_id"])["request"]["size_id"], size["size_id"])
+
     def test_size_overlays_regime_risk_parity_calculator_weights(self):
         journal = CalculatorJournalWorkspace(self.base)
         instruments = [row["instrument_id"] for row in self.screen["rows"][:2]]
@@ -148,21 +204,33 @@ class StrategyTests(unittest.TestCase):
             })
 
     def test_factor_attribution_path_splits_systematic_and_specific(self):
-        # Size before the panel tip so forward bars exist for path attribution.
         earlier = (pd.Timestamp(self.now) - pd.Timedelta(days=10)).isoformat()
-        sized = self.strategies.size({
-            "screen_id": self.screen["screen_id"], "now": earlier,
-            "portfolio_notional": "100000", "max_name_notional": "50000",
-            "lot_size": 1, "max_age_seconds": 10_000_000, "vol_scale": "1",
-        }).to_dict()
+        size_request = {"screen_id": self.screen["screen_id"], "now": earlier,
+                        "portfolio_notional": "100000", "max_name_notional": "50000",
+                        "lot_size": 1, "max_age_seconds": 10_000_000, "vol_scale": "1"}
+        with self.assertRaisesRegex(ValueError, "postdates"):
+            self.strategies.size(size_request)
+        early_dataset = PersistedDatasetWorkspace(self.base).build({**self.request, "as_of": earlier, "end": earlier}).to_dict()["data"]
+        early_run = PersistedResearchWorkspace(self.base).run({"dataset_id": early_dataset["dataset_id"],
+            "model": "lightgbm", "min_train": 30, "test_size": 12, "embargo": 1, "seed": 17}).to_dict()["data"]
+        early_screen = self.strategies.screens.discover({"run_ids": [early_run["run_id"]], "now": earlier,
+            "lookback": 20, "min_ic_observations": 5, "buy_threshold": 0.0, "sell_threshold": -0.01}).to_dict()["data"]
+        sized = self.strategies.size({**size_request, "screen_id": early_screen["screen_id"]}).to_dict()
         self.assertEqual(sized["state"], "AVAILABLE", sized)
         attributed = self.strategies.factor_attribution({
             "size_id": sized["data"]["size_id"], "now": self.now,
+            "outcome_dataset_id": self.screen["dataset_id"],
             "horizon_bars": 5, "n_factors": 2, "min_obs": 40, "lookback": 40,
         }).to_dict()
         EnvelopeSchema.model_validate(attributed)
         self.assertEqual(attributed["state"], "AVAILABLE", attributed)
         body = attributed["data"]
+        self.assertEqual(body["dataset_id"], early_dataset["dataset_id"])
+        self.assertEqual(body["outcome_dataset_id"], self.screen["dataset_id"])
+        self.assertEqual(body["metrics"]["outcome_status"], "COMPLETE")
+        with self.assertRaisesRegex(ValueError, "postdates"):
+            self.strategies.factor_attribution({"size_id": body["size_id"], "now": earlier,
+                "outcome_dataset_id": self.screen["dataset_id"], "horizon_bars": 5})
         self.assertFalse(body["trading_approved"])
         self.assertGreaterEqual(body["metrics"]["bars_observed"], 1)
         self.assertEqual(len(body["path"]), body["metrics"]["bars_observed"])
@@ -256,6 +324,8 @@ class StrategyTests(unittest.TestCase):
             EnvelopeSchema.model_validate(cycled)
             self.assertEqual(cycled["state"], "AVAILABLE", cycled)
             body = cycled["data"]
+            self.assertEqual(body["fills"], [])
+            self.assertEqual(body["prepared_client_ids"], [])
             self.assertTrue(body["factor_rebalance_id"])
             self.assertTrue(body["exposure_id"])
             self.assertLess(float(body["metrics"]["factor_shrink_scale"]) + 1e-18, 1.0)
@@ -1160,7 +1230,7 @@ class StrategyTests(unittest.TestCase):
             "portfolio_notional": "100000", "max_name_notional": "50000",
             "lot_size": 1, "vol_scale": "1", "max_age_seconds": 10_000_000,
         }
-        # Tick earlier than the panel tip so path attribution observes forward bars.
+        # The first requested tick predates both saved signals.
         earlier = (pd.Timestamp(self.now) - pd.Timedelta(days=10)).isoformat()
         planned = self.strategies.schedule({
             "action": "watch", "cadence_seconds": 3600, "max_ticks": 1,
@@ -1174,6 +1244,10 @@ class StrategyTests(unittest.TestCase):
         tick = self.strategies.tick_schedule({
             "schedule_id": planned["data"]["schedule_id"], "now": earlier,
         }).to_dict()
+        self.assertEqual(tick["state"], "UNAVAILABLE")
+        tick = self.strategies.tick_schedule({
+            "schedule_id": planned["data"]["schedule_id"], "now": self.now,
+        }).to_dict()
         self.assertEqual(tick["state"], "AVAILABLE", tick)
         self.assertTrue(tick["data"]["size_id"])
         self.assertTrue(tick["data"]["attribution_id"])
@@ -1185,7 +1259,8 @@ class StrategyTests(unittest.TestCase):
         self.assertEqual(replayed["state"], "AVAILABLE", replayed)
         self.assertEqual(
             replayed["data"]["attribution_id"], tick["data"]["attribution_id"])
-        self.assertGreaterEqual(replayed["data"]["metrics"]["bars_observed"], 1)
+        self.assertEqual(replayed["data"]["metrics"]["outcome_status"], "UNAVAILABLE")
+        self.assertIsNone(replayed["data"]["metrics"]["cumulative_total"])
         state = self.strategies.load_schedule_state(planned["data"]["schedule_id"])
         self.assertEqual(state["last_attribution_id"], tick["data"]["attribution_id"])
         with self.assertRaisesRegex(ValueError, "attribution_horizon_bars or horizon_bars"):
@@ -1391,6 +1466,10 @@ class StrategyTests(unittest.TestCase):
         }).to_dict()
         self.assertEqual(first["state"], "AVAILABLE", first)
         self.assertTrue(first["data"]["size_id"])
+        first_watch = self.strategies.replay_watch({"watch_id": first["data"]["watch_id"]}).to_dict()["data"]
+        monitor = self.strategies.screens.load_monitor(first_watch["monitor_id"])
+        self.assertEqual(monitor["signal_ids"], [first_signal_id])
+        self.assertEqual(monitor["metrics"]["screens"], 1)
         self.assertIsNone(first["data"]["previous_size_id"])
         self.assertFalse(first["data"]["metrics"]["size_chained"])
         open_cost = self.strategies.estimate_cost({
