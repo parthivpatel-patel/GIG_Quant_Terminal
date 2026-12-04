@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import tempfile
 import unittest
+from decimal import localcontext
 from pathlib import Path
 from unittest.mock import patch
 
@@ -33,7 +34,8 @@ class XBRLTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.workspace = FinancialIntelligenceWorkspace(self.root)
-        self.workspace.corpus.clock = lambda: '2026-12-01T00:00:00Z'
+        clock = iter(f'2026-12-01T00:00:{second:02d}Z' for second in range(60))
+        self.workspace.corpus.clock = lambda: next(clock)
 
     def admitted(self, text=XML):
         return self.workspace.run(authored(text)).to_dict()['data']['document_id']
@@ -67,6 +69,102 @@ class XBRLTests(unittest.TestCase):
         self.assertEqual(replay['record_id'], record['record_id'])
         self.assertEqual(replay['rows'], record['rows'])
         self.assertEqual(replay['known_at'], record['known_at'])
+
+    def saved(self, text, source_id):
+        payload = {**authored(text), 'source_id': source_id}
+        identity = self.workspace.run(payload).to_dict()['data']['document_id']
+        return self.workspace.run({'operation': 'xbrl-instance', 'document_id': identity}).to_dict()['data']
+
+    def compared(self, before, after):
+        return self.workspace.run({'operation': 'xbrl-compare', 'base_record_id': before['record_id'],
+                                   'comparison_record_id': after['record_id']}).to_dict()['data']
+
+    def test_comparison_matches_semantic_ids_and_returns_exact_wide_deltas_even_in_low_precision(self):
+        before = self.saved(XML.replace('1234.50', '9'*34), 'base')
+        self.workspace.corpus.clock = lambda: '2026-12-02T00:00:00Z'
+        xml = (XML.replace('1234.50', '-0.'+'0'*17+'1').replace('id="c"', 'id="ctx"').replace('contextRef="c"', 'contextRef="ctx"')
+               .replace('id="USD"', 'id="money"').replace('unitRef="USD"', 'unitRef="money"')
+               .replace('xmlns:g=', 'xmlns:other=').replace('<g:', '<other:').replace('</g:', '</other:'))
+        after = self.saved(xml, 'comparison')
+        with localcontext() as ctx:
+            ctx.prec = 5
+            report = self.compared(before, after)
+        rows = {r['concept'].split('}')[-1]: r for r in report['rows']}
+        self.assertEqual(rows['Revenue']['delta'], '-'+('9'*34)+'.'+('0'*17)+'1')
+        self.assertEqual(rows['Income']['delta'], '0.00')
+        self.assertEqual(rows['Missing']['delta_state'], 'UNAVAILABLE_DECLARED_NIL')
+        self.assertIsNone(rows['Missing']['delta'])
+        for side, parent in [('base', before), ('comparison', after)]:
+            self.assertEqual(rows['Revenue'][side][0]['citation'], parent['rows'][0]['citation'])
+        self.assertEqual([s['known_at'] for s in report['sources']], [before['known_at'], after['known_at']])
+        self.assertEqual(report['as_of'], after['known_at'])
+        self.assertEqual(report['comparable_count'], 2)
+        self.assertEqual(report['classification'], 'SYNTHETIC')
+        self.assertFalse(report['trading_approved'])
+        self.assertEqual(report['issuer_identity_state'], 'UNKNOWN')
+        self.assertEqual(report['economic_significance_state'], 'UNKNOWN')
+        self.workspace.corpus.clock = lambda: '2026-12-03T00:00:00Z'
+        self.saved(xml.replace('-10.05', '999'), 'comparison')
+        restarted = FinancialIntelligenceWorkspace(self.root)
+        replay = restarted.run({'operation': 'research-replay', 'record_id': report['record_id']}).to_dict()['data']
+        self.assertEqual(replay['record_id'], report['record_id'])
+        self.assertEqual(replay['rows'], report['rows'])
+
+    def test_mismatched_semantic_keys_never_subtract_or_impute_an_absent_value(self):
+        before = self.saved(XML, 'base')
+        changes = [('urn:gig:authored:taxonomy', 'urn:other'), ('scheme="urn:gig:authored"', 'scheme="urn:other"'),
+                   ('Authored Δ Entity', 'Different Subject'), ('2024-01-01', '2024-01-02'),
+                   ('2024-12-31', '2025-01-01'), ('i:USD', 'i:EUR'),
+                   ('<x:startDate>2024-01-01</x:startDate><x:endDate>2024-12-31</x:endDate>', '<x:instant>2024-12-31</x:instant>')]
+        for i, (old, new) in enumerate(changes):
+            with self.subTest(field=old):
+                after = self.saved(XML.replace(old, new), 'other-'+str(i))
+                report = self.compared(before, after)
+                self.assertEqual(report['comparison_state'], 'UNAVAILABLE_NO_COMPARABLE_DECLARATIONS')
+                self.assertEqual(report['unavailable_count'], 6)
+                for row in report['rows']:
+                    self.assertIsNone(row['delta'])
+                    self.assertFalse(row['base'] and row['comparison'])
+                    self.assertEqual(row['delta_state'], 'UNAVAILABLE_NO_MATCHING_DECLARATION')
+
+    def test_relative_entity_scheme_cannot_link_two_documents(self):
+        xml = XML.replace('scheme="urn:gig:authored"', 'scheme="entities"')
+        before = self.saved(xml, 'base')
+        after = self.saved(xml.replace('1234.50', '1200'), 'comparison')
+        report = self.compared(before, after)
+        self.assertEqual(report['comparable_count'], 0)
+        self.assertTrue(all(row['delta_state'] == 'UNAVAILABLE_NON_ABSOLUTE_IDENTITY_NAMESPACE' for row in report['rows']))
+        self.assertTrue(all(row['delta'] is None for row in report['rows']))
+
+    def test_ambiguous_aliases_identical_values_and_conflicts_do_not_choose_a_winner(self):
+        before = self.saved(XML, 'base')
+        for i, numeric in enumerate(['1234.50', '20', None]):
+            with self.subTest(numeric=numeric):
+                same_unit = '<x:unit id="alias"><x:measure>i:USD</x:measure></x:unit>'
+                fact = ('<g:Revenue contextRef="c" unitRef="alias" xsi:nil="true"/>' if numeric is None else
+                        '<g:Revenue contextRef="c" unitRef="alias">'+numeric+'</g:Revenue>')
+                after = self.saved(XML.replace('</x:xbrl>', same_unit+fact+'</x:xbrl>'), 'other-'+str(i))
+                report = self.compared(before, after)
+                revenue = next(r for r in report['rows'] if r['concept'].endswith('}Revenue'))
+                self.assertEqual(len(revenue['comparison']), 2)
+                self.assertEqual(revenue['delta_state'], 'UNAVAILABLE_AMBIGUOUS_DECLARATIONS')
+                self.assertIsNone(revenue['delta'])
+
+    def test_refuses_same_unknown_and_rehashed_inconsistent_parent_records_before_saving(self):
+        before = self.saved(XML, 'base')
+        after = self.saved(XML.replace('1234.50', '1244.50'), 'comparison')
+        raw = research.load(self.workspace.corpus, after['record_id'])
+        raw['rows'][0]['decimal_value'] = '123456789'
+        raw['record_id'] = research.digest({k: v for k, v in raw.items() if k != 'record_id'})
+        research.save(self.workspace.corpus, raw)
+        statement = self.workspace.run({'operation': 'statements', 'document_id': before['document_id']}).to_dict()['data']
+        with patch.object(research, 'save', side_effect=AssertionError('invalid comparison attempted to save')):
+            for invalid in (before, raw, statement):
+                with self.subTest(invalid=invalid['record_id']), self.assertRaises(ValueError):
+                    self.compared(before, invalid)
+            missing = self.workspace.run({'operation': 'xbrl-compare', 'base_record_id': before['record_id'],
+                                          'comparison_record_id': '0'*64}).to_dict()
+            self.assertEqual(missing['state'], 'UNAVAILABLE')
 
     def test_conflicts_and_nonnumeric_declarations_are_preserved_without_imputation(self):
         text = XML.replace('</x:xbrl>', '<g:Revenue contextRef="c" unitRef="USD" decimals="3">1234.500</g:Revenue>'
@@ -129,6 +227,17 @@ class XBRLHTTPTests(unittest.IsolatedAsyncioTestCase):
                     replay = await client.post(endpoint, json={'operation': 'research-replay', 'record_id': record['record_id']})
                     self.assertEqual(replay.status_code, 200, replay.text)
                     self.assertEqual(replay.json()['data']['rows'], record['rows'])
+                    second = await client.post(endpoint, json={**authored(XML.replace('1234.50', '1249.45')), 'source_id': 'second'})
+                    second_report = await client.post(endpoint, json={'operation': 'xbrl-instance',
+                                                                      'document_id': second.json()['data']['document_id']})
+                    payload = {'operation': 'xbrl-compare', 'base_record_id': record['record_id'],
+                               'comparison_record_id': second_report.json()['data']['record_id']}
+                    compared = await client.post(endpoint, json=payload)
+                    self.assertEqual(compared.status_code, 200, compared.text)
+                    result = compared.json()['data']
+                    self.assertEqual([r['delta'] for r in result['rows']], ['0.00', None, '14.95'])
+                    invalid_comparison = await client.post(endpoint, json={**payload, 'unmatched_as_zero': True})
+                    self.assertEqual(invalid_comparison.status_code, 422)
                     invalid = await client.post(endpoint, json={'operation': 'xbrl-instance', 'document_id': identity, 'fetch_schema': True})
                     self.assertEqual(invalid.status_code, 422)
         finally:
