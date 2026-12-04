@@ -20,6 +20,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--evidence-dir", type=Path, required=True)
     parser.add_argument("--axe", type=Path, required=True)
+    parser.add_argument("--executable", help="Optional explicit installed Chromium executable")
     args = parser.parse_args()
     out = args.evidence_dir
     out.mkdir(parents=True, exist_ok=True)
@@ -29,7 +30,7 @@ def main() -> int:
         checks.append({"name": name, "passed": bool(passed), "detail": detail})
 
     with isolated_server(out) as url, sync_playwright() as pw:
-        browser = pw.chromium.launch(headless=True, args=["--no-sandbox"])
+        browser = pw.chromium.launch(headless=True, args=["--no-sandbox"], executable_path=args.executable)
         version = browser.version
         context = browser.new_context(
             viewport={"width": 1600, "height": 1100}, reduced_motion="reduce"
