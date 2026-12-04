@@ -8,12 +8,17 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from pathlib import Path
 
 from browser_stage_a_regressions import isolated_server
 from playwright.sync_api import sync_playwright
 
 EQUITY = ("uci-equity-range-persistence-v1", "uci-equity-volume-persistence-v1")
+
+
+POSITIONING_OBJECTIVE = "cftc-emini-asset-manager-long-share-v1"
+POSITIONING_HYPOTHESIS = "cftc-emini-asset-manager-long-share-2023-v1"
 
 
 def main() -> int:
@@ -47,8 +52,8 @@ def main() -> int:
         page = context.new_page()
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto(url + "/#command-center", wait_until="networkidle")
-        page.wait_for_function("document.querySelectorAll('.research-agenda-choice').length === 5")
-        check("five approved investigation choices render in the Command Center", page.locator(".research-agenda-choice").count() == 5)
+        page.wait_for_function("document.querySelectorAll('.research-agenda-choice').length === 6")
+        check("six registered investigation choices render in the Command Center", page.locator(".research-agenda-choice").count() == 6)
         check("all sixteen existing navigation sections remain", page.locator("#section-nav a").count() == 16)
         page.locator(f'[data-objective-id="{EQUITY[0]}"]').focus()
         page.locator(f'[data-objective-id="{EQUITY[0]}"]').press("Enter")
@@ -65,7 +70,7 @@ def main() -> int:
         page.locator("#research-dossier").screenshot(path=str(args.evidence_dir / "command-center.png"))
         screenshots.extend(["command-center-workspace.png", "command-center.png"])
         page.get_by_role("button", name="01 Director & Laboratory").click()
-        page.wait_for_function("GIGObservatory.state()?.director?.template_count === 5")
+        page.wait_for_function("GIGObservatory.state()?.director?.template_count === 6")
         check("Research Observatory receives the same investigation context", page.locator("#director-objective-select").input_value() == EQUITY[0])
         check("focusing an investigation does not approve or compute", page.evaluate("GIGObservatory.state().run_count === 0 && GIGObservatory.state().director.objectives.every(r=>r.status === 'NOT_APPROVED')"))
         for objective in EQUITY:
@@ -97,6 +102,41 @@ def main() -> int:
         after = [(run["run_id"], run["report"]["hypothesis_id"]) for run in page.evaluate("GIGObservatory.state().runs")]
         check("saved findings survive reload without duplicated runs", before == after)
         check("selected research context survives reload", page.evaluate("GIGResearchDesk.state().objective") == EQUITY[1])
+        # Approve positioning separately after the two UCI investigations have finished.
+        position = next(row for row in data["director"]["objectives"] if row["objective_id"] == POSITIONING_OBJECTIVE)
+        check("the CFTC study requires independent approval", position["status"] == "NOT_APPROVED"
+              and position["dataset_id"] == "cftc-tff-sp500-emini-2023"
+              and position["method"] == "purged-long-share-persistence-mae")
+        page.locator("#director-objective-select").select_option(POSITIONING_OBJECTIVE)
+        page.locator("#director-approve").click()
+        page.wait_for_function("(id) => GIGObservatory.state().director.objectives.find(r=>r.objective_id === id)?.status === 'APPROVED'", arg=POSITIONING_OBJECTIVE)
+        check("positioning approval leaves compute paused", page.evaluate("GIGObservatory.state().scheduler_state.desired === 'PAUSED' && GIGObservatory.state().run_count === 5"))
+        page.locator("#scheduler-resume").click()
+        page.wait_for_function("GIGObservatory.state().run_count === 6 && GIGObservatory.state().scheduler_state.desired === 'PAUSED'", timeout=45000)
+        saved = next(run for run in page.evaluate("GIGObservatory.state().runs") if run["hypothesis_id"] == POSITIONING_HYPOTHESIS)
+        study = saved["report"]
+        metrics = study["metrics"]
+        check("held-out positioning errors refer to historical aggregate positions",
+              study["classification"] == "HISTORICAL" and study["dataset"]["id"] == position["dataset_id"]
+              and metrics["lower_score_is_better"] and all(math.isfinite(metrics[k]) and metrics[k] >= 0
+                  for k in ("model_mean_score", "baseline_mean_score")))
+        check("CFTC findings retain their uncertainty and trading boundaries",
+              study["verdict"] == "INCONCLUSIVE" and study["economic_claim"] == "NONE"
+              and study["allocation_eligibility"] == "UNAVAILABLE" and study["total_return"] is None
+              and study["models_promoted"] == study["orders_submitted"] == 0)
+        page.locator("#observatory-filter").fill(POSITIONING_HYPOTHESIS)
+        page.locator("#observatory-history button").click()
+        finding_text = page.locator("#observatory-finding").inner_text()
+        check("Laboratory shows the saved positioning scores and units", metrics["score_name"] in finding_text
+              and metrics["score_units"] in finding_text and "Training-only baseline" in finding_text)
+        page.locator(".observatory-laboratory").screenshot(path=str(args.evidence_dir / "cftc-positioning-study.png"))
+        screenshots.append("cftc-positioning-study.png")
+        page.reload(wait_until="networkidle")
+        page.wait_for_function("GIGObservatory.state()?.run_count === 6")
+        restored = [run for run in page.evaluate("GIGObservatory.state().runs") if run["hypothesis_id"] == POSITIONING_HYPOTHESIS]
+        check("the saved CFTC study retains its run and evidence hash after reload",
+              len(restored) == 1 and restored[0]["run_id"] == saved["run_id"]
+              and restored[0]["report"]["result_hash"] == study["result_hash"])
         page.locator('#section-nav a[href="#market-flow"]').click()
         page.wait_for_selector("#flow-positioning-cursor")
         page.locator("#flow-positioning-market").select_option("equity-index")
@@ -161,7 +201,7 @@ def main() -> int:
         page.unroute("**/api/v1/research-org/status")
         page.evaluate("GIGResearchDesk.reload()")
         page.wait_for_selector(".research-agenda-choice")
-        check("research memory recovers without automatic approval", page.locator(".research-agenda-choice").count() == 5)
+        check("research memory recovers without automatic approval", page.locator(".research-agenda-choice").count() == 6)
         actual = page.request.get(url + "/api/v1/research-org/status").json()
         hostile = "<img src=x onerror=window.GIGResearchInjection=true>"
         actual["data"]["director"]["objectives"][0]["question"] = hostile
