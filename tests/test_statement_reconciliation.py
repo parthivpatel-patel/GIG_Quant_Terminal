@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 from gig.service.contracts import EnvelopeSchema
 from gig.service.funded_workspace import FundedWorkspace
@@ -65,6 +66,43 @@ class StatementReconciliationTests(unittest.TestCase):
         path = self.base/"funded-account/oms.sqlite"
         with sqlite3.connect(path.as_uri()+"?mode=ro", uri=True) as db:
             return hashlib.sha256("\n".join(db.iterdump()).encode()).hexdigest()
+
+    def test_supplied_optional_balances_and_settled_positions_affect_verdict(self):
+        for field, value, expected in (
+            ("dividend_income", "0.01", "DISCREPANCY"),
+            ("dividend_receivable", "12", "DISCREPANCY"),
+            ("settled_cash", "899.800001", "DISCREPANCY"),
+            ("unsettled_buy_payables", "4", "DISCREPANCY"),
+            ("unsettled_cash", "0", "UNKNOWN"),
+            ("settled_cash", None, "UNKNOWN"),
+            ("settled_cash", "899.800", "MATCH"),
+        ):
+            with self.subTest(field=field, value=value):
+                fixture = supplied_statement(statement_id=f"{field}-{value}")
+                fixture["balances"][field] = value
+                doc = self.workspace.run(self.request(fixture)).to_dict()["data"]
+                self.assertEqual(doc["reconciliation_state"], expected)
+                reopened = StatementWorkspace(self.base)
+                self.assertEqual(reopened.load(doc["report_id"])["rows"], doc["rows"])
+        fixture = supplied_statement(statement_id="bad-settled", settled_trade_positions={"SYN101": "1"})
+        data = self.workspace.run(self.request(fixture)).to_dict()["data"]
+        self.assertEqual(data["reconciliation_state"], "DISCREPANCY")
+
+    def test_legacy_statement_replays_at_its_original_version(self):
+        from gig.service.statement_workspace import VERSION
+
+        fixture = supplied_statement()
+        fixture["balances"]["dividend_income"] = "89"
+        request = self.request(fixture)
+        compare = self.workspace._compare
+        with patch.object(self.workspace, "_compare", side_effect=lambda *args: compare(*args, version=VERSION)):
+            old = self.workspace.run(request).to_dict()
+        reopened = StatementWorkspace(self.base)
+        current = reopened.run(request).to_dict()
+        self.assertEqual(old["data"]["reconciliation_state"], "MATCH")
+        self.assertEqual(current["data"]["reconciliation_state"], "DISCREPANCY")
+        self.assertNotEqual(old["data"]["report_id"], current["data"]["report_id"])
+        self.assertEqual(reopened.replay({"report_id": old["data"]["report_id"]}).to_dict(), old)
 
     def test_literal_independent_cash_positions_orders_and_fills_match_without_vendor_claim(self):
         before = self.oms_hash()

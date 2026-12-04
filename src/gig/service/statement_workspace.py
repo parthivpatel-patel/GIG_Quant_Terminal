@@ -20,6 +20,7 @@ from gig.service.workspace import TerminalWorkspace, _age, _fields, _text
 from gig.timestamps import aware_timestamp
 
 VERSION = "independent-offline-statement-v1"
+REPORT_VERSION = "independent-offline-statement-v2"
 BALANCES = {"cash", "nav", "realized_gross_pnl", "unrealized_pnl", "fees", "reserved_cash", "available_cash"}
 LIFECYCLE_BALANCES = {"settled_cash", "unsettled_sale_receivables", "unsettled_buy_payables", "dividend_income", "dividend_receivable", "unsettled_cash"}
 POSITION = {"instrument_id", "kind", "currency", "multiplier", "quantity", "cost_basis", "market_value", "unrealized_pnl"}
@@ -201,11 +202,14 @@ class StatementWorkspace:
         return body
 
     @staticmethod
-    def _compare(statement, snapshot, request):
+    def _compare(statement, snapshot, request, *, version=REPORT_VERSION):
         findings = []
+        checked_balances = set()
         def finding(code, path, expected=None, observed=None, severity="DISCREPANCY"):
             findings.append({"code": code, "path": path, "expected": expected, "observed": observed, "severity": severity})
         def compare(path, expected, observed):
+            if path.startswith("balances."):
+                checked_balances.add(path.removeprefix("balances."))
             if expected is None or observed is None:
                 finding("VALUE_UNKNOWN", path, expected, observed, "UNKNOWN")
             elif isinstance(expected, bool) or isinstance(observed, bool):
@@ -331,10 +335,22 @@ class StatementWorkspace:
                         [{"instrument_id": k, "quantity": v} for k, v in statement["settled_trade_positions"].items()], "instrument_id", {"quantity"})
         elif statement.get("trade_settlements"):
             records("trade_settlements", snapshot.get("trade_settlements", []), statement["trade_settlements"], "execution_id", {"execution_id", "settlement_at"})
+        if version == REPORT_VERSION:
+            for key in sorted(statement["balances"].keys() - checked_balances):
+                compare("balances."+key, account.get(key), statement["balances"][key])
+            if policy == "IMMEDIATE" and "settled_trade_positions" in statement:
+                expected = account.get("settled_trade_positions")
+                if isinstance(expected, dict):
+                    records("settled_trade_positions",
+                            [{"instrument_id": k, "quantity": v} for k, v in expected.items()],
+                            [{"instrument_id": k, "quantity": v} for k, v in statement["settled_trade_positions"].items()],
+                            "instrument_id", {"quantity"})
+                else:
+                    finding("SETTLED_POSITION_COVERAGE_UNKNOWN", "settled_trade_positions", severity="UNKNOWN")
         discrepancy_count = sum(row["severity"] == "DISCREPANCY" for row in findings)
         unknown_count = sum(row["severity"] == "UNKNOWN" for row in findings)
         state = "UNKNOWN" if not timing_ok else "DISCREPANCY" if discrepancy_count else "UNKNOWN" if unknown_count else "MATCH"
-        return {"schema_version": VERSION, "request": request, "as_of": request["now"], "source": statement["source"],
+        return {"schema_version": version, "request": request, "as_of": request["now"], "source": statement["source"],
             "statement_id": statement["statement_id"], "statement_hash": request["statement_hash"], "snapshot_id": request["snapshot_id"],
             "engine_source_identity": snapshot["source_identity"], "engine_as_of": snapshot["as_of"], "statement_observed_at": statement["observed_at"],
             "reconciliation_state": state, "fixture_match": state == "MATCH", "external_reconciled": False,
@@ -355,7 +371,7 @@ class StatementWorkspace:
     def _contract(document, state=State.AVAILABLE):
         return Contract.admit(state, {"title": "Independent supplied statement comparison", **document} if state in {State.AVAILABLE, State.STALE} else None,
             source=document["source"], classification="SYNTHETIC", as_of=document["as_of"], scope="workspace.statement-reconciliation",
-            source_identity=document["statement_hash"], model_identity=document["report_id"], model_version=VERSION,
+            source_identity=document["statement_hash"], model_identity=document["report_id"], model_version=document["schema_version"],
             evidence_state="INDEPENDENTLY_SUPPLIED_OFFLINE_FIXTURE_NOT_BROKER_OBSERVED", readiness="RESEARCH_ONLY")
 
     def run(self, payload: dict[str, Any]) -> Contract:
@@ -396,7 +412,7 @@ class StatementWorkspace:
         identity = _identity(report_id)
         wire = self._path("reports/"+identity+".json").read_bytes()
         body = loads(wire)
-        if _hash(body) != identity or body.get("schema_version") != VERSION or dumps(body).encode() != wire:
+        if _hash(body) != identity or body.get("schema_version") not in (VERSION, REPORT_VERSION) or dumps(body).encode() != wire:
             raise ValueError("statement report integrity failure")
         with sqlite3.connect(self._path("reports.sqlite").as_uri()+"?mode=ro", uri=True) as db:
             entry = db.execute("SELECT as_of FROM reports WHERE report_id=?", (identity,)).fetchone()
@@ -404,7 +420,7 @@ class StatementWorkspace:
             raise ValueError("statement report index differs from immutable evidence")
         statement = self._statement(body["statement_hash"])
         snapshot = FundedWorkspace(self.base_dir).load(body["snapshot_id"])
-        if self._compare(statement, snapshot, body["request"]) != body:
+        if self._compare(statement, snapshot, body["request"], version=body["schema_version"]) != body:
             raise ValueError("statement deterministic replay differs")
         return {**body, "report_id": identity}
 
