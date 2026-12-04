@@ -493,6 +493,16 @@ class ResearchScreenWorkspace:
         ids = fields["signal_ids"]
         if not isinstance(ids, list) or not 2 <= len(ids) <= 32 or len(set(ids)) != len(ids):
             raise ValueError("monitor requires two to thirty-two distinct signal identities")
+        if "now" in fields:
+            cutoff = aware_timestamp(fields["now"])
+            try:
+                ids = [identity for identity in ids if aware_timestamp(self.signals.load(identity)["as_of"]) <= cutoff]
+            except FileNotFoundError:
+                ids = []
+            if not ids:
+                return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-screen",
+                                      classification="UNAVAILABLE", scope="workspace.research-screen",
+                                      error=public_error("DATA_UNAVAILABLE"))
         screens: list[dict[str, Any]] = []
         previous_id: str | None = None
         for signal_id in ids:

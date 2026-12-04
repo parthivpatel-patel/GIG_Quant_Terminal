@@ -940,7 +940,7 @@
   delete examples["workspace-allocate-screen"].run_id;
   examples["workspace-research-strategy"] = { ...examples["workspace-allocate-screen"], operation: "simulate", fill: true };
   examples["workspace-research-size"] = { operation: "size", screen_id: "0".repeat(64), now: pipelineStamp(79), portfolio_notional: "100000", max_name_notional: "25000", lot_size: 1, max_age_seconds: 86400, target_volatility: "0.15", max_expected_shortfall: "0.05", max_adv_participation: "0.1", adv_lookback_bars: 20, previous_size_id: "0".repeat(64), max_size_turnover: "0.2", annualization: 252 , findings_id: "0".repeat(64), calculator_record_id: "0".repeat(64) };
-  examples["workspace-research-cycle"] = { ...examples["workspace-allocate-screen"], cap_to_size: true, operation: "cycle", run_ids: ["0".repeat(64)], lookback: 20, min_ic_observations: 5, buy_threshold: .25, sell_threshold: -.25, portfolio_notional: "100000", max_name_notional: "25000", vol_scale: "1", estimate_cost: true, spread_bps: "4", impact_eta: "0.10", adv_lookback_bars: 20, fill: true };
+  examples["workspace-research-cycle"] = { ...examples["workspace-allocate-screen"], operation: "cycle", run_ids: ["0".repeat(64)], lookback: 20, min_ic_observations: 5, buy_threshold: .25, sell_threshold: -.25, portfolio_notional: "100000", max_name_notional: "25000", vol_scale: "1", estimate_cost: true, spread_bps: "4", impact_eta: "0.10", adv_lookback_bars: 20, fill: true };
   delete examples["workspace-research-cycle"].screen_id;
   examples["workspace-strategy-replay"] = { operation: "replay", strategy_id: "0".repeat(64) };
   examples["workspace-size-replay"] = { operation: "size-replay", size_id: "0".repeat(64) };
@@ -1231,7 +1231,7 @@
       "workspace-research-strategy": "Allocate from a research screen, prepare offline intents, and optionally fill at reference prices in the offline OMS. Broker stays off; trading stays unapproved.",
       "workspace-research-size": "Convert screen research weights into capped lot sizes using admitted marks. Optional target_volatility and max_expected_shortfall scale notionals from the saved return panel. Optional calculator_record_id overlays risk-parity / HRP / max-div weights. No OMS prepare or broker order.",
       "workspace-size-from-rebalance": "Materialize a cost or factor rebalance proposal into a chained size book (provide rebalance_id or factor_rebalance_id). Enables later TCA and factor exposure on the gated book. Research-only.",
-      "workspace-research-cycle": "Discover from saved model runs, size positions and simulate offline. With cap_to_size enabled, allocation uses the saved size as a directional quantity ceiling before checking risk and costs.",
+      "workspace-research-cycle": "Discover from saved model runs, size positions and simulate offline. Allocation enforces saved size, cost and volatility proposals before offline preparation. A fully clipped book can finish with zero orders.",
       "workspace-strategy-replay": "Reload a saved offline strategy simulation. No new orders are created.",
       "workspace-size-replay": "Reload saved research position sizes by identity. Replay does not approve trading.",
       "workspace-cycle-replay": "Reload a saved research opportunity cycle by identity. Replay does not approve trading.",
@@ -1252,7 +1252,7 @@
       "workspace-factor-exposure-replay": "Replay a saved factor exposure attribution.",
       "workspace-research-factor-rebalance": "Propose KEEP/SHRINK actions that scale a sized book until PCA ex-ante vol ≤ max_ex_ante_vol. Advisory; sized books are not rewritten. Research-only.",
       "workspace-factor-rebalance-replay": "Replay a saved factor shrink-to-vol proposal.",
-      "workspace-research-factor-attribution": "Walk forward returns after a size decision and split path PnL into PCA systematic vs specific contributions. Research-only.",
+      "workspace-research-factor-attribution": "Fit PCA on the saved decision panel. Supply outcome_dataset_id from a later matching panel to attribute observed forward returns as of the evaluation clock.",
       "workspace-factor-attribution-replay": "Replay a saved factor path attribution.",
       "workspace-research-pairs": "Project saved statistical-arbitrage pair weights into a research buy/hold/sell screen.",
       "workspace-research-signals-pairs": "Center latest AVAILABLE pair proposal weights into unapproved research scores.",
