@@ -8,6 +8,8 @@ connectivity or trading approval.
 from __future__ import annotations
 
 import hashlib
+import sqlite3
+from contextlib import closing
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
@@ -1265,16 +1267,36 @@ class ResearchStrategyWorkspace:
         If ``now`` is before ``next_due``, returns STALE without executing.
         After ``max_ticks``, further ticks are UNAVAILABLE.
         """
-        from datetime import timedelta
-
         fields = _fields(payload, {"schedule_id", "now"}, {"schedule_id", "now"})
+        identity = sha256(fields["schedule_id"])
+        clock = aware_timestamp(fields["now"])
         try:
-            plan = self.load_schedule_state(fields["schedule_id"])
+            self.load_schedule(identity)
         except FileNotFoundError:
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
                                   classification="UNAVAILABLE", scope="workspace.research-strategy",
                                   error=public_error("DATA_UNAVAILABLE"))
-        clock = aware_timestamp(fields["now"])
+        journal = self._path("schedules/" + identity + ".sqlite")
+        with closing(sqlite3.connect(journal, timeout=0)) as connection, connection:
+            try:
+                connection.execute("CREATE TABLE IF NOT EXISTS progress (id INTEGER PRIMARY KEY CHECK(id=1), pointer BLOB NOT NULL)")
+                connection.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError as exc:
+                if (getattr(exc, "sqlite_errorcode", 0) & 255) != sqlite3.SQLITE_BUSY:
+                    raise
+                return self._uncertain_tick(identity, clock, "SCHEDULE_TICK_IN_PROGRESS")
+            return self._tick_locked(self.load_schedule_state(identity), clock, connection)
+
+    @staticmethod
+    def _uncertain_tick(identity: str, clock: pd.Timestamp, reason: str) -> Contract:
+        return Contract.admit(State.UNKNOWN, None, source="persisted-research-strategy",
+                              classification="UNKNOWN", as_of=clock.isoformat(),
+                              scope="workspace.research-strategy", model_identity=identity,
+                              model_version=TICK, evidence_state=reason, readiness="RESEARCH_ONLY")
+
+    def _tick_locked(self, plan: dict[str, Any], clock: pd.Timestamp, connection: sqlite3.Connection) -> Contract:
+        from datetime import timedelta
+
         due = aware_timestamp(plan["next_due"])
         if int(plan["ticks_completed"]) >= int(plan["max_ticks"]):
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
@@ -1340,15 +1362,45 @@ class ResearchStrategyWorkspace:
                 evidence_state="HASH_VERIFIED_RESEARCH_STRATEGY_SCHEDULE_TICK",
                 readiness="RESEARCH_ONLY",
             )
+        # The database write lock serializes callers. The immutable start marker
+        # survives a process death before SQLite can commit the progress pointer.
+        sequence = int(plan["ticks_completed"]) + 1
+        stem = f"schedule-attempts/{plan['schedule_id']}/{sequence}"
+        intent = self._path(stem + ".intent.json")
+        receipt = self._path(stem + ".result.json")
+        if intent.is_file():
+            started = loads(intent.read_bytes())
+            if started["schedule_id"] != plan["schedule_id"] or started["sequence"] != sequence:
+                raise ValueError("schedule attempt identity mismatch")
+            original_clock = aware_timestamp(started["as_of"])
+            if clock < original_clock:
+                return self._uncertain_tick(plan["schedule_id"], clock, "SCHEDULE_ATTEMPT_POSTDATES_REQUEST")
+            clock = original_clock
+            if plan["action"] == "cycle" and not receipt.is_file():
+                return self._uncertain_tick(plan["schedule_id"], clock, "OFFLINE_CYCLE_RECONCILIATION_REQUIRED")
+        else:
+            started = {"schedule_id": plan["schedule_id"], "sequence": sequence, "as_of": clock.isoformat()}
+            write_immutable(intent, dumps(started).encode())
         request = {**plan["request"], "now": clock.isoformat()}
-        # Chain the prior tick size so later cycles/watches measure turnover and delta TCA.
         if "previous_size_id" not in request and plan.get("last_size_id"):
             request["previous_size_id"] = plan["last_size_id"]
-        if plan["action"] == "cycle":
-            executed = self.cycle(request).to_dict()
+        if receipt.is_file():
+            saved = loads(receipt.read_bytes())
+            if saved["attempt"] != started:
+                raise ValueError("schedule receipt differs from the pending attempt")
+            if plan["action"] == "cycle":
+                result_contract = self.replay_cycle({"cycle_id": saved["result_id"]})
+            else:
+                result_contract = self.replay_watch({"watch_id": saved["result_id"]})
+            if result_contract.to_dict()["state"] != State.AVAILABLE.value:
+                return self._uncertain_tick(plan["schedule_id"], clock, "SCHEDULE_RESULT_UNAVAILABLE")
         else:
-            executed = self.watch(request).to_dict()
+            result_contract = self.cycle(request) if plan["action"] == "cycle" else self.watch(request)
+        executed = result_contract.to_dict()
         if executed["state"] != State.AVAILABLE.value or not isinstance(executed.get("data"), dict):
+            # A normal non-admission may be retried with newly available data.
+            # An interrupted/raised offline action retains its uncertainty fence.
+            intent.unlink()
             return Contract.admit(executed["state"], executed.get("data"),
                                   source="persisted-research-strategy",
                                   classification=executed["provenance"]["classification"],
@@ -1357,6 +1409,7 @@ class ResearchStrategyWorkspace:
                                   error=executed.get("error"),
                                   readiness="RESEARCH_ONLY")
         result = executed["data"]
+        write_immutable(receipt, dumps({"attempt": started, "result_id": result[plan["action"] + "_id"]}).encode())
         completed = int(plan["ticks_completed"]) + 1
         next_due = (clock + timedelta(seconds=int(plan["cadence_seconds"]))).isoformat()
         exit_eval_id = None
@@ -1545,7 +1598,7 @@ class ResearchStrategyWorkspace:
         document = {**body, "tick_id": identity}
         self._path("schedule-ticks").mkdir(parents=True, exist_ok=True)
         write_immutable(self._path("schedule-ticks/" + identity + ".json"), dumps(document).encode())
-        # Advance mutable schedule bookkeeping in a companion pointer file.
+        # Commit progress after the durable result and tick receipt exist.
         pointer = {
             "schedule_id": plan["schedule_id"],
             "ticks_completed": completed,
@@ -1570,8 +1623,8 @@ class ResearchStrategyWorkspace:
             "factor_breaches": factor_breaches if factor_breached else plan.get("factor_breaches") or [],
             "invalidation_id": invalidation_id if invalidation_id is not None else plan.get("invalidation_id"),
         }
-        pointer_path = self._path("schedules/" + plan["schedule_id"] + ".pointer.json")
-        pointer_path.write_bytes(dumps(pointer).encode())
+        wire = dumps({"pointer": pointer, "sha256": _hash(pointer)}).encode()
+        connection.execute("INSERT OR REPLACE INTO progress (id, pointer) VALUES (1, ?)", (wire,))
         return self._contract(document, title="Unapproved research strategy schedule tick",
                               model_version=TICK,
                               evidence="HASH_VERIFIED_RESEARCH_STRATEGY_SCHEDULE_TICK",
@@ -1580,10 +1633,29 @@ class ResearchStrategyWorkspace:
     def load_schedule_state(self, schedule_id: str) -> dict[str, Any]:
         plan = self.load_schedule(schedule_id)
         pointer_path = self._path("schedules/" + plan["schedule_id"] + ".pointer.json")
-        if pointer_path.is_file():
+        journal = self._path("schedules/" + plan["schedule_id"] + ".sqlite")
+        pointer = None
+        if journal.is_file():
+            with closing(sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True)) as reader:
+                if reader.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='progress'").fetchone():
+                    row = reader.execute("SELECT pointer FROM progress WHERE id=1").fetchone()
+                    if row:
+                        stored = loads(bytes(row[0]))
+                        pointer = stored["pointer"]
+                        if _hash(pointer) != stored["sha256"]:
+                            raise ValueError("schedule progress checksum mismatch")
+        if pointer is None and pointer_path.is_file():
             pointer = loads(pointer_path.read_bytes())
+        if pointer is not None:
             if pointer.get("schedule_id") != plan["schedule_id"]:
                 raise ValueError("schedule pointer integrity mismatch")
+            tick_id = sha256(pointer["last_tick_id"])
+            tick = loads(self._path("schedule-ticks/" + tick_id + ".json").read_bytes())
+            evidence = {key: value for key, value in tick.items() if key != "tick_id"}
+            if (tick.get("tick_id") != tick_id or _hash(evidence) != tick_id
+                    or tick["schedule_id"] != plan["schedule_id"] or tick["tick_index"] != pointer["ticks_completed"]
+                    or tick["next_due"] != pointer["next_due"]):
+                raise ValueError("schedule progress differs from its saved tick")
             return {**plan, "ticks_completed": pointer["ticks_completed"],
                     "next_due": pointer["next_due"], "last_tick_id": pointer.get("last_tick_id"),
                     "last_size_id": pointer.get("last_size_id"),
