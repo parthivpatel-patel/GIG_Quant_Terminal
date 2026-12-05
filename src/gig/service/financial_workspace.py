@@ -14,6 +14,7 @@ from gig.service.serialization import public_error
 from gig.service.workspace import TerminalWorkspace, _fields
 
 RESEARCH = {
+    "xbrl-period-change": ({"base_record_id", "comparison_record_id", "base_context_id", "comparison_context_id", "as_of"}, set(), "Adjacent-period XBRL declaration changes"),
     "xbrl-compare": ({"base_record_id", "comparison_record_id"}, set(), "Same-period XBRL declaration differences"),
     "xbrl-instance": ({"document_id"}, set(), "Standalone XBRL declarations; not verified financial facts"),
     "statements": ({"document_id"}, set(), "Cited statement line items; parsed mentions, not verified facts"),
@@ -121,6 +122,11 @@ class FinancialIntelligenceWorkspace:
                 from gig.financial_intelligence.xbrl import instance
 
                 data = instance(self.corpus, payload["document_id"])
+            elif operation == "xbrl-period-change":
+                from gig.financial_intelligence.xbrl import compare_periods
+
+                data = compare_periods(self.corpus, payload["base_record_id"], payload["comparison_record_id"],
+                                       payload["base_context_id"], payload["comparison_context_id"], payload["as_of"])
             elif operation == "xbrl-compare":
                 from gig.financial_intelligence.xbrl import compare_instances
 

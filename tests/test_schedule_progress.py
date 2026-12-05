@@ -147,3 +147,92 @@ def test_batch_isolates_one_rejected_plan_and_retains_its_execution_fence(tmp_pa
     restarted = ResearchStrategyWorkspace(tmp_path)
     batch = restarted.tick_due_schedules({"now": ready["now"]}).to_dict()["data"]
     assert batch["ticks"][0]["evidence_state"] == "OFFLINE_CYCLE_RECONCILIATION_REQUIRED"
+
+
+def test_inspection_keeps_unacknowledged_effects_fenced_after_death(tmp_path):
+    ws, request = _plan(tmp_path)
+    query = {"schedule_id": request["schedule_id"]}
+    before = ws.schedule_recovery(query).to_dict()["data"]
+    assert before["recovery_status"] == "NO_PENDING_MARKER"
+    assert not list(tmp_path.glob("research-strategies/schedules/*.sqlite"))
+    child = get_context("spawn").Process(target=_die_after_execution, args=(tmp_path, request))
+    child.start()
+    child.join(60)
+    try:
+        assert child.exitcode == 27
+    finally:
+        if child.is_alive():
+            child.terminate()
+            child.join()
+    restarted = ResearchStrategyWorkspace(tmp_path)
+    with patch.object(restarted, "cycle", side_effect=AssertionError("inspection would execute a cycle")):
+        result = restarted.schedule_recovery(query).to_dict()["data"]
+        assert result["recovery_status"] == "CYCLE_EFFECTS_UNCONFIRMED" and result["committed_ticks"] == 0
+        assert result["writer_liveness"] == "UNKNOWN" and result["oms_effects_reconciled"] is False
+        assert result["receipt_present"] is False and result["trading_approved"] is False
+        assert restarted.tick_schedule(request).to_dict()["provenance"]["evidence_state"] == "OFFLINE_CYCLE_RECONCILIATION_REQUIRED"
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_inspection_bound_or_legacy_receipt_replays_without_replacing_evidence(tmp_path, legacy):
+    from gig.service.serialization import dumps, loads
+
+    ws, request = _plan(tmp_path)
+    query = {"schedule_id": request["schedule_id"]}
+    def stop(path, payload):
+        if path.parent.name == "schedule-ticks":
+            raise OSError("pending")
+        return write_immutable(path, payload)
+    with patch("gig.service.research_strategy.write_immutable", side_effect=stop), pytest.raises(OSError):
+        ws.tick_schedule(request)
+    folder = ws._path("schedule-attempts/" + request["schedule_id"])
+    receipt, intent = folder / "1.result.json", folder / "1.intent.json"
+    if legacy:
+        old = loads(receipt.read_bytes())
+        del old["binding_sha256"], old["attempt"]["version"]
+        receipt.write_bytes(dumps(old).encode())
+        intent.write_bytes(dumps(old["attempt"]).encode())
+    saved = receipt.read_bytes()
+    if not legacy:
+        broken = loads(saved)
+        broken["result_id"] = "0" * 64
+        receipt.write_bytes(dumps(broken).encode())
+        with pytest.raises(ValueError, match="binding"):
+            ws.schedule_recovery(query)
+        with pytest.raises(ValueError, match="binding"):
+            ws.tick_schedule(request)
+        receipt.write_bytes(saved)
+    status = ws.schedule_recovery(query).to_dict()["data"]
+    assert status["recovery_status"] == "RESULT_VERIFIED_PROGRESS_PENDING" and status["committed_ticks"] == 0
+    assert status["receipt_integrity"] == ("LEGACY_RECEIPT" if legacy else "ATTEMPT_RESULT_DIGEST_VERIFIED")
+    with patch.object(ws, "cycle", side_effect=AssertionError("duplicate action")):
+        tick = ws.tick_schedule(request).to_dict()["data"]
+    assert receipt.read_bytes() == saved and tick["cycle_id"] == status["result_id"]
+    settled = ws.schedule_recovery(query).to_dict()["data"]
+    assert settled["committed_ticks"] == 1 and settled["last_committed_tick_id"] == tick["tick_id"]
+
+
+def test_orphan_receipt_rejected_before_writing_intent_or_running_action(tmp_path):
+    ws, request = _plan(tmp_path)
+    folder = ws._path("schedule-attempts/" + request["schedule_id"])
+    folder.mkdir(parents=True)
+    (folder / "1.result.json").write_bytes(b"{}")
+    with patch.object(ws, "cycle", side_effect=AssertionError("must not run")):
+        with pytest.raises(ValueError, match="lacks its start marker"):
+            ws.tick_schedule(request)
+        with pytest.raises(ValueError, match="lacks its start marker"):
+            ws.schedule_recovery({"schedule_id": request["schedule_id"]})
+    assert not (folder / "1.intent.json").exists()
+
+
+def test_progress_index_prevents_restarting_exhausted_schedule_without_pointer(tmp_path):
+    ws, request = _plan(tmp_path)
+    ws.tick_schedule(request)
+    path = ws._path("schedules/" + request["schedule_id"] + ".sqlite")
+    with sqlite3.connect(path) as db:
+        db.execute("DELETE FROM progress")
+    with patch.object(ws, "cycle", side_effect=AssertionError("would replay completed cycle")):
+        with pytest.raises(ValueError, match="committed tick index"):
+            ws.tick_schedule(request)
+        with pytest.raises(ValueError, match="committed tick index"):
+            ws.schedule_recovery({"schedule_id": request["schedule_id"]})

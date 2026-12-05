@@ -2,6 +2,12 @@
   "cftc-positioning.png": "182afa266b6d339fc2b1c40d060c2c096be35eb3cca39c6d5fb3eda82960edb7",
   "cost-evidence.png": "dc9c1cbc0e619708ad69ba5d11d04c08aeaa9180e8a331300492524b45866ecd",
   "director-checks.json": "b1cc62810a3003ed4de82825d1a21fe8c0684c3e9b256ca5d1bacf51aaffa91d",
+  "engine-book-browser.json": "6eac1cb7de57e551df45420ac387013c6857a50239a3233e658389c1a39c0e68",
+  "engine-book-comparison-browser.json": "fff7d8f85d40dcc81ef5ebd09c8d8ce8a930e9e6395163acf319ca8f47076532",
+  "engine-book-comparison.png": "bdfbc9f0d881c1f67d881244ecb2f74a81cf3db4db9ecb8f2415bed1fb7fb775",
+  "engine-book-metrics.png": "b264e0db3a983beb7b761d68d33a6ff84aeaccaf0a40bec501dda146c83765e5",
+  "engine-native-book-comparison.json": "ba2e4bcd70eeb14a65aacca3d3db41e541de66a33db2010cab585a3430ad4897",
+  "engine-native-interchange.json": "386aff07f29689b16cacebf196d751a1f4f240faecc09186335606b617667537",
   "ensemble-budget-checks.json": "ba6e9f6c2f9f4d81a42ae26bce3ba21621fa333996d9f20b5b7bc390d887b16f",
   "execution-benchmark-checks.json": "9d223c305a0d0eb3f4c2850f455a57718c18e48b7c568223ca58e9d873d6ae8d",
   "financial-research.png": "44630bd0b9026a4441ea40b857b2099e3082bd132b2f681ec88ffa96aad27bad",
@@ -11,8 +17,12 @@
   "model-weight-budget.png": "972d86acf177c1262188637ac4ba03a923144a309ff150d0dd6647c592c10ee6",
   "paired-positioning-checks.json": "2dc2714fe1feca3bb92d1a09bd7bc84a85e633ca24683f968cde6b3f101548fb",
   "paired-positioning.png": "c3e13861899acf357a387d481e0019f8a44b7a93a8e10f60857ccb7dfd891426",
+  "schedule-recovery-browser.json": "9d309b1924c87cd20fadf6d9ab4de44c8ad89162bd61a87e4a07afb430ca48d6",
+  "schedule-recovery.png": "df203d8cc82c5d2f2ad4b418c6feb5b24c10bea3e902b23f23d4118b81b303bc",
   "scheduled-outcome-checks.json": "52b0a11f29fc7d1a1585b216abcca57a408c930ad2655a55cff3dd5cf17ba06f",
   "scheduled-outcomes.png": "ee141e3d7c03065aa6811602ebfeb73d580ffe5472b5b053cc2ad4cfc857eadc",
   "vertical-spreads.png": "774ada8e477ec52f9ecdb2b5d41f51ed583db57e421bde488cc80b91a160d28c",
-  "verticals-checks.json": "9ad0d5b7a58be0779dfad75baa689060d5e6e425dba1333121387ec462c3e24f"
+  "verticals-checks.json": "9ad0d5b7a58be0779dfad75baa689060d5e6e425dba1333121387ec462c3e24f",
+  "xbrl-period-browser.json": "ed2daffdd426e035e97feb9d38bbe701e0872a7e796d1ce73d85f792432956e3",
+  "xbrl-period-change.png": "7fb4c0a0d1730dcbccd512c9ec1b8584cec229a3ec9470f714d8aa73d170b09c"
 }
