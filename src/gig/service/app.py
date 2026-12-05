@@ -319,6 +319,15 @@ def create_app(cloud_limit: int = 220, cloud_ttl: float = 90.0, *, state_dir: Pa
         except (ValueError, TypeError, OverflowError):
             return failure("INVALID_REQUEST", 422)
 
+    @app.get("/api/v1/market-flow/paired-positioning", response_model=EnvelopeSchema)
+    def paired_market_positioning(report_through: str | None = Query(None, max_length=10),
+                                 as_of: str | None = Query(None, max_length=64)) -> Any:
+        from gig.service.positioning import co_positioning_contract
+        try:
+            return co_positioning_contract(report_through=report_through, as_of=as_of)
+        except (ValueError, TypeError, OverflowError):
+            return failure("INVALID_REQUEST", 422)
+
     @app.post("/api/v1/market-flow", response_model=EnvelopeSchema)
     async def market_flow_scenario(request: Request) -> Any:
         from gig.service.market_flow import market_flow_contract

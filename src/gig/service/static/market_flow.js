@@ -37,7 +37,7 @@
     const scope = node("div", "flow-market-scope");
     const scopeLabel = node("label", null, "Official reported market"); scopeLabel.htmlFor = "flow-positioning-market";
     const market = node("select"); market.id = "flow-positioning-market";
-    [["euro-fx", "Euro FX / currency futures"], ["equity-index", "E-mini S&P 500 / equity-index futures"]].forEach(([value, label]) => { const option = node("option", null, label); option.value = value; market.append(option); });
+    [["euro-fx", "Euro FX / currency futures"], ["equity-index", "E-mini S&P 500 / equity-index futures"], ["paired", "Compare Euro FX and E-mini S&P 500"]].forEach(([value, label]) => { const option = node("option", null, label); option.value = value; market.append(option); });
     market.addEventListener("change", () => { state.positionMarket = market.value; loadPositioning(); });
     scope.append(scopeLabel, market, node("p", "flow-note", "Distinct official contract identities. These reports describe weekly positions, not cash equities, transaction flow or options activity.")); positioning.append(scope);
     const status = node("p", "flow-note", "Loading admitted positioning evidence…"); status.id = "flow-positioning-status"; status.setAttribute("role", "status"); positioning.append(status);
@@ -176,10 +176,43 @@
       (row.categories || []).map((item) => [CATEGORY_NAMES[item.id] || item.id, num(item.long), num(item.short), num(item.net), percent(item.net_share_of_open_interest), num(item.weekly_net_change), item.prior_only_percentile === null ? "UNKNOWN / insufficient history" : percent(item.prior_only_percentile)]),
       `Reported positions at ${row.report_date} · contracts, not transaction flows`, "flow-positioning-table"));
   }
+  function renderPairedPositioning(content, data) {
+    const title = node("h4", null, "Positioning across two futures markets");
+    const scope = node("p", "flow-note", "Each net position is a share of its own market’s open interest. The gap is equity index minus Euro FX, in percentage points.");
+    const date = node("select"); date.id = "flow-paired-date";
+    const label = node("label", null, "Common report date"); label.htmlFor = date.id;
+    data.rows.forEach((row, index) => {
+      const option = node("option", null, row.report_date); option.value = String(index); date.append(option);
+    });
+    date.value = String(state.positionIndex);
+    const numeric = node("div"); numeric.id = "flow-paired-inspector";
+    const draw = () => {
+      state.positionIndex = Number(date.value);
+      const row = data.rows[state.positionIndex];
+      numeric.replaceChildren(table(["Trader category", "Euro FX net / OI", "E-mini net / OI", "Gap (pp)", "Paired weeks", "Change correlation"],
+        row.categories.map(item => [CATEGORY_NAMES[item.id], percent(item.euro_fx_net_share), percent(item.equity_index_net_share),
+          num(item.equity_minus_fx_percentage_points), item.paired_weekly_changes, num(item.change_correlation)]),
+        "Same-date aggregate reports · " + row.report_date, "flow-positioning-table"),
+        node("p", "flow-lineage", row.euro_fx_report_id + " · " + row.equity_index_report_id));
+    };
+    date.addEventListener("change", draw);
+    content.append(title, scope, label, date, numeric,
+      node("p", "flow-note", "Correlation uses consecutive weekly changes over 13 reporting weeks and requires eight paired changes. Missing weeks stay missing. Historical publication clocks are unknown."));
+    const evidence = node("details", "flow-paired-sources");
+    evidence.append(node("summary", null, "Inspect both CFTC sources"));
+    for (const [name, source] of Object.entries(data.sources)) {
+      const link = node("a", null, (name === "euro_fx" ? "Euro FX" : "E-mini S&P 500") + " · CFTC " + source.contract_market_code);
+      link.href = source.source_url; link.rel = "noopener noreferrer";
+      evidence.append(link, node("p", null, "Acquired " + source.acquired_at), node("code", null, "SHA-256 " + source.raw_sha256));
+    }
+    content.append(evidence);
+    draw();
+  }
   function renderPositioning() {
     const data = state.positioning, content = $("flow-positioning-content"); content.replaceChildren();
     if (!data || !Array.isArray(data.rows) || !data.rows.length) return;
     state.positionIndex = Math.max(0, Math.min(data.rows.length - 1, state.positionIndex));
+    if (state.positionMarket === "paired") { renderPairedPositioning(content, data); return; }
     const source = data.source || {}, instrument = data.instrument || {};
     const banner = node("div", "flow-positioning-identity");
     banner.append(node("strong", null, instrument.market_name || "CFTC reported instrument"), node("span", null, `Contract ${instrument.contract_market_code || "UNKNOWN"} / ${instrument.contract_units || "UNKNOWN units"}`), node("span", "flow-stale-tag", `${data.classification || "HISTORICAL"} · ${data.freshness?.state || "UNKNOWN"} for current use`)); content.append(banner);
@@ -203,12 +236,12 @@
     state.positioning = null; $("flow-positioning-content").replaceChildren();
     $("flow-positioning-status").textContent = "Loading saved official positioning evidence. No provider request is made by this page.";
     try {
-      const endpoint = state.positionMarket === "equity-index" ? "/api/v1/market-flow/equity-positioning" : "/api/v1/market-flow/positioning";
+      const endpoint = {"euro-fx": "/api/v1/market-flow/positioning", "equity-index": "/api/v1/market-flow/equity-positioning", paired: "/api/v1/market-flow/paired-positioning"}[state.positionMarket];
       const response = await fetch(endpoint, { headers: { Accept: "application/json" } });
       const payload = await response.json();
       if (!response.ok || !["AVAILABLE", "STALE"].includes(payload.state) || !payload.data || !Array.isArray(payload.data.rows) || !payload.data.rows.length) throw new Error("unavailable");
       state.positioning = payload.data; state.positionIndex = payload.data.rows.length - 1; renderPositioning();
-      $("flow-positioning-status").textContent = `${payload.data.rows.length} historical weekly reports · publication and revision clocks remain UNKNOWN · not current positions or observed trade flow`;
+      $("flow-positioning-status").textContent = `${payload.data.rows.length} historical weekly observations · STALE for current use · historical publication clocks unknown`;
     } catch {
       state.positioning = null; $("flow-positioning-content").replaceChildren();
       $("flow-positioning-status").textContent = "UNAVAILABLE · Verified positioning evidence could not be loaded. No positions or trades have been fabricated.";

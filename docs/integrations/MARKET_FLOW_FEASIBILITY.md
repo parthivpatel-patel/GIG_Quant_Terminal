@@ -86,3 +86,5 @@ options-print/OI entitlement gap or unknown congressional source eligibility.
 No options sweeps, dark-pool transactions, institutional prints or dealer gamma
 observations were manufactured. The existing authored options model remains
 separate, and all brokerage execution remains disabled.
+
+The paired positioning view uses the two pinned CFTC futures-only extracts. It matches observation dates and divides each category’s net contracts by that market’s own open interest. The 13-week change correlation requires at least eight paired consecutive-week changes. The optional knowledge cutoff must cover acquisition of both extracts. In the December 26, 2023 report, leveraged funds’ net shares were −0.60% in Euro FX and −16.47% in E-mini S&P 500. Their 13 paired weekly changes had a correlation of 0.340. These figures describe historical positions. [CFTC source and access terms](CFTC_POSITIONING.md)

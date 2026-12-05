@@ -163,3 +163,53 @@ def test_redirect_cannot_leave_approved_host():
                 'https://publicreporting.cftc.gov:9999/a', 'https://user@publicreporting.cftc.gov/a'):
         with pytest.raises(ValueError):
             redirect.redirect_request(None, None, 302, 'moved', {}, url)
+
+
+def test_paired_source_clocks_prefix_stability_and_independent_reference():
+    import numpy as np
+    import pandas as pd
+
+    from gig.data.equity_positioning import load_equity_positions
+    from gig.service.positioning import co_positioning_contract
+
+    result = co_positioning_contract().to_dict()
+    EnvelopeSchema.model_validate(result)
+    rows = result["data"]["rows"]
+    assert len(rows) == 52
+    assert not result["data"]["historical_knowledge_eligible"]
+    assert result["data"]["freshness"]["state"] == "STALE"
+    known = pd.Timestamp(result["data"]["revision_knowledge_time"])
+    assert co_positioning_contract(as_of=(known - pd.Timedelta(1, "ns")).isoformat()).to_dict()["state"] == "UNAVAILABLE"
+    assert co_positioning_contract(as_of=known.isoformat()).to_dict() == result
+    cutoff = rows[13]["report_date"]
+    assert co_positioning_contract(cutoff).to_dict()["data"]["rows"] == rows[:14]
+    assert co_positioning_contract("2022-12-31").to_dict()["state"] == "UNAVAILABLE"
+    fx, equity = cftc.load_positions()[1], load_equity_positions()[1]
+    fx_shares, equity_shares = (np.array([r["categories"][2]["net"] / r["open_interest"] for r in reports[-14:]])
+                                for reports in (fx, equity))
+    latest = rows[-1]["categories"][2]
+    assert latest["id"] == "leveraged_money"
+    assert latest["equity_minus_fx_percentage_points"] == pytest.approx(100*(equity_shares[-1]-fx_shares[-1]))
+    assert latest["change_correlation"] == pytest.approx(np.corrcoef(np.diff(fx_shares), np.diff(equity_shares))[0, 1])
+    assert rows[7]["categories"][2]["correlation_state"] == "UNKNOWN"
+    assert rows[8]["categories"][2]["paired_weekly_changes"] == 8
+    with patch("gig.service.positioning.load_equity_positions", side_effect=ValueError("corrupt source")):
+        assert co_positioning_contract().to_dict()["state"] == "UNAVAILABLE"
+
+
+def test_paired_windows_preserve_calendar_gaps_and_unknown_denominators():
+    from gig.data.equity_positioning import load_equity_positions
+    from gig.service.positioning import co_positioning_rows
+
+    fx, equity = cftc.load_positions()[1], load_equity_positions()[1]
+    gap = co_positioning_rows(fx, equity[:-3] + equity[-2:])
+    assert len(gap) == 51
+    assert gap[-1]["categories"][2]["paired_weekly_changes"] == 11
+    zero = co_positioning_rows(fx, [*equity[:-1], {**equity[-1], "open_interest": 0}])
+    assert zero[-1]["categories"][2]["equity_minus_fx_percentage_points"] is None
+    assert zero[-1]["categories"][2]["paired_weekly_changes"] == 12
+    neutral = copy.deepcopy(fx)
+    for r in neutral:
+        for cat in r["categories"]:
+            cat["net"] = 0
+    assert co_positioning_rows(neutral, equity)[-1]["categories"][2]["change_correlation"] is None
