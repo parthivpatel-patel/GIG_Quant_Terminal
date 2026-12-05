@@ -198,6 +198,24 @@ def main():
         status, checked_xbrl, _ = run("record-replay")
         check("comparison replays with identical cited declarations", status == 200 and checked_xbrl["data"]["rows"] == comparison["rows"]
               and checked_xbrl["data"]["record_id"] == comparison["record_id"] and select("xbrl-compare") == inputs)
+        later_xml = authored["text"].replace("2024-", "2025-").replace("1234.50", "1275.75")
+        status, later_doc, _ = run("xbrl-admit", {"source_id": "adjacent-xbrl", "text": later_xml})
+        status, later_report, _ = run("xbrl")
+        period_inputs = select("xbrl-period")
+        check("consecutive extractions hand off unambiguous duration contexts", status == 200
+              and period_inputs["base_record_id"] == second_xbrl["data"]["record_id"]
+              and period_inputs["comparison_record_id"] == later_report["data"]["record_id"]
+              and period_inputs["base_context_id"] == period_inputs["comparison_context_id"] == "c")
+        status, change, summary = run("xbrl-period")
+        period_change = change["data"]
+        check("cited calendar-period differences preserve negative and missing bases", status == 200
+              and period_change["comparable_count"] == 2 and "25.00" in summary
+              and "UNAVAILABLE_NONPOSITIVE_BASE" in summary and period_change["trading_approved"] is False)
+        page.locator("#analysis-summary").screenshot(path=str(args.evidence_dir / "xbrl-period-change.png"))
+        status, again, _ = run("record-replay")
+        check("period evidence reproduces against its original knowledge cutoff",
+              status == 200 and again["data"]["record_id"] == period_change["record_id"]
+              and again["data"]["rows"] == period_change["rows"])
         for theme in ("dark", "light"):
             page.evaluate("theme=>document.documentElement.dataset.theme=theme", arg=theme)
             if args.axe:

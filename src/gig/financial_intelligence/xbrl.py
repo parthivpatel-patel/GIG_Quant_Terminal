@@ -6,11 +6,13 @@ are retained; none of this establishes issuer identity or filing authenticity.
 """
 from __future__ import annotations
 
+import calendar
 import hashlib
 import re
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Context, Decimal, localcontext
+from fractions import Fraction
 from typing import Any
 from xml.parsers import expat
 
@@ -252,6 +254,24 @@ def _fact_groups(report: dict[str, Any]) -> dict[FactIdentity, list[dict[str, An
     return groups
 
 
+def _literal_change(concept, scheme, unit, left, right):
+    # All callers use a 53-digit context for the bounded 34-digit operands.
+    delta = None
+    if not left or not right:
+        state = "UNAVAILABLE_NO_MATCHING_DECLARATION"
+    elif not all(re.fullmatch(r"[A-Za-z][A-Za-z0-9+.-]*:[^\s]+", name)
+                 for name in (concept.partition("}")[0], scheme, unit.removeprefix("{").partition("}")[0])):
+        state = "UNAVAILABLE_NON_ABSOLUTE_IDENTITY_NAMESPACE"
+    elif len(left) != 1 or len(right) != 1:
+        state = "UNAVAILABLE_AMBIGUOUS_DECLARATIONS"
+    elif left[0]["decimal_value"] is None or right[0]["decimal_value"] is None:
+        state = "UNAVAILABLE_DECLARED_NIL"
+    else:
+        delta = format(Decimal(right[0]["decimal_value"]) - Decimal(left[0]["decimal_value"]), "f")
+        state = "AVAILABLE"
+    return delta, state
+
+
 def compare_instances(corpus: FinancialCorpus, base_record_id: str, comparison_record_id: str) -> dict[str, Any]:
     """Subtract unique, like-for-like literal declarations from two pinned XBRL records."""
     before = _saved_instance(corpus, base_record_id)
@@ -267,20 +287,8 @@ def compare_instances(corpus: FinancialCorpus, base_record_id: str, comparison_r
         for key in sorted(base.keys() | comparison.keys()):
             concept, scheme, entity, period, unit = key
             left, right = base.get(key, []), comparison.get(key, [])
-            delta = None
-            if not left or not right:
-                state = "UNAVAILABLE_NO_MATCHING_DECLARATION"
-            elif not all(re.fullmatch(r"[A-Za-z][A-Za-z0-9+.-]*:[^\s]+", name)
-                         for name in (concept.partition("}")[0], scheme, unit.removeprefix("{").partition("}")[0])):
-                state = "UNAVAILABLE_NON_ABSOLUTE_IDENTITY_NAMESPACE"
-            elif len(left) != 1 or len(right) != 1:
-                state = "UNAVAILABLE_AMBIGUOUS_DECLARATIONS"
-            elif left[0]["decimal_value"] is None or right[0]["decimal_value"] is None:
-                state = "UNAVAILABLE_DECLARED_NIL"
-            else:
-                delta = format(Decimal(right[0]["decimal_value"]) - Decimal(left[0]["decimal_value"]), "f")
-                state = "AVAILABLE"
-                comparable += 1
+            delta, state = _literal_change(concept, scheme, unit, left, right)
+            comparable += delta is not None
             rows.append({"concept": concept, "declared_scheme": scheme, "declared_entity": entity,
                          "period": dict(period), "unit": unit, "base": left, "comparison": right,
                          "delta": delta, "delta_state": state})
@@ -300,4 +308,77 @@ def compare_instances(corpus: FinancialCorpus, base_record_id: str, comparison_r
                             "Entity identity, taxonomy correspondence, source authenticity and restatement status are unverified.",
                             "Declared decimals describe source accuracy. Differences in reported literals do not establish significance.",
                             "Input order is selected by the caller. Local acquisition sets availability; reporting dates are descriptive."]}
+    return {**body, "record_id": digest(body)}
+
+
+def _calendar_span(context):
+    period = context["declaration"]["period"]
+    if period["kind"] != "DURATION":
+        raise ValueError("calendar-period comparison requires duration contexts")
+    start, end = date.fromisoformat(period["start_date"]), date.fromisoformat(period["end_date"])
+    if start.day != 1 or end.day != calendar.monthrange(end.year, end.month)[1]:
+        raise ValueError("comparison requires complete calendar months")
+    return start, end, 12 * (end.year - start.year) + end.month - start.month + 1
+
+
+def compare_periods(corpus: FinancialCorpus, base_record_id: str, comparison_record_id: str,
+                    base_context_id: str, comparison_context_id: str, as_of: str) -> dict[str, Any]:
+    """Compare consecutive declared durations known by the caller's cutoff."""
+    cutoff = aware_timestamp(as_of)
+    before = _saved_instance(corpus, base_record_id)
+    after = before if comparison_record_id == base_record_id else _saved_instance(corpus, comparison_record_id)
+    if any(aware_timestamp(report["known_at"]) > cutoff for report in (before, after)):
+        raise ValueError("XBRL declaration was unknown at the requested cutoff")
+    selected = []
+    groups = []
+    for report, context_id in ((before, base_context_id), (after, comparison_context_id)):
+        if not isinstance(context_id, str) or context_id not in report["contexts"]:
+            raise ValueError("select a declared XBRL context in each record")
+        context = report["contexts"][context_id]
+        selected.append(context)
+        target = context["declaration"]
+        # Equivalent context and unit aliases must remain in duplicate detection.
+        groups.append({(concept, unit): rows for (concept, scheme, entity, period, unit), rows
+                       in _fact_groups(report).items() if scheme == target["declared_scheme"]
+                       and entity == target["declared_entity"] and dict(period) == target["period"]})
+    first, second = (c["declaration"] for c in selected)
+    if any(first[key] != second[key] for key in ("declared_scheme", "declared_entity")):
+        raise ValueError("period comparisons require the same declared entity and scheme")
+    _, end, months = _calendar_span(selected[0])
+    next_start, next_end, next_months = _calendar_span(selected[1])
+    if any(period_end >= aware_timestamp(report["known_at"]).date()
+           for period_end, report in ((end, before), (next_end, after))):
+        raise ValueError("a duration must end before its declaration first became known locally, by UTC date")
+    if (next_start - end).days != 1 or months != next_months:
+        raise ValueError("select adjacent completed durations with the same number of calendar months")
+    rows = []
+    with localcontext(Context(prec=53)):
+        for concept, unit in sorted(groups[0].keys() | groups[1].keys()):
+            left, right = (group.get((concept, unit), []) for group in groups)
+            delta, state = _literal_change(concept, first["declared_scheme"], unit, left, right)
+            rate = None
+            rate_state = state
+            if delta is not None:
+                base = Decimal(left[0]["decimal_value"])
+                if base > 0:
+                    growth = Fraction(Decimal(delta)) / Fraction(base)
+                    rate = {"numerator": str(growth.numerator), "denominator": str(growth.denominator)}
+                    rate_state = "AVAILABLE"
+                else:
+                    rate_state = "UNAVAILABLE_NONPOSITIVE_BASE"
+            rows.append({"concept": concept, "unit": unit, "base": left, "comparison": right, "delta": delta,
+                         "delta_state": state, "relative_change": rate, "relative_change_state": rate_state})
+    count = sum(row["delta"] is not None for row in rows)
+    body = {"implementation": IMPLEMENTATION, "operation": "xbrl-period-change",
+            "comparison_protocol": "gig.xbrl-adjacent-calendar-periods.v1", "as_of": cutoff.isoformat(),
+            "base_record_id": base_record_id, "comparison_record_id": comparison_record_id,
+            "base_context_id": base_context_id, "comparison_context_id": comparison_context_id,
+            "contexts": selected, "calendar_months": months, "rows": rows, "comparable_count": count,
+            "comparison_state": "AVAILABLE" if count else "UNAVAILABLE_NO_COMPARABLE_DECLARATIONS",
+            "sources": [{k: r[k] for k in ("record_id", "document_id", "raw_sha256", "known_at", "classification")}
+                        for r in (before, after)],
+            "classification": "SYNTHETIC" if any(r["classification"] == "SYNTHETIC" for r in (before, after)) else "HISTORICAL",
+            "issuer_identity_state": "UNKNOWN", "financial_truth_state": "UNKNOWN", "filed_at": None,
+            "economic_significance_state": "UNKNOWN", "trading_approved": False, "certified": False,
+            "limitations": ["Calendar duration and literal changes use submitted declarations. Fiscal comparability, source accuracy, filing time and issuer authenticity remain unverified."]}
     return {**body, "record_id": digest(body)}

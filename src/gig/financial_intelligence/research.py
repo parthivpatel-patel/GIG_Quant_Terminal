@@ -496,6 +496,11 @@ def replay(corpus: FinancialCorpus, record_id: str) -> dict[str, Any]:
         from gig.financial_intelligence.xbrl import instance
 
         again = instance(corpus, saved["document_id"])
+    elif operation == "xbrl-period-change":
+        from gig.financial_intelligence.xbrl import compare_periods
+
+        again = compare_periods(corpus, saved["base_record_id"], saved["comparison_record_id"],
+                                saved["base_context_id"], saved["comparison_context_id"], saved["as_of"])
     elif operation == "xbrl-compare":
         from gig.financial_intelligence.xbrl import compare_instances
 

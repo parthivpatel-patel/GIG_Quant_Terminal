@@ -22,5 +22,7 @@
   "scheduled-outcome-checks.json": "52b0a11f29fc7d1a1585b216abcca57a408c930ad2655a55cff3dd5cf17ba06f",
   "scheduled-outcomes.png": "ee141e3d7c03065aa6811602ebfeb73d580ffe5472b5b053cc2ad4cfc857eadc",
   "vertical-spreads.png": "774ada8e477ec52f9ecdb2b5d41f51ed583db57e421bde488cc80b91a160d28c",
-  "verticals-checks.json": "9ad0d5b7a58be0779dfad75baa689060d5e6e425dba1333121387ec462c3e24f"
+  "verticals-checks.json": "9ad0d5b7a58be0779dfad75baa689060d5e6e425dba1333121387ec462c3e24f",
+  "xbrl-period-browser.json": "ed2daffdd426e035e97feb9d38bbe701e0872a7e796d1ce73d85f792432956e3",
+  "xbrl-period-change.png": "7fb4c0a0d1730dcbccd512c9ec1b8584cec229a3ec9470f714d8aa73d170b09c"
 }
