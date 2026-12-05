@@ -240,6 +240,13 @@ def main():
                         "exit_eval": True, "horizon_bars": 3, "cost_rebalance": False, "factor_rebalance": False,
                         "factor_exposure": False, "materialize_rebalance": False, "factor_attribution": False})
                     tick = action("research-schedule-tick", "research-strategy", change={"now": decision})
+                    inspection = action("schedule-recovery", "research-strategy")["data"]
+                    check("inspect committed watch tick without starting another cycle",
+                          inspection["last_committed_tick_id"] == tick["data"]["tick_id"]
+                          and inspection["recovery_status"] == "NO_PENDING_MARKER" and inspection["committed_ticks"] == 1
+                          and inspection["oms_effects_reconciled"] is False and inspection["writer_liveness"] == "UNKNOWN")
+                    check("execution recovery summary labels uncertainty", "Worker liveness" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "schedule-recovery.png"))
                     outcome = action("schedule-outcome", "research-strategy", change={
                         "outcome_dataset_id": dataset["data"]["dataset_id"], "now": dataset["data"]["as_of"]})["data"]
                     check("saved watch decision scored on a later panel", outcome["schedule_id"] == plan["data"]["schedule_id"]

@@ -1513,6 +1513,19 @@ class StrategyTests(unittest.TestCase):
         due = self.strategies.due_schedules({"now": second_now, "limit": 8}).to_dict()
         self.assertTrue(all(row["schedule_id"] != schedule_id for row in due["data"]["rows"]))
 
+        # A recovered legacy pointer may not silently clear the stop recorded by its immutable tick.
+        import sqlite3
+
+        from gig.service.serialization import dumps, loads
+        store = self.strategies._path("schedules/" + schedule_id + ".sqlite")
+        with sqlite3.connect(store) as db:
+            pointer = loads(db.execute("SELECT pointer FROM progress WHERE id=1").fetchone()[0])["pointer"]
+            pointer["alpha_decayed"] = False
+            self.strategies._path("schedules/" + schedule_id + ".pointer.json").write_bytes(dumps(pointer).encode())
+            db.execute("DELETE FROM progress")
+        with self.assertRaisesRegex(ValueError, "dropped a committed stop"):
+            self.strategies.tick_schedule({"schedule_id": schedule_id, "now": second_now})
+
     def test_schedule_tick_invalidates_on_alpha_decay(self):
         first_signal_id = self.screen["signal_id"]
         signal_doc = SignalWorkspace(self.base).load(first_signal_id)

@@ -124,6 +124,7 @@
   workspaceActions["workspace-funded-factor-risk"] = "funded-risk";
   for (const operation of ["fetch", "admit", "replay"]) workspaceActions["workspace-equity-" + operation] = "equity-reference";
   workspaceActions["workspace-schedule-outcome-replay"] = "research-strategy";
+  workspaceActions["workspace-schedule-recovery"] = "research-strategy";
   workspaceActions["workspace-schedule-outcome"] = "research-strategy";
   workspaceActions["workspace-model-budget"] = "research-signals";
   const nominatedRuns = new Map();
@@ -980,6 +981,7 @@
   examples["workspace-research-invalidate"] = { operation: "invalidate", screen_id: "0".repeat(64), reason: "MANUAL", now: "2026-03-22T20:00:00+00:00" };
   examples["workspace-invalidate-replay"] = { operation: "invalidate-replay", invalidation_id: "0".repeat(64) };
   examples["workspace-research-schedule"] = { operation: "schedule", action: "cycle", cadence_seconds: 3600, max_ticks: 8, now: pipelineStamp(79), request: { dataset_id: "0".repeat(64), mode: "market_neutral_momentum", momentum_lookback: 20, reversion_lookback: 5, buy_threshold: .25, sell_threshold: -.25, portfolio_notional: "100000", max_name_notional: "25000", lot_size: 1, vol_scale: "1", estimate_cost: true, spread_bps: "4", impact_eta: "0.10", adv_lookback_bars: 20, initial_cash: "100000", n_long: 2, n_short: 2, gross_leverage: "1", max_name_weight: "0.5", max_age_seconds: 86400, annualization: 252, metadata: pipelineMetadata, limits: pipelineLimits, fill: false }, exit_eval: true, stop_loss_pct: "0.05", take_profit_pct: "0.10", horizon_bars: 5, feedback_every_n_ticks: 2, min_ic_ir: 0.0, min_ic_half_life_steps: 1.0, alpha_decay_action: "soft_skip", cost_rebalance: true, rebalance_mode: "SKIP_BELOW_COST", min_trade_notional: "100", factor_exposure: true, n_factors: 3, min_obs: 40, lookback: 40, max_ex_ante_vol: "0.35", factor_breach_action: "soft_skip", factor_rebalance: true, factor_rebalance_mode: "SHRINK_TO_VOL", materialize_rebalance: true, factor_attribution: true, attribution_horizon_bars: 5 };
+  examples["workspace-schedule-recovery"] = {operation: "schedule-recovery", schedule_id: "0".repeat(64)};
   examples["workspace-schedule-outcome-replay"] = { operation: "schedule-outcome-replay", outcome_id: "0".repeat(64) };
   examples["workspace-schedule-outcome"] = { operation: "schedule-outcome", schedule_id: "0".repeat(64), tick_id: "0".repeat(64), outcome_dataset_id: "0".repeat(64), now: pipelineStamp(79) };
   examples["workspace-research-schedule-tick"] = { operation: "schedule-tick", schedule_id: "0".repeat(64), now: pipelineStamp(79) };
@@ -1155,6 +1157,7 @@
     if (kind === "workspace-research-invalidate" && workflowReferences.screen_id) example.screen_id = workflowReferences.screen_id;
     if (kind === "workspace-invalidate-replay" && workflowReferences.invalidation_id) example.invalidation_id = workflowReferences.invalidation_id;
     if (kind === "workspace-research-schedule" && workflowReferences.dataset_id) example.request.dataset_id = workflowReferences.dataset_id;
+    if (kind === "workspace-schedule-recovery" && workflowReferences.schedule_id) example.schedule_id = workflowReferences.schedule_id;
     if (kind === "workspace-schedule-outcome-replay" && workflowReferences.outcome_id) example.outcome_id = workflowReferences.outcome_id;
     if (kind === "workspace-schedule-outcome") {
       if (workflowReferences.schedule_id) example.schedule_id = workflowReferences.schedule_id;
@@ -1290,6 +1293,7 @@
       "workspace-research-feedback": "Aggregate one or more saved exit evaluations into descriptive stop/take-profit rates. Research diagnostics only.",
       "workspace-research-invalidate": "Record a permanent research invalidation for a screen or size lineage. Blocks later size and simulate.",
       "workspace-research-schedule": "Persist a bounded research scan schedule (cycle or watch). Optional exit_eval/feedback, cost_rebalance, factor_rebalance/materialize_rebalance, factor_exposure (with factor_breach_action), factor_attribution, and min_ic_ir / min_ic_half_life_steps soft-stop on ticks. Cadence is advisory; ticks are explicit. Broker stays off.",
+      "workspace-schedule-recovery": "Read the committed schedule position and pending result evidence. Inspection does not run a worker, release a fence or reconcile OMS effects.",
       "workspace-schedule-outcome": "Select a completed tick and a later saved return panel. The report uses the original book and pre-registered exit levels. Incomplete paths remain unscored.",
       "workspace-research-schedule-tick": "Run one due tick. Saved results resume after restart. An interrupted offline cycle with unconfirmed effects requires reconciliation.",
       "workspace-research-due-schedules": "Inventory schedules due at an explicit clock for agent orchestration. Does not execute ticks.",
@@ -1523,6 +1527,12 @@
     const data = result.data;
     if (!["AVAILABLE", "STALE"].includes(result.state) || !isObject(data)) return;
     const entries = [];
+    if (data.recovery_status && data.schedule_id) {
+      entries.push(["Schedule state", data.schedule_state.replaceAll("_", " ")], ["Recovery state", data.recovery_status.replaceAll("_", " ")], ["Committed ticks", data.committed_ticks],
+        ["Tick budget", data.tick_budget], ["Latest committed tick", data.last_committed_tick_id || "None"],
+        ["Pending attempt clock", data.attempt_clock || "None"], ["Worker liveness", data.writer_liveness],
+        ["Verified result", data.result_id || "None"]);
+    }
     const bookChange = data.result && data.result.comparison_version === "engine-book-prefix-v1" ? data.result : null;
     if (bookChange) {
       entries.push(["Engine run", bookChange.later_source.run_id], ["Journal prefixes",
@@ -1708,6 +1718,10 @@
     if (data.wire_schema === "gig.metric_result") {
       $("analysis-summary-title").textContent = "Engine book metrics";
       $("analysis-summary-note").textContent = "Exact fractions and missing codes from the submitted export. Inspection is read only. Market origin and observation time remain unknown.";
+    }
+    if (data.recovery_status && data.schedule_id) {
+      $("analysis-summary-title").textContent = "Schedule recovery";
+      $("analysis-summary-note").textContent = "Read-only inspection. Unconfirmed offline effects retain their reconciliation fence.";
     }
     if (bookChange) {
       $("analysis-summary-title").textContent = "Saved book comparison";
