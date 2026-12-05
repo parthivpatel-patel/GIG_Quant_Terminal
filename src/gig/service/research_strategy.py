@@ -206,7 +206,7 @@ class ResearchStrategyWorkspace:
         (including ``market_neutral_momentum``), or a ``pair_run_id``. Broker
         connectivity stays disabled. The cycle never grants trading approval.
         """
-        allowed = {"run_ids", "dataset_id", "pair_run_id", "mode", "momentum_lookback",
+        allowed = {"run_ids", "dataset_id", "pair_run_id", "model_budget", "mode", "momentum_lookback",
                    "reversion_lookback", "momentum_weight", "reversion_weight", "now", "lookback",
                    "min_ic_observations", "buy_threshold", "sell_threshold", "previous_screen_id",
                    "portfolio_notional", "max_name_notional", "vol_scale", "target_volatility",
@@ -237,7 +237,7 @@ class ResearchStrategyWorkspace:
         sources = [key for key in ("run_ids", "dataset_id", "pair_run_id") if key in fields]
         if len(sources) != 1:
             raise ValueError("cycle requires exactly one of run_ids, dataset_id, or pair_run_id")
-        discover_keys = {"run_ids", "dataset_id", "pair_run_id", "mode", "momentum_lookback",
+        discover_keys = {"run_ids", "dataset_id", "pair_run_id", "model_budget", "mode", "momentum_lookback",
                          "reversion_lookback", "momentum_weight", "reversion_weight", "now",
                          "lookback", "min_ic_observations", "buy_threshold", "sell_threshold",
                          "previous_screen_id"}

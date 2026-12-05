@@ -214,6 +214,19 @@ def main():
                     page.unroute("**/api/v1/terminal/*")
                     check("all twelve sections retained plus Global Intelligence, Observatory, Market Charts and Market Flow", page.locator("#section-nav a").count() == 16 and page.locator('#section-nav a[href="#market-flow"]').count() == 1 and page.locator('#section-nav a[href="#global-intelligence"]').count() == 1 and page.locator('#section-nav a[href="#observatory"]').count() == 1 and page.locator('#section-nav a[href="#charts"]').count() == 1)
                     check("reduced-motion camera remains paused", page.locator("#orbit-toggle").get_attribute("aria-pressed") == "false")
+                    # The shared admitted panel now has two independently fitted CPU estimators.
+                    challenger = action("research-model", change={"model": "lightgbm"})
+                    budget = action("model-budget", "research-signals")["data"]
+                    check("workbench nominates both saved model runs on the same dataset",
+                          set(budget["run_ids"]) == {model["data"]["run_id"], challenger["data"]["run_id"]})
+                    check("weights respect estimator cap or abstain", all(row["adaptive_weight"] <= .6 + 1e-12
+                          for row in budget["diagnostics"]) and (budget["model_budget"]["state"] == "AVAILABLE"
+                          or (budget["rows"] == [] and not budget["usable_for_portfolio"])))
+                    check("model risk summary identifies eligible estimators",
+                          "Eligible estimators" in page.locator("#analysis-summary").inner_text() and not budget["trading_approved"])
+                    page.locator("#analysis-summary").screenshot(path=str(output / "model-weight-budget.png"))
+                    exact = action("signals-replay")
+                    check("capped rank evidence replays identically", exact["data"] == budget)
                     # A later dataset is reserved for scoring the previously saved decision.
                     decision = "2026-11-02T15:35:00Z"
                     early = action("research-dataset", change={"end": decision, "as_of": decision})

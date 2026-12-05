@@ -41,6 +41,37 @@ def scoring_fixture():
 
 
 class SignalScoringReferenceTests(unittest.TestCase):
+    def test_model_budget_caps_positive_votes_and_measures_rank_disagreement(self):
+        from copy import deepcopy
+
+        from gig.service.signal_workspace import _budgeted_weights
+
+        weights, summary = _budgeted_weights([{"model": m, "raw_adaptive_weight": w}
+            for m, w in (("A", .81), ("B", .17), ("C", .02), ("D", 0))],
+            {"max_model_weight_bps": 5000, "min_active_models": 2})
+        self.assertAlmostEqual(weights[0], .5)
+        self.assertAlmostEqual(weights[1], .5 * 17 / 19)
+        self.assertAlmostEqual(weights[2], .5 * 2 / 19)
+        self.assertEqual(weights[3], 0)
+        self.assertAlmostEqual(summary["effective_model_count"], 1 / sum(w*w for w in weights))
+        runs, dataset, request = scoring_fixture()
+        other = deepcopy(runs[0])
+        other.update(model="challenger", run_id="fixture-run-b")
+        for row in other["rows"][-3:]:
+            row["prediction"] = -row["prediction"]
+        policy = {"model_budget": {"max_model_weight_bps": 5000, "min_active_models": 2}}
+        result = score_runs([*runs, other], dataset, {**request, **policy})
+        self.assertEqual(result["model_budget"]["effective_model_count"], 2)
+        self.assertEqual([r["weighted_rank_dispersion"] for r in result["rows"]], [.5, 0, .5])
+        self.assertFalse(result["usable_for_portfolio"])
+        self.assertFalse(result["trading_approved"])
+        self.assertEqual(result["diagnostics"][0]["confidence"]["state"], "UNKNOWN")
+        unscored = score_runs([*runs, other], dataset, {**request, **policy, "min_ic_tstat": 0})
+        self.assertEqual(unscored["model_budget"]["state"], "UNKNOWN")
+        self.assertTrue(all(r["unavailable_budget_gates"] == ["min_ic_tstat"] for r in unscored["diagnostics"]))
+        with self.assertRaisesRegex(ValueError, "one nominated run"):
+            score_runs([*runs, {**other, "model": runs[0]["model"]}], dataset, {**request, **policy})
+
     def test_positive_ic_reference_and_unknown_calibration(self):
         runs, dataset, request = scoring_fixture()
         result = score_runs(runs, dataset, request)
@@ -188,6 +219,64 @@ class SignalWorkspaceTests(unittest.TestCase):
         self.assertEqual(reopened.section("signals", self.now, None).to_dict()["state"], "UNKNOWN")
         self.assertEqual(reopened.section("signals", pd.Timestamp(self.now)+pd.Timedelta(seconds=61), 60).to_dict()["state"], "STALE")
         self.assertIsNone(reopened.section("signals", pd.Timestamp(self.now)-pd.Timedelta(nanoseconds=1), 60))
+
+    def test_fitted_rank_ensemble_on_authored_opposing_trends(self):
+        import math
+
+        from gig.service.research_screen import ResearchScreenWorkspace
+        from test_persisted_data import fixture_bars, seed_persisted_fixture
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bars = fixture_bars()
+            for index, row in enumerate(bars):
+                t = index // 2
+                direction = 1 if index % 2 == 0 else -1
+                price = 100 * math.exp(direction * (.003*t + .001*math.sin(t/5)))
+                row.update(open=price, high=price, low=price, close=price)
+            params = seed_persisted_fixture(root, rows=bars)
+            dataset = PersistedDatasetWorkspace(root).build(params).to_dict()["data"]
+            research = PersistedResearchWorkspace(root)
+            runs = [research.run({"dataset_id": dataset["dataset_id"], "model": model, "min_train": 30,
+                                  "test_size": 12, "embargo": 1, "seed": 17}).to_dict()["data"]["run_id"]
+                    for model in ("ridge", "kalman")]
+            request = {"run_ids": runs, "now": params["as_of"], "model_budget": {"min_active_models": 2, "max_model_weight_bps": 6000}}
+            signal = SignalWorkspace(root).run(request).to_dict()["data"]
+            self.assertEqual(signal["model_budget"]["effective_model_count"], 2)
+            self.assertEqual([d["adaptive_weight"] for d in signal["diagnostics"]], [.5, .5])
+            self.assertEqual([r["prediction"] for r in signal["rows"]], [.5, -.5])
+            self.assertEqual([r["weighted_rank_dispersion"] for r in signal["rows"]], [0, 0])
+            screen = ResearchScreenWorkspace(root).discover(request).to_dict()["data"]
+            self.assertEqual(screen["signal_id"], signal["signal_id"])
+            self.assertEqual(ResearchScreenWorkspace(root).replay({"screen_id": screen["screen_id"]}).to_dict()["data"], screen)
+            self.assertFalse(screen["trading_approved"])
+            self.assertFalse((root / "execution-engine" / "oms.sqlite").exists())
+
+    def test_saved_cpu_estimators_respect_budget_before_screen_and_replay(self):
+        from gig.research.model_pipeline import RESEARCH_ONLY
+        from gig.service.research_screen import ResearchScreenWorkspace
+        self.assertTrue({"gaussian_process", "random_forest", "extra_trees"} <= RESEARCH_ONLY)
+        other = self.research.run({"dataset_id": self.dataset["dataset_id"], "model": "ridge",
+            "min_train": 30, "test_size": 12, "embargo": 1, "seed": 17}).to_dict()["data"]
+        request = {**self.payload, "run_ids": [*self.payload["run_ids"], other["run_id"]],
+                   "model_budget": {"max_model_weight_bps": 5000, "min_active_models": 2}}
+        result = self.signals.run(request).to_dict()
+        saved = result["data"]
+        self.assertFalse(saved["trading_approved"])
+        self.assertEqual(len(saved["diagnostics"]), 2)
+        self.assertEqual(SignalWorkspace(self.base).replay({"signal_id": saved["signal_id"]}).to_dict(), result)
+        if saved["model_budget"]["state"] == "AVAILABLE":
+            self.assertTrue(all(abs(r["adaptive_weight"] - .5) < 1e-12 for r in saved["diagnostics"]))
+        else:
+            self.assertEqual(saved["rows"], [])
+        infeasible = {**request, "model_budget": {"max_model_weight_bps": 4000, "min_active_models": 2}}
+        blocked = ResearchScreenWorkspace(self.base).discover(infeasible).to_dict()
+        self.assertEqual(blocked["state"], "UNKNOWN")
+        self.assertEqual(blocked["provenance"]["evidence_state"], "MODEL_BUDGET_NO_ELIGIBLE_SCREEN")
+        self.assertFalse((self.base / "execution-engine" / "oms.sqlite").exists())
+        for value in (True, 5000.5, "5000", 0):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.signals.run({**request, "model_budget": {**request["model_budget"], "max_model_weight_bps": value}})
 
     def test_actual_signal_to_allocation_partial_fills_cash_and_restart(self):
         signal = self.signal()["data"]
