@@ -231,6 +231,10 @@ class CycleServices:
             return self._strategies().replay_invalidation(body)
         if operation == "schedule":
             return self._strategies().schedule(body)
+        if operation == "schedule-outcome-replay":
+            return self._strategies().replay_schedule_outcome(body)
+        if operation == "schedule-outcome":
+            return self._strategies().schedule_outcome(body)
         if operation == "schedule-tick":
             return self._strategies().tick_schedule(body)
         if operation == "due-schedules":
@@ -262,7 +266,7 @@ class CycleServices:
                 "research strategy operation must be simulate, size, size-from-rebalance, "
                 "size-replay, cycle, cycle-replay, watch, watch-replay, exit-eval, "
                 "exit-eval-replay, feedback, feedback-replay, invalidate, invalidate-replay, "
-                "schedule, schedule-tick, due-schedules, tick-due, estimate-cost, "
+                "schedule, schedule-tick, schedule-outcome, due-schedules, tick-due, estimate-cost, "
                 "estimate-cost-replay, cost-rebalance, cost-rebalance-replay, factor-exposure, "
                 "factor-exposure-replay, factor-rebalance, factor-rebalance-replay, "
                 "factor-attribution, factor-attribution-replay, or replay")

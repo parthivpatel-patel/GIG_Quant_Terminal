@@ -115,6 +115,10 @@ jobs:
           tar -xzf axe-core.tgz package/axe.min.js
           echo "$AXE_SHA256  package/axe.min.js" | sha256sum -c -
           printf '{"name":"axe-core","version":"4.10.3","license":"MPL-2.0","script_sha256":"%s"}\n' "$AXE_SHA256" > package/manifest.json
+      - name: Chromium scheduled research outcomes and options evidence
+        run: python scripts/browser_sprint5.py --evidence-dir /tmp/ci-browser-schedule-outcomes --axe /tmp/axe/package/axe.min.js
+      - name: Chromium funded-period accounting and risk
+        run: python scripts/browser_sprint6.py --evidence-dir /tmp/ci-browser-funded-period --axe /tmp/axe/package/axe.min.js
       - name: Chromium 3D Analytics Lab and Global Intelligence (offline, no provider requests, axe-core)
         run: python scripts/browser_global_3d.py --evidence-dir /tmp/ci-browser-global-3d --axe /tmp/axe/package/axe.min.js
       - name: Chromium regressions for the 2026-11-04 visual review defects
