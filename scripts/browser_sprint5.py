@@ -214,6 +214,42 @@ def main():
                     page.unroute("**/api/v1/terminal/*")
                     check("all twelve sections retained plus Global Intelligence, Observatory, Market Charts and Market Flow", page.locator("#section-nav a").count() == 16 and page.locator('#section-nav a[href="#market-flow"]').count() == 1 and page.locator('#section-nav a[href="#global-intelligence"]').count() == 1 and page.locator('#section-nav a[href="#observatory"]').count() == 1 and page.locator('#section-nav a[href="#charts"]').count() == 1)
                     check("reduced-motion camera remains paused", page.locator("#orbit-toggle").get_attribute("aria-pressed") == "false")
+                    # The shared admitted panel now has two independently fitted CPU estimators.
+                    challenger = action("research-model", change={"model": "lightgbm"})
+                    budget = action("model-budget", "research-signals")["data"]
+                    check("workbench nominates both saved model runs on the same dataset",
+                          set(budget["run_ids"]) == {model["data"]["run_id"], challenger["data"]["run_id"]})
+                    check("weights respect estimator cap or abstain", all(row["adaptive_weight"] <= .6 + 1e-12
+                          for row in budget["diagnostics"]) and (budget["model_budget"]["state"] == "AVAILABLE"
+                          or (budget["rows"] == [] and not budget["usable_for_portfolio"])))
+                    check("model risk summary identifies eligible estimators",
+                          "Eligible estimators" in page.locator("#analysis-summary").inner_text() and not budget["trading_approved"])
+                    page.locator("#analysis-summary").screenshot(path=str(output / "model-weight-budget.png"))
+                    exact = action("signals-replay")
+                    check("capped rank evidence replays identically", exact["data"] == budget)
+                    # A later dataset is reserved for scoring the previously saved decision.
+                    decision = "2026-11-02T15:35:00Z"
+                    early = action("research-dataset", change={"end": decision, "as_of": decision})
+                    signal_ids = [action("research-factor", "research-screen", change={
+                        "now": clock, "momentum_lookback": 10, "reversion_lookback": 4, "buy_threshold": 0.0,
+                        "sell_threshold": -0.000001})["data"]["signal_id"] for clock in (decision, "2026-11-02T15:36:00Z")]
+                    plan = action("research-schedule", "research-strategy", change={
+                        "action": "watch", "now": decision, "request": {
+                            "signal_ids": signal_ids, "buy_threshold": 0.0, "sell_threshold": -0.000001,
+                            "portfolio_notional": "100000", "max_name_notional": "8000", "lot_size": 1, "vol_scale": "1"},
+                        "exit_eval": True, "horizon_bars": 3, "cost_rebalance": False, "factor_rebalance": False,
+                        "factor_exposure": False, "materialize_rebalance": False, "factor_attribution": False})
+                    tick = action("research-schedule-tick", "research-strategy", change={"now": decision})
+                    outcome = action("schedule-outcome", "research-strategy", change={
+                        "outcome_dataset_id": dataset["data"]["dataset_id"], "now": dataset["data"]["as_of"]})["data"]
+                    check("saved watch decision scored on a later panel", outcome["schedule_id"] == plan["data"]["schedule_id"]
+                          and outcome["tick_id"] == tick["data"]["tick_id"] and outcome["dataset_id"] == early["data"]["dataset_id"]
+                          and outcome["metrics"]["observed_paths"] > 0 and outcome["trading_approved"] is False)
+                    replay = action("schedule-outcome-replay", "research-strategy")["data"]
+                    check("immutable schedule outcome replays by identity", replay == outcome)
+                    check("review shows completed and incomplete paths", "Completed paths" in page.locator("#analysis-summary").inner_text()
+                          and "Incomplete paths" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "scheduled-outcomes.png"))
                     check("no JavaScript exceptions", not errors, errors)
                     browser.close()
             except Exception as exc:

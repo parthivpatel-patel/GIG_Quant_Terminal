@@ -22,7 +22,7 @@ import math
 import unicodedata
 from bisect import bisect_left, bisect_right
 from collections.abc import Mapping, Sequence
-from decimal import Decimal, InvalidOperation, localcontext
+from decimal import Decimal, InvalidOperation, getcontext, localcontext
 from typing import Any
 
 from gig.timestamps import aware_timestamp
@@ -267,12 +267,53 @@ def _print(row: Mapping[str, Any], as_of_ns: int, clocked: bool = False) -> dict
             "source": source, "source_key": _source_key(source)}
 
 
-def _participation(fill: dict[str, Any], prints: list[dict[str, Any]], limit: Decimal | None) -> None:
-    fill_source = _source_key(fill["source"])
-    window = [p["size"] for p in prints if p["instrument"] == fill["instrument"]
-              and fill["arrival_ns"] <= p["observed_ns"] <= fill["executed_ns"]
-              and p["source_key"] != fill_source]
-    volume = sum(window, Decimal(0))
+class _IntervalVolume:
+    """Independent submitted print volume; retain legacy Decimal precision and report hashes."""
+
+    def __init__(self, prints: list[dict[str, Any]]) -> None:
+        self.rows: dict[str, list[dict[str, Any]]] = {}
+        for row in prints:
+            self.rows.setdefault(row["instrument"], []).append(row)
+        self.series: dict[tuple[str, str | None], tuple[list[int], list[Decimal]]] = {}
+        context = getcontext()
+        for instrument, rows in self.rows.items():
+            # At most 5,000 strictly positive sizes <= 1e15. With a common
+            # scale and <= 8 fractional places, all prefixes and differences
+            # are exact in 28 digits, with the original sum's representation.
+            exponent = rows[0]["size"].as_tuple().exponent
+            if (context.clamp or context.prec < 28 or context.Emax < 19 or context.Emin > -8 or
+                    not -8 <= exponent <= 0 or
+                    any(row["size"].as_tuple().exponent != exponent for row in rows)):
+                continue
+            for row in sorted(rows, key=lambda item: item["observed_ns"]):
+                for key in ((instrument, None), (instrument, row["source_key"])):
+                    if key not in self.series:
+                        self.series[key] = ([], [Decimal(0)])
+                    stamps, totals = self.series[key]
+                    stamps.append(row["observed_ns"])
+                    totals.append(totals[-1] + row["size"])
+
+    def volume(self, fill: dict[str, Any]) -> Decimal:
+        instrument = fill["instrument"]
+        source = _source_key(fill["source"])
+        start, end = fill["arrival_ns"], fill["executed_ns"]
+        total = self.series.get((instrument, None))
+        if total is None:
+            # Mixed scales and unusual contexts must retain original summation
+            # order; even changing a trailing zero changes the evidence digest.
+            return sum((row["size"] for row in self.rows.get(instrument, [])
+                        if start <= row["observed_ns"] <= end and row["source_key"] != source), Decimal(0))
+        volume = self._window(total, start, end)
+        own = self.series.get((instrument, source))
+        return volume if own is None else volume - self._window(own, start, end)
+
+    @staticmethod
+    def _window(series: tuple[list[int], list[Decimal]], start: int, end: int) -> Decimal:
+        stamps, totals = series
+        return totals[bisect_right(stamps, end)] - totals[bisect_left(stamps, start)]
+
+
+def _participation(fill: dict[str, Any], volume: Decimal, limit: Decimal | None) -> None:
     if volume == 0:
         fill["observed_interval_volume"] = None
         fill["participation"] = None
@@ -377,8 +418,9 @@ def cost_evidence_report(payload: Mapping[str, Any]) -> dict[str, Any]:
     if benchmark is not None:
         _tape_benchmarks(fills, market_prints, benchmark)
     _match_prints(fills, market_prints, tolerance * 1_000_000_000)
+    volumes = _IntervalVolume(market_prints if fills else [])
     for fill in fills:
-        _participation(fill, market_prints, limit)
+        _participation(fill, volumes.volume(fill), limit)
         corroborated = fill["print_corroboration"] == "MATCHED"
         if fill["evidence_class"] == SIMULATED:
             fill["evidence_state"] = "SIMULATED_NOT_MARKET_EXECUTION"

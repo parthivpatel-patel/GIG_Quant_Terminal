@@ -129,3 +129,21 @@ def test_legacy_pointer_reopens_and_corrupt_progress_is_rejected(tmp_path):
         db.execute("INSERT INTO progress VALUES (1, ?)", (dumps(saved).encode(),))
     with pytest.raises(ValueError, match="checksum"):
         ws.tick_schedule(request)
+
+
+def test_batch_isolates_one_rejected_plan_and_retains_its_execution_fence(tmp_path):
+    ws, ready = _plan(tmp_path)
+    invalid = ws.schedule({"action": "cycle", "cadence_seconds": 60, "max_ticks": 1,
+                           "now": ready["now"], "request": {}}).to_dict()["data"]
+    for method in (ws.tick_due_schedules, ws.due_schedules):
+        for invalid_limit in (True, 1.5, "1"):
+            with pytest.raises(ValueError, match="limit"):
+                method({"now": ready["now"], "limit": invalid_limit})
+    batch = ws.tick_due_schedules({"now": ready["now"], "limit": 2}).to_dict()["data"]
+    rows = {r["schedule_id"]: r for r in batch["ticks"]}
+    assert rows[ready["schedule_id"]]["state"] == "AVAILABLE"
+    assert rows[invalid["schedule_id"]]["evidence_state"] == "SCHEDULE_ACTION_UNCONFIRMED"
+    assert ws.load_schedule_state(invalid["schedule_id"])["ticks_completed"] == 0
+    restarted = ResearchStrategyWorkspace(tmp_path)
+    batch = restarted.tick_due_schedules({"now": ready["now"]}).to_dict()["data"]
+    assert batch["ticks"][0]["evidence_state"] == "OFFLINE_CYCLE_RECONCILIATION_REQUIRED"

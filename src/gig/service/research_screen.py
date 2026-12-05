@@ -308,11 +308,13 @@ class ResearchScreenWorkspace:
                                    "buy_threshold", "sell_threshold", "previous_screen_id",
                                    "ttl_seconds", "dataset_id", "mode", "momentum_lookback",
                                    "reversion_lookback", "momentum_weight", "reversion_weight",
-                                   "pair_run_id"},
+                                   "pair_run_id", "model_budget"},
                          {"now"})
         sources = [key for key in ("run_ids", "dataset_id", "pair_run_id") if key in fields]
         if len(sources) != 1:
             raise ValueError("discover requires exactly one of run_ids, dataset_id, or pair_run_id")
+        if "model_budget" in fields and "run_ids" not in fields:
+            raise ValueError("model budgets require saved model run identities")
         if "dataset_id" in fields:
             signal_payload = {key: fields[key] for key in fields
                               if key in {"dataset_id", "now", "mode", "momentum_lookback",
@@ -326,7 +328,7 @@ class ResearchScreenWorkspace:
             discovery_op = "from-pairs"
         else:
             signal_payload = {"run_ids": fields["run_ids"], "now": fields["now"]}
-            for key in ("lookback", "min_ic_observations"):
+            for key in ("lookback", "min_ic_observations", "model_budget"):
                 if key in fields:
                     signal_payload[key] = fields[key]
             signal_contract = self.signals.run(signal_payload)
@@ -334,6 +336,10 @@ class ResearchScreenWorkspace:
         signal = signal_contract.to_dict()
         if signal["state"] != State.AVAILABLE.value or not isinstance(signal.get("data"), dict):
             return signal_contract
+        if "model_budget" in fields and not signal["data"]["usable_for_portfolio"]:
+            return Contract.admit(State.UNKNOWN, None, source="persisted-research-screen", classification="UNKNOWN",
+                                  as_of=signal["data"]["as_of"], model_identity=signal["data"]["signal_id"],
+                                  scope="workspace.research-screen", evidence_state="MODEL_BUDGET_NO_ELIGIBLE_SCREEN")
         discovery: dict[str, Any] = {
             "operation": discovery_op, "scoring_state": signal["data"]["scoring_state"],
         }

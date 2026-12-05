@@ -98,3 +98,6 @@ main[data-workspace="market-flow"] > .page-footer { display:none; }
 .flow-market-scope p { grid-column:2; font-size:10px; margin:0; }
 .flow-market-scope select:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 @media(max-width:650px) { .flow-market-scope { grid-template-columns:minmax(0,1fr); gap:8px; }.flow-market-scope p { grid-column:1; } }
+
+.flow-paired-sources { margin-top: 12px; overflow-wrap: anywhere; }
+.flow-paired-sources a, .flow-paired-sources code { display: block; margin-top: 8px; }

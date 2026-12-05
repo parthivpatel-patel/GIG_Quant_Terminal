@@ -310,6 +310,56 @@ class StrategyTests(unittest.TestCase):
                 "size_id": sized["data"]["size_id"], "now": self.now, "horizon_bars": 0,
             })
 
+    def test_committed_schedule_outcomes_keep_original_barriers_and_distinct_vintages(self):
+        decision = (pd.Timestamp(self.now) - pd.Timedelta(days=10)).isoformat()
+        data = PersistedDatasetWorkspace(self.base).build({**self.request, "as_of": decision, "end": decision}).to_dict()["data"]
+        request = allocation_request("", decision)
+        del request["now"], request["run_id"]
+        request.update(dataset_id=data["dataset_id"], mode="market_neutral_momentum", momentum_lookback=10,
+                       reversion_lookback=4, buy_threshold=0, sell_threshold=-0.000001, vol_scale="1",
+                       portfolio_notional="100000", max_name_notional="8000", fill=False)
+        plan = {"action": "cycle", "now": decision, "request": request, "cadence_seconds": 60,
+                "exit_eval": True, "stop_loss_pct": "0.05", "take_profit_pct": "0.10", "horizon_bars": 3}
+        schedule = self.strategies.schedule(plan).to_dict()["data"]["schedule_id"]
+        first = self.strategies.tick_schedule({"schedule_id": schedule, "now": decision}).to_dict()["data"]
+        second_at = (pd.Timestamp(decision) + pd.Timedelta(minutes=1)).isoformat()
+        self.strategies.tick_schedule({"schedule_id": schedule, "now": second_at})
+        review = {"schedule_id": schedule, "tick_id": first["tick_id"],
+                  "outcome_dataset_id": self.screen["dataset_id"], "now": self.now}
+        with self.assertRaisesRegex(ValueError, "postdates"):
+            self.strategies.schedule_outcome({**review, "now": decision})
+        before = self.strategies.load_schedule_state(schedule)
+        saved = self.strategies.schedule_outcome(review).to_dict()
+        EnvelopeSchema.model_validate(saved)
+        self.assertEqual(saved["data"]["barriers"], {"stop_loss_pct": "0.05", "take_profit_pct": "0.10", "horizon_bars": 3})
+        self.assertGreater(saved["data"]["metrics"]["observed_paths"], 0)
+        self.assertEqual(saved["data"]["size_id"], first["size_id"])
+        self.assertEqual(saved["data"]["dataset_id"], data["dataset_id"])
+        self.assertEqual(saved["data"]["outcome_dataset_id"], self.screen["dataset_id"])
+        self.assertFalse(saved["data"]["trading_approved"])
+        self.assertEqual(ResearchStrategyWorkspace(self.base).schedule_outcome(review).to_dict(), saved)
+        replay = {"outcome_id": saved["data"]["outcome_id"]}
+        self.assertEqual(ResearchStrategyWorkspace(self.base).replay_schedule_outcome(replay).to_dict(), saved)
+        self.assertEqual(self.strategies.load_schedule_state(schedule), before)
+        other = self.strategies.schedule({**plan, "max_ticks": 3}).to_dict()["data"]["schedule_id"]
+        with self.assertRaisesRegex(ValueError, "different research schedule"):
+            self.strategies.schedule_outcome({**review, "schedule_id": other})
+        with self.assertRaises(ValueError):
+            self.strategies.schedule_outcome({**review, "horizon_bars": 1})
+        with self.assertRaisesRegex(ValueError, "postdates"):
+            self.strategies.invalidate({"size_id": first["size_id"], "reason": "MANUAL",
+                                        "now": (pd.Timestamp(decision) - pd.Timedelta(1, "ns")).isoformat()})
+        stopped = (pd.Timestamp(self.now) + pd.Timedelta(1, "ns")).isoformat()
+        self.strategies.invalidate({"size_id": first["size_id"], "reason": "MANUAL", "now": stopped})
+        self.assertEqual(self.strategies.schedule_outcome(review).to_dict(), saved)
+        self.assertEqual(self.strategies.schedule_outcome({**review, "now": stopped}).to_dict()["state"], "UNAVAILABLE")
+        self.assertEqual(self.strategies.replay_schedule_outcome(replay).to_dict(), saved)
+        path = self.strategies._path("schedule-outcomes/" + replay["outcome_id"] + ".json")
+        path.write_bytes(path.read_bytes().replace(b'"trading_approved":false', b'"trading_approved":true'))
+        with self.assertRaisesRegex(ValueError, "integrity mismatch"):
+            self.strategies.replay_schedule_outcome(replay)
+
+
     def test_factor_rebalance_shrinks_to_ex_ante_vol_and_replays(self):
         sized = self.strategies.size({
             "screen_id": self.screen["screen_id"], "now": self.now,

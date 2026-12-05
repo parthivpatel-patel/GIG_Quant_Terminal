@@ -24,7 +24,8 @@ from gig.timestamps import aware_timestamp
 
 IMPLEMENTATION = "pit-oos-rank-ic-v1"
 PAIRS_SCHEMA = "pair-weight-signal-v1"
-SCHEMAS = frozenset({IMPLEMENTATION, FACTOR_SCHEMA, PAIRS_SCHEMA})
+BUDGET_SCHEMA = "pit-oos-model-budget-v1"
+SCHEMAS = frozenset({IMPLEMENTATION, BUDGET_SCHEMA, FACTOR_SCHEMA, PAIRS_SCHEMA})
 PREDICTION_KIND_PAIRS = "UNAPPROVED_PAIR_TARGET_WEIGHT_SCORE"
 
 
@@ -138,6 +139,36 @@ def score_pair_run(pair_run: dict[str, Any], request: dict[str, Any]) -> dict[st
     }
 
 
+def _budgeted_weights(diagnostics, policy):
+    """Cap proportional positive-IC votes, redistributing within the remaining eligible models."""
+    if len({row["model"] for row in diagnostics}) != len(diagnostics):
+        raise ValueError("model budgets require one nominated run per estimator")
+    positive = {i: row["raw_adaptive_weight"] for i, row in enumerate(diagnostics) if row["raw_adaptive_weight"] > 0}
+    slots = len(positive)
+    limit_bps = policy["max_model_weight_bps"]
+    report = {"eligible_models": slots, "eligible_model_names": sorted(diagnostics[i]["model"] for i in positive),
+              "state": "UNKNOWN", "reason": "INSUFFICIENT_ELIGIBLE_MODELS", "effective_model_count": None}
+    weights = [0.] * len(diagnostics)
+    if slots < policy["min_active_models"] or slots * limit_bps < 10000:
+        return weights, report
+    cap = limit_bps / 10000
+    remaining_bps = 10000
+    while positive:
+        total = sum(positive.values())
+        proposed = {i: (remaining_bps / 10000) * weight / total for i, weight in positive.items()}
+        capped = [i for i, weight in proposed.items() if weight > cap]
+        if not capped:
+            for i, weight in proposed.items():
+                weights[i] = weight
+            break
+        for i in capped:
+            weights[i] = cap
+            remaining_bps -= limit_bps
+            del positive[i]
+    report.update(state="AVAILABLE", reason=None, effective_model_count=1 / sum(w*w for w in weights))
+    return weights, report
+
+
 def score_runs(runs, dataset, request):
     """Per-date rank IC; only labels strictly known before the selected decision.
 
@@ -230,6 +261,11 @@ def score_runs(runs, dataset, request):
                 and float(ic_tstat_nw) < float(tstat_limit)):
             weight = 0.
             tstat_zeroed = True
+        missing_gates = [name for name, state in (("min_ic_ir", ic_ir_state), ("min_ic_tstat", ic_nw_state),
+                                                  ("max_ic_drift_psi", ic_drift["state"]))
+                         if name in request and state != "AVAILABLE"]
+        if "model_budget" in request and missing_gates:
+            weight = 0.
         selected = [r for r in run["rows"] if r["timestamp"] == decision]
         if any(r.get("fit_state", "CONVERGED") != "CONVERGED" for r in selected):
             weight = 0.
@@ -251,26 +287,46 @@ def score_runs(runs, dataset, request):
             "min_ic_tstat": None if tstat_limit is None else float(tstat_limit),
             "ic_ir_weight_zeroed": ir_zeroed,
             "ic_tstat_weight_zeroed": tstat_zeroed,
+            **({"unavailable_budget_gates": missing_gates} if "model_budget" in request else {}),
             "raw_adaptive_weight": weight, "adaptive_weight": 0.,
             "confidence": {"state": "UNKNOWN", "value": None, "method": "NO_PROBABILITY_CALIBRATION"}})
     total = sum(d["raw_adaptive_weight"] for d in diagnostics)
-    symbols = sorted(set.intersection(*[{r["instrument_id"] for r in values} for values in latest]))
+    budget = request.get("model_budget")
+    report = None
+    weights = [d["raw_adaptive_weight"] / total if total > 0 else 0. for d in diagnostics]
+    if budget is not None:
+        weights, report = _budgeted_weights(diagnostics, budget)
+    eligible = [values for values, w in zip(latest, weights, strict=True) if budget is None or w > 0]
+    symbols = sorted(set.intersection(*[{r["instrument_id"] for r in values} for values in eligible])) if eligible else []
     rows = []
-    if total > 0 and len(symbols) >= 2:
+    if any(weights) and len(symbols) >= 2:
         blended = {symbol: 0. for symbol in symbols}
-        for diagnostic, selected in zip(diagnostics, latest, strict=True):
-            diagnostic["adaptive_weight"] = diagnostic["raw_adaptive_weight"] / total
+        votes: dict[str, list[tuple[float, float]]] = defaultdict(list)
+        for diagnostic, selected, weight in zip(diagnostics, latest, weights, strict=True):
+            diagnostic["adaptive_weight"] = weight
+            if budget is not None and not weight:
+                continue
             scores = pd.Series({r["instrument_id"]: r["prediction"] for r in selected}).reindex(symbols)
             rank = scores.rank(method="average")
             centered = (rank - rank.mean()) / max(1., float(rank.max() - rank.min()))
             for symbol in symbols:
-                blended[symbol] += diagnostic["adaptive_weight"] * float(centered[symbol])
+                vote = float(centered[symbol])
+                blended[symbol] += weight * vote
+                if budget is not None:
+                    votes[symbol].append((weight, vote))
         rows = [{"instrument_id": s, "timestamp": decision, "prediction": blended[s],
                  "prediction_kind": "IC_WEIGHTED_CENTERED_RANK_SCORE", "trading_approved": False,
                  "confidence": {"state": "UNKNOWN", "value": None},
                  "uncertainty": {"state": "NOT_CALIBRATED", "value": None}} for s in symbols]
+        if budget is not None:
+            for row in rows:
+                symbol = row["instrument_id"]
+                row["weighted_rank_dispersion"] = sum(w * (v - blended[symbol])**2 for w, v in votes[symbol])**0.5
+    elif report is not None and report["state"] == "AVAILABLE":
+        report.update(state="UNKNOWN", reason="INSUFFICIENT_COMMON_INSTRUMENTS", effective_model_count=None)
     usable = bool(rows and max(r["prediction"] for r in rows) > min(r["prediction"] for r in rows))
-    return {"schema_version": IMPLEMENTATION, "request": request, "as_of": now.isoformat(),
+    return {"schema_version": BUDGET_SCHEMA if budget is not None else IMPLEMENTATION,
+        **({"model_budget": report} if budget is not None else {}), "request": request, "as_of": now.isoformat(),
         "dataset_id": dataset["dataset_id"], "source": dataset["source"],
         "input_classification": dataset["classification"], "signal_as_of": decision,
         "run_ids": [r["run_id"] for r in runs], "model_ids": sorted({m for r in runs for m in r["model_ids"]}),
@@ -278,7 +334,7 @@ def score_runs(runs, dataset, request):
         "usable_for_portfolio": usable, "trading_approved": False, "economically_validated": False,
         "metrics": {"eligible_models": sum(d["adaptive_weight"] > 0 for d in diagnostics),
                     "instruments": len(rows), "trading_approved": False},
-        "method": "MEAN_PRIOR_OOS_CS_SPEARMAN_POSITIVE_PART_SHRINK_N_OVER_N_PLUS_20",
+        "method": "MODEL_CAPPED_PRIOR_OOS_RANK_IC" if budget is not None else "MEAN_PRIOR_OOS_CS_SPEARMAN_POSITIVE_PART_SHRINK_N_OVER_N_PLUS_20",
         "library_versions": {"numpy": np.__version__, "pandas": pd.__version__},
         "notes": ["Latest-decision outcome and later-known label revisions are excluded from IC adaptation.",
                   "Two-name rank IC takes +/-1; neither IC nor shrinkage is calibrated confidence or economic validation.",
@@ -341,7 +397,7 @@ class SignalWorkspace:
             body = {key: value for key, value in payload.items() if key != "operation"}
             return self.run_from_pairs(body)
         fields = _fields(payload, {"run_ids", "now", "lookback", "min_ic_observations",
-                                   "max_ic_drift_psi", "min_ic_ir", "min_ic_tstat", "operation"},
+                                   "max_ic_drift_psi", "min_ic_ir", "min_ic_tstat", "model_budget", "operation"},
                          {"run_ids", "now"})
         ids = fields["run_ids"]
         if not isinstance(ids, list) or not 1 <= len(ids) <= 8 or len(set(ids)) != len(ids):
@@ -349,6 +405,13 @@ class SignalWorkspace:
         request = {"run_ids": sorted(sha256(i) for i in ids), "now": aware_timestamp(fields["now"]).isoformat(),
             "lookback": integer(fields.get("lookback", 20), 2, 200, "lookback"),
             "min_ic_observations": integer(fields.get("min_ic_observations", 5), 2, 200, "min_ic_observations")}
+        if "model_budget" in fields:
+            keys = {"min_active_models", "max_model_weight_bps"}
+            policy = _fields(fields["model_budget"], keys, keys)
+            request["model_budget"] = {
+                "min_active_models": integer(policy["min_active_models"], 2, 8, "min_active_models"),
+                "max_model_weight_bps": integer(policy["max_model_weight_bps"], 1250, 10000, "max_model_weight_bps"),
+            }
         if "max_ic_drift_psi" in fields:
             limit = float(fields["max_ic_drift_psi"])
             if not np.isfinite(limit) or limit <= 0:

@@ -46,7 +46,7 @@ KINDS = {
     **{key: family.kind for key, family in FAMILIES.items()},
 }
 # Research-only outputs are never portfolio-usable, whatever their fit state.
-RESEARCH_ONLY = frozenset({"garch", "hmm", "svr", "knn", "bayesian_ridge", "binomial_glm", "additive_spline", *FAMILIES})
+RESEARCH_ONLY = frozenset({"gaussian_process", "random_forest", "extra_trees", "garch", "hmm", "svr", "knn", "bayesian_ridge", "binomial_glm", "additive_spline", *FAMILIES})
 
 
 def identity(value: Any) -> str:
