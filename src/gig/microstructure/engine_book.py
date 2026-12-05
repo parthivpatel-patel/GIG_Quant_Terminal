@@ -63,7 +63,7 @@ def _source(value: Any) -> dict:
 
 def inspect_book(payload: dict[str, Any]) -> dict[str, Any]:
     """Inspect the submitted UTF-8 wire bytes. The result carries no execution authority."""
-    if set(payload) not in ({"wire_json"}, {"wire_json", "expected_sha256"}):
+    if not isinstance(payload, dict) or set(payload) not in ({"wire_json"}, {"wire_json", "expected_sha256"}):
         raise ValueError("engine inspection requires a wire document")
     raw = payload["wire_json"]
     if not isinstance(raw, str):
@@ -101,4 +101,40 @@ def inspect_book(payload: dict[str, Any]) -> dict[str, Any]:
             "expected_digest_matched": "expected_sha256" in payload, "source": source,
             "depth": result["depth"], "rows": rows, "market_data_origin": "UNKNOWN",
             "observation_time": None, "engine_authorship_verified": False,
+            "executable_liquidity_verified": False, "trading_authorized": False}
+
+
+def compare_books(inputs: dict[str, Any]) -> dict[str, Any]:
+    """Exact changes between compatible journal prefixes, in the producer's units."""
+    from fractions import Fraction
+
+    pair = _record(inputs, "earlier", "later")
+    earlier, later = (inspect_book(pair[key]) for key in ("earlier", "later"))
+    left, right = earlier["source"], later["source"]
+    if any(left[key] != right[key] for key in ("run_id", "session", "rules")) or earlier["depth"] != later["depth"]:
+        raise ValueError("book comparison requires matching run, session, instrument rules and depth")
+    if int(left["journal_prefix"]) >= int(right["journal_prefix"]) or int(left["revision"]) > int(right["revision"]):
+        raise ValueError("book comparison requires advancing journal prefix and nondecreasing revision")
+    if left["revision"] == right["revision"] and earlier["rows"] != later["rows"]:
+        raise ValueError("changed metrics at the same book revision")
+    rows = []
+    for old, new in zip(earlier["rows"], later["rows"], strict=True):
+        before, after = old["fraction"], new["fraction"]
+        state, delta = "UNAVAILABLE", None
+        if before is not None and after is not None:
+            old_value = Fraction(int(before["numerator"]), int(before["denominator"]))
+            new_value = Fraction(int(after["numerator"]), int(after["denominator"]))
+            difference = new_value - old_value
+            delta = {"numerator": str(difference.numerator), "denominator": str(difference.denominator)}
+            state = "AVAILABLE"
+        elif after is not None:
+            state = "BECAME_AVAILABLE"
+        elif before is not None:
+            state = "BECAME_UNAVAILABLE"
+        rows.append({"metric": old["metric"], "change_state": state, "delta": delta,
+                     "earlier": old, "later": new})
+    return {"comparison_version": "engine-book-prefix-v1", "specification_commit": SPEC_COMMIT,
+            "earlier_sha256": earlier["wire_sha256"], "later_sha256": later["wire_sha256"],
+            "earlier_source": left, "later_source": right, "depth": earlier["depth"], "rows": rows,
+            "market_data_origin": "UNKNOWN", "elapsed_market_time": None, "intervening_events_verified": False,
             "executable_liquidity_verified": False, "trading_authorized": False}

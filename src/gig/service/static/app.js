@@ -28,6 +28,7 @@
   const financialResearchKinds = ["workspace-financial-html", "workspace-financial-statements", "workspace-financial-digest", "workspace-financial-watch", "workspace-financial-watch-check", "workspace-financial-watch-history", "workspace-financial-investigate", "workspace-financial-call", "workspace-financial-transcript", "workspace-financial-compare", "workspace-financial-mention-diff", "workspace-financial-entity-graph", "workspace-financial-record-replay", "workspace-financial-source-review", "workspace-financial-xbrl-admit", "workspace-financial-xbrl", "workspace-financial-xbrl-compare"];
   const calculatorJournalKinds = ["workspace-calculator-save", "workspace-calculator-replay", "workspace-calculator-dataset", "workspace-calculator-covariance", "workspace-calculator-factor-neutral", "workspace-calculator-panel-beta", "workspace-calculator-size", "workspace-calculator-screen", "workspace-calculator-options", "workspace-calculator-size-record", "workspace-calculator-local-vol"];
   for (const kind of financialResearchKinds) workspaceActions[kind] = "financial-intelligence";
+  workspaceActions["workspace-engine-book-comparison"] = "calculator-journal";
   for (const kind of calculatorJournalKinds) workspaceActions[kind] = "calculator-journal";
   workspaceActions["workspace-options-overlay"] = "options-overlay";
   // BEGIN GENERATED BOUNDED FAMILIES
@@ -831,6 +832,14 @@
         maximum_price: "100000", maximum_quantity: "1000"}},
       metrics: Object.fromEntries(Object.entries(engineValues).map(([key, value]) =>
         [key, {unavailable: value === null ? (key === "depth_imbalance" ? "3" : "2") : "0", value}]))}}})};
+  const nextBook = JSON.parse(examples["engine-book-metrics"].wire_json);
+  nextBook.data.result.source.journal_prefix = "3";
+  nextBook.data.result.source.revision = "2";
+  const nextMetrics = {best_ask: engineRatio("103"), spread: engineRatio("4"), midpoint: engineRatio("101"),
+    microprice: engineRatio("101"), top_imbalance: engineRatio("0"), ask_depth: engineRatio("10"), depth_imbalance: engineRatio("0")};
+  for (const [key, value] of Object.entries(nextMetrics)) nextBook.data.result.metrics[key] = {unavailable: "0", value};
+  examples["workspace-engine-book-comparison"] = {operation: "save", kind: "engine-book-comparison",
+    inputs: {earlier: examples["engine-book-metrics"], later: {wire_json: JSON.stringify(nextBook)}}};
   examples["cost-evidence"] = { currency: "USD", benchmark_source: "authored-tape", as_of: "2026-09-30T21:00:00+00:00", match_tolerance_seconds: 1, max_participation: "0.25",
     estimates: [{ estimate_id: "authored-estimate-1", instrument: "SYN001", side: "BUY", quantity: "100", reference_price: "50", spread_bps: "4", commission_bps: "1", impact_eta: "0.1", adv_value: "5000000" }],
     fills: [
@@ -1234,6 +1243,7 @@
       "workspace-economic-replay": "Replay the saved economic research report and its source/model identities. No missing or delisted security outcome is replaced with zero.",
       "workspace-funded-risk": "Evaluate the actual SIMULATED cash-account positions and outstanding reservations using saved option models, fresh exact marks and explicit risk budgets. Hypothetical positions in research runs are ignored. Missing executed-print liquidity remains UNKNOWN; declared model assumptions do not certify economic value.",
       "workspace-funded-risk-replay": "Replay a saved actual-account risk report by identity. Historical risk evidence does not reapprove a changed account, reset a kill switch or manufacture missing exposures.",
+      "workspace-engine-book-comparison": "Save two book exports from the same run, session, instrument and depth. Compare exact metric movements as the journal advances. Missing sides have no numeric change. The saved calculation can be replayed.",
       "engine-book-metrics": "Inspect a version 1.0 book metric export from its original wire_json text. An optional expected_sha256 binds the bytes. This example is authored. Market origin, observation time and executable liquidity remain unknown.",
       "cost-evidence": "Inspect fees, half-spread, slippage and post-trade price moves. Select one timestamped print source for an interval VWAP benchmark. Positive side-adjusted basis points mean a worse fill before fees. Volume covers only the submitted prints. ESTIMATED, SIMULATED and OBSERVED_HISTORICAL costs are never summed together; simulated fills are never promoted by matching prints; BROKER_RECONCILED is unavailable because no broker is connected.",
       "provenance": "Evaluate a lineage record and its ancestry for archive inspection, point-in-time research or funded allocation at a cutoff. Missing publication, revision, identity, currency or availability evidence yields UNKNOWN, never ELIGIBLE.",
@@ -1513,6 +1523,14 @@
     const data = result.data;
     if (!["AVAILABLE", "STALE"].includes(result.state) || !isObject(data)) return;
     const entries = [];
+    const bookChange = data.result && data.result.comparison_version === "engine-book-prefix-v1" ? data.result : null;
+    if (bookChange) {
+      entries.push(["Engine run", bookChange.later_source.run_id], ["Journal prefixes",
+        bookChange.earlier_source.journal_prefix + " → " + bookChange.later_source.journal_prefix],
+        ["Market origin", bookChange.market_data_origin]);
+      for (const row of bookChange.rows) entries.push([row.metric.replaceAll("_", " "),
+        row.delta ? row.delta.numerator + "/" + row.delta.denominator : row.change_state.replaceAll("_", " ").toLowerCase()]);
+    }
     if (data.wire_schema === "gig.metric_result" && Array.isArray(data.rows)) {
       entries.push(["Engine run", data.source.run_id], ["Session", data.source.session.session],
         ["Journal prefix", data.source.journal_prefix], ["Requested depth", data.depth], ["Market origin", data.market_data_origin]);
@@ -1690,6 +1708,10 @@
     if (data.wire_schema === "gig.metric_result") {
       $("analysis-summary-title").textContent = "Engine book metrics";
       $("analysis-summary-note").textContent = "Exact fractions and missing codes from the submitted export. Inspection is read only. Market origin and observation time remain unknown.";
+    }
+    if (bookChange) {
+      $("analysis-summary-title").textContent = "Saved book comparison";
+      $("analysis-summary-note").textContent = "Exact changes in producer units. Order follows the submitted journal prefixes. Elapsed market time and intervening events remain unknown.";
     }
     $("analysis-summary").classList.remove("hidden");
     $("analysis-summary-values").querySelectorAll("dd").forEach(value => {
