@@ -820,6 +820,17 @@
   };
   examples.calendar = { calendar: "XNYS", start: "2026-11-23", end: "2026-11-30", as_of: "2026-11-27T18:00:00+00:00", last_bar_close: "2026-11-25T21:00:00+00:00", max_missed_sessions: 0, grace_seconds: 0 };
   examples["corporate-actions"] = { source: "authored-synthetic-action-fixture", classification: "SYNTHETIC", currency: "USD", as_of: "2026-09-29T20:00:00+00:00", mode: "SPLIT_ADJUSTED", rows: [ { instrument_id: "SYN001", timestamp: "2026-09-28T20:00:00+00:00", available_at: "2026-09-28T20:00:00+00:00", open: 100, high: 101, low: 99, close: 100, volume: 1000000 }, { instrument_id: "SYN001", timestamp: "2026-09-29T20:00:00+00:00", available_at: "2026-09-29T20:00:00+00:00", open: 50, high: 50.5, low: 49.5, close: 50, volume: 2000000 } ], actions: [ { action_id: "authored-split-1", instrument_id: "SYN001", source: "authored-synthetic-action-fixture", kind: "SPLIT", effective_at: "2026-09-29T13:30:00+00:00", available_at: "2026-09-27T21:00:00+00:00", ratio_new: 2, ratio_old: 1 } ] };
+  const engineRatio = (n, d = "1") => ({numerator: n, denominator: d});
+  const engineValues = {best_bid: engineRatio("99"), best_ask: null, spread: null,
+    midpoint: null, microprice: null, top_imbalance: null, bid_depth: engineRatio("10"),
+    ask_depth: engineRatio("0"), depth_imbalance: null};
+  examples["engine-book-metrics"] = {wire_json: JSON.stringify({schema: "gig.metric_result", version: "1.0",
+    data: {kind: "book", result: {depth: "1", source: {run_id: "GIG-authored-fixture", journal_prefix: "2",
+      revision: "1", session: {epoch: "0", session: "fixture"}, rules: {instrument: "1", venue: "1",
+        tick_size: engineRatio("1", "100"), lot_size: engineRatio("1"), minimum_price: "1",
+        maximum_price: "100000", maximum_quantity: "1000"}},
+      metrics: Object.fromEntries(Object.entries(engineValues).map(([key, value]) =>
+        [key, {unavailable: value === null ? (key === "depth_imbalance" ? "3" : "2") : "0", value}]))}}})};
   examples["cost-evidence"] = { currency: "USD", benchmark_source: "authored-tape", as_of: "2026-09-30T21:00:00+00:00", match_tolerance_seconds: 1, max_participation: "0.25",
     estimates: [{ estimate_id: "authored-estimate-1", instrument: "SYN001", side: "BUY", quantity: "100", reference_price: "50", spread_bps: "4", commission_bps: "1", impact_eta: "0.1", adv_value: "5000000" }],
     fills: [
@@ -1223,6 +1234,7 @@
       "workspace-economic-replay": "Replay the saved economic research report and its source/model identities. No missing or delisted security outcome is replaced with zero.",
       "workspace-funded-risk": "Evaluate the actual SIMULATED cash-account positions and outstanding reservations using saved option models, fresh exact marks and explicit risk budgets. Hypothetical positions in research runs are ignored. Missing executed-print liquidity remains UNKNOWN; declared model assumptions do not certify economic value.",
       "workspace-funded-risk-replay": "Replay a saved actual-account risk report by identity. Historical risk evidence does not reapprove a changed account, reset a kill switch or manufacture missing exposures.",
+      "engine-book-metrics": "Inspect a version 1.0 book metric export from its original wire_json text. An optional expected_sha256 binds the bytes. This example is authored. Market origin, observation time and executable liquidity remain unknown.",
       "cost-evidence": "Inspect fees, half-spread, slippage and post-trade price moves. Select one timestamped print source for an interval VWAP benchmark. Positive side-adjusted basis points mean a worse fill before fees. Volume covers only the submitted prints. ESTIMATED, SIMULATED and OBSERVED_HISTORICAL costs are never summed together; simulated fills are never promoted by matching prints; BROKER_RECONCILED is unavailable because no broker is connected.",
       "provenance": "Evaluate a lineage record and its ancestry for archive inspection, point-in-time research or funded allocation at a cutoff. Missing publication, revision, identity, currency or availability evidence yields UNKNOWN, never ELIGIBLE.",
       "workspace-microstructure-admit": "Admit explicitly authored SYNTHETIC quote and trade-print events with separate observation, acquisition and knowledge clocks. Quotes or displayed depth are not represented as executed liquidity.",
@@ -1501,6 +1513,12 @@
     const data = result.data;
     if (!["AVAILABLE", "STALE"].includes(result.state) || !isObject(data)) return;
     const entries = [];
+    if (data.wire_schema === "gig.metric_result" && Array.isArray(data.rows)) {
+      entries.push(["Engine run", data.source.run_id], ["Session", data.source.session.session],
+        ["Journal prefix", data.source.journal_prefix], ["Requested depth", data.depth], ["Market origin", data.market_data_origin]);
+      for (const row of data.rows) entries.push([row.metric.replaceAll("_", " "),
+        row.state === "AVAILABLE" ? row.fraction.numerator + "/" + row.fraction.denominator : "Unavailable · " + row.reason + " (" + row.engine_reason_code + ")"]);
+    }
     if (data.model_budget && Array.isArray(data.diagnostics)) {
       entries.push(["Model budget", data.model_budget.state], ["Eligible estimators", data.model_budget.eligible_model_names.join(", ") || "None"],
         ["Effective model count", data.model_budget.effective_model_count ?? "Unknown"],
@@ -1669,6 +1687,10 @@
     }));
     $("analysis-summary-title").textContent = data.operation === "calculator" ? "Saved calculation" : calculator ? "Calculation summary" : "Saved evidence summary";
     $("analysis-summary-note").textContent = data.operation === "calculator" ? "Saved from the inputs in this record and recomputed on replay. No order, allocation or trading approval is established." : calculator ? "Model estimate computed from the inputs you supplied. Nothing was saved or sent. No order, allocation or trading approval is established." : isObject(data.account) ? "SIMULATED supported-scope account. A dividend receivable is not available cash. Unknown valuation remains unknown; funding is not independently certified." : "Saved research diagnostics. Output units, missing folds and uncertainty remain explicit. No profitability, calibrated trading confidence or trading approval is established.";
+    if (data.wire_schema === "gig.metric_result") {
+      $("analysis-summary-title").textContent = "Engine book metrics";
+      $("analysis-summary-note").textContent = "Exact fractions and missing codes from the submitted export. Inspection is read only. Market origin and observation time remain unknown.";
+    }
     $("analysis-summary").classList.remove("hidden");
     $("analysis-summary-values").querySelectorAll("dd").forEach(value => {
       if (value.scrollHeight > value.clientHeight + 1 || value.scrollWidth > value.clientWidth + 1) value.tabIndex = 0;
