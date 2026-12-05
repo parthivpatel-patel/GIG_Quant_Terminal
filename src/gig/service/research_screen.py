@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from gig.artifacts import write_immutable
+from gig.checks import integer
 from gig.research.model_pipeline import sha256
 from gig.service.contracts import Contract, State
 from gig.service.options_workspace import OptionsWorkspace
@@ -46,35 +47,33 @@ def match_mentions(rows: list[dict[str, Any]], entity_mentions: list[dict[str, A
     """
     if not isinstance(entity_mentions, list):
         raise ValueError("entity_mentions must be a list")
-    instruments = {row["instrument_id"] for row in rows}
-    aliases: dict[str, str] = {}
-    for instrument in instruments:
-        aliases[instrument] = instrument
-        aliases[instrument.upper()] = instrument
-        if ":" in instrument:
-            suffix = instrument.split(":", 1)[1]
-            aliases[suffix] = instrument
-            aliases[suffix.upper()] = instrument
+    by_identity = {row["instrument_id"].upper(): row for row in rows}
+    by_symbol: dict[str, list[str]] = {}
+    for identity in by_identity:
+        by_symbol.setdefault(identity.split(":")[-1], []).append(identity)
     matched: list[dict[str, Any]] = []
     for mention in entity_mentions:
         if not isinstance(mention, dict) or not isinstance(mention.get("mention"), str):
             raise ValueError("entity mention requires a mention string")
-        candidates = [mention["mention"].strip()]
-        if isinstance(mention.get("symbol_mention"), str) and mention["symbol_mention"].strip():
-            candidates.append(mention["symbol_mention"].strip())
         text = mention["mention"].strip()
-        if ":" in text:
-            candidates.append(text.split(":", 1)[1].strip())
-        instrument = None
-        for candidate in candidates:
-            instrument = aliases.get(candidate) or aliases.get(candidate.upper())
-            if instrument is not None:
-                break
-        if instrument is None:
-            continue
-        row = next(item for item in rows if item["instrument_id"] == instrument)
+        key = text.upper()
+        row = by_identity.get(key)
+        if row is None:
+            namespace, separator, suffix = key.partition(":")
+            symbol_text = suffix if separator else mention.get("symbol_mention", key)
+            if not isinstance(symbol_text, str):
+                continue
+            symbol = symbol_text.strip().upper()
+            candidates = by_symbol.get(symbol, [])
+            if len(candidates) != 1:
+                continue
+            identity = candidates[0]
+            if separator and not (namespace in {"NYSE", "NASDAQ"} and identity == "US:" + symbol):
+                continue
+            row = by_identity[identity]
         matched.append({
-            "instrument_id": instrument,
+            "instrument_id": row["instrument_id"],
+            **({"provenance": mention["provenance"]} if "provenance" in mention else {}),
             "stance": row["stance"],
             "research_weight": float(row["research_weight"]),
             "mention": text,
@@ -493,6 +492,16 @@ class ResearchScreenWorkspace:
         ids = fields["signal_ids"]
         if not isinstance(ids, list) or not 2 <= len(ids) <= 32 or len(set(ids)) != len(ids):
             raise ValueError("monitor requires two to thirty-two distinct signal identities")
+        if "now" in fields:
+            cutoff = aware_timestamp(fields["now"])
+            try:
+                ids = [identity for identity in ids if aware_timestamp(self.signals.load(identity)["as_of"]) <= cutoff]
+            except FileNotFoundError:
+                ids = []
+            if not ids:
+                return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-screen",
+                                      classification="UNAVAILABLE", scope="workspace.research-screen",
+                                      error=public_error("DATA_UNAVAILABLE"))
         screens: list[dict[str, Any]] = []
         previous_id: str | None = None
         for signal_id in ids:
@@ -562,22 +571,49 @@ class ResearchScreenWorkspace:
                                   error=public_error("DATA_UNAVAILABLE"))
         return self._contract(document)
 
+    def _option_inputs(self, fields: dict[str, Any], ids: list[str]):
+        screen = self.load(fields["screen_id"])
+        workspace = OptionsWorkspace(self.base_dir)
+        runs = [workspace.load(identity) for identity in ids]
+        known_at = max(aware_timestamp(doc["as_of"]) for doc in (screen, *runs))
+        decision = aware_timestamp(fields["decision_at"]) if "decision_at" in fields else known_at
+        if known_at > decision:
+            raise ValueError("saved equity or options evidence postdates the decision")
+        return screen, runs, decision
+
+    @staticmethod
+    def _option_context(screen, options, decision):
+        symbol = options["underlying_id"]
+        linked = option_candidate(screen["rows"], symbol)
+        row = next((r for r in screen["rows"] if r["instrument_id"] == symbol), {})
+        expired = row.get("expires_at") and decision > aware_timestamp(row["expires_at"])
+        age = decision - aware_timestamp(options["observation_at"])
+        stale = age.value > options["request"]["max_age_seconds"] * 1_000_000_000
+        if stale or expired:
+            linked["option_candidate"] = "RESEARCH_STALE_EVIDENCE"
+        return {**linked, "quote_state": "STALE" if stale else "AVAILABLE",
+                "screen_expiration_state": "EXPIRED" if expired else row.get("expiration_state", "UNKNOWN"),
+                "option_source": options["source"], "option_classification": options["input_classification"],
+                "option_feed": options["feed"], "source_snapshot_id": options["source_snapshot_id"],
+                "observation_at": options["observation_at"], "knowledge_at": options["knowledge_at"],
+                "option_run_as_of": options["as_of"], "screen_as_of": screen["as_of"]}
+
     def link_options(self, payload: dict[str, Any]) -> Contract:
         """Attach research option candidates to an equity screen. Not an options order."""
-        fields = _fields(payload, {"screen_id", "options_run_id"}, {"screen_id", "options_run_id"})
+        fields = _fields(payload, {"screen_id", "options_run_id", "decision_at"}, {"screen_id", "options_run_id"})
         try:
-            screen = self.load(fields["screen_id"])
-            options = OptionsWorkspace(self.base_dir).load(fields["options_run_id"])
+            screen, (options,), decision = self._option_inputs(fields, [fields["options_run_id"]])
         except FileNotFoundError:
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-screen",
                                   classification="UNAVAILABLE", scope="workspace.research-screen.options",
                                   error=public_error("DATA_UNAVAILABLE"))
         underlying = options["underlying_id"]
-        linked = option_candidate(screen["rows"], underlying)
+        linked = self._option_context(screen, options, decision)
         quotes = options.get("metrics", {}).get("admitted_quotes", 0)
         body = {
             "schema_version": OPTIONS_LINK,
-            "as_of": screen["as_of"],
+            "as_of": decision.isoformat(),
+            "option_evidence": linked,
             "screen_id": screen["screen_id"],
             "options_run_id": options["run_id"],
             "dataset_id": screen["dataset_id"],
@@ -646,26 +682,19 @@ class ResearchScreenWorkspace:
 
     def scan_options(self, payload: dict[str, Any]) -> Contract:
         """Scan multiple saved options runs against one equity research screen."""
-        fields = _fields(payload, {"screen_id", "options_run_ids"}, {"screen_id", "options_run_ids"})
+        fields = _fields(payload, {"decision_at", "screen_id", "options_run_ids"}, {"screen_id", "options_run_ids"})
         ids = fields["options_run_ids"]
         if not isinstance(ids, list) or not 1 <= len(ids) <= 32 or len(set(ids)) != len(ids):
             raise ValueError("options scan requires one to thirty-two distinct options run identities")
         try:
-            screen = self.load(fields["screen_id"])
+            screen, runs, decision = self._option_inputs(fields, ids)
         except FileNotFoundError:
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-screen",
                                   classification="UNAVAILABLE", scope="workspace.research-screen.options",
                                   error=public_error("DATA_UNAVAILABLE"))
-        workspace = OptionsWorkspace(self.base_dir)
         rows: list[dict[str, Any]] = []
-        for options_run_id in ids:
-            try:
-                options = workspace.load(options_run_id)
-            except FileNotFoundError:
-                return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-screen",
-                                      classification="UNAVAILABLE", scope="workspace.research-screen.options",
-                                      error=public_error("DATA_UNAVAILABLE"))
-            linked = option_candidate(screen["rows"], options["underlying_id"])
+        for options in runs:
+            linked = self._option_context(screen, options, decision)
             term = options.get("term_structure") or []
             skew = options.get("skew") or []
             vts_rows = (options.get("vts") or {}).get("rows") or []
@@ -673,10 +702,11 @@ class ResearchScreenWorkspace:
             skew_secant = next((item.get("value") for item in skew if item.get("value") is not None), None)
             term_slope = next((item.get("value") for item in vts_rows if item.get("value") is not None), None)
             parts = [abs(float(value)) for value in (skew_secant, term_slope) if value is not None]
-            opportunity = (sum(parts) / len(parts)) if parts else None
+            opportunity = (sum(parts) / len(parts)) if parts and linked["quote_state"] == "AVAILABLE" and linked["screen_expiration_state"] != "EXPIRED" else None
             surface_state = (options.get("surface") or {}).get("state")
             rows.append({
                 "options_run_id": options["run_id"],
+                "option_evidence": linked,
                 "underlying_id": options["underlying_id"],
                 "equity_stance": linked["equity_stance"],
                 "option_candidate": linked["option_candidate"],
@@ -713,7 +743,8 @@ class ResearchScreenWorkspace:
         )
         body = {
             "schema_version": OPTIONS_SCAN,
-            "as_of": screen["as_of"],
+            "as_of": decision.isoformat(),
+            "screen_as_of": screen["as_of"],
             "screen_id": screen["screen_id"],
             "dataset_id": screen["dataset_id"],
             "signal_id": screen["signal_id"],
@@ -789,31 +820,27 @@ class ResearchScreenWorkspace:
         BUY screens prefer debit call verticals; SELL screens prefer debit put
         verticals. Profiles are expiry-only research diagnostics, not orders.
         """
-        fields = _fields(payload, {"screen_id", "options_run_ids", "width_strikes"},
+        fields = _fields(payload, {"decision_at", "screen_id", "options_run_ids", "width_strikes"},
                          {"screen_id", "options_run_ids"})
         ids = fields["options_run_ids"]
         if not isinstance(ids, list) or not 1 <= len(ids) <= 16 or len(set(ids)) != len(ids):
             raise ValueError("structure discovery requires one to sixteen distinct options run identities")
-        width = int(fields.get("width_strikes", 1))
-        if not 1 <= width <= 5:
-            raise ValueError("width_strikes must lie between 1 and 5")
+        width = integer(fields.get("width_strikes", 1), "width_strikes", 1, 5)
         try:
-            screen = self.load(fields["screen_id"])
+            screen, runs, decision = self._option_inputs(fields, ids)
         except FileNotFoundError:
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-screen",
                                   classification="UNAVAILABLE", scope="workspace.research-screen.options",
                                   error=public_error("DATA_UNAVAILABLE"))
         from gig.options.exotics import strategy as option_strategy
-        workspace = OptionsWorkspace(self.base_dir)
         structures: list[dict[str, Any]] = []
-        for options_run_id in ids:
-            try:
-                options = workspace.load(options_run_id)
-            except FileNotFoundError:
-                return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-screen",
-                                      classification="UNAVAILABLE", scope="workspace.research-screen.options",
-                                      error=public_error("DATA_UNAVAILABLE"))
-            linked = option_candidate(screen["rows"], options["underlying_id"])
+        exclusions = {"stale_or_expired": 0, "incompatible_multiplier": 0, "invalid_debit": 0}
+        evidence = []
+        for options in runs:
+            linked = self._option_context(screen, options, decision)
+            evidence.append({"options_run_id": options["run_id"], **linked})
+            if linked["option_candidate"] == "RESEARCH_STALE_EVIDENCE":
+                exclusions["stale_or_expired"] += 1
             if linked["option_candidate"] not in {"RESEARCH_CALL_CANDIDATE", "RESEARCH_PUT_CANDIDATE"}:
                 continue
             right = "CALL" if linked["option_candidate"] == "RESEARCH_CALL_CANDIDATE" else "PUT"
@@ -821,7 +848,7 @@ class ResearchScreenWorkspace:
                 row for row in options.get("rows", [])
                 if row.get("right") == right and row.get("state") == "AVAILABLE"
                 and row.get("midpoint") is not None and row.get("strike") is not None
-                and row.get("expiry") is not None
+                and row.get("expiry") is not None and aware_timestamp(row["expiry"]) > decision
             ]
             by_expiry: dict[str, list[dict[str, Any]]] = {}
             for row in admitted:
@@ -832,6 +859,9 @@ class ResearchScreenWorkspace:
                     continue
                 for index in range(len(ordered) - width):
                     low, high = ordered[index], ordered[index + width]
+                    if low["multiplier"] != high["multiplier"]:
+                        exclusions["incompatible_multiplier"] += 1
+                        continue
                     low_strike = float(low["strike"])
                     high_strike = float(high["strike"])
                     low_mid = float(low["midpoint"])
@@ -846,15 +876,29 @@ class ResearchScreenWorkspace:
                         long_mid, short_mid = high_mid, low_mid
                         structure = "DEBIT_PUT_VERTICAL"
                         kind = "PUT"
+                    if not 0 < long_mid - short_mid < high_strike - low_strike:
+                        exclusions["invalid_debit"] += 1
+                        continue
+                    long_leg, short_leg = (low, high) if right == "CALL" else (high, low)
+                    multiplier = long_leg["multiplier"]
+                    crossing = (long_leg["ask"] - short_leg["bid"]) * multiplier
+                    unit_width = (high_strike - low_strike) * multiplier
+                    greeks = {key: multiplier * (long_leg["greeks"][key] - short_leg["greeks"][key])
+                              for key in ("delta", "gamma", "vega", "theta", "rho")}
                     legs = [
                         {"kind": kind, "strike": long_strike, "quantity": 1, "premium": long_mid},
                         {"kind": kind, "strike": short_strike, "quantity": -1, "premium": short_mid},
                     ]
-                    multiplier = low.get("multiplier")
-                    profile = option_strategy(
-                        legs, multiplier=float(multiplier) if multiplier is not None else 1.0)
+                    profile = option_strategy(legs, multiplier=multiplier)
                     structures.append({
                         "options_run_id": options["run_id"],
+                        "source_snapshot_id": options["source_snapshot_id"],
+                        "long_contract_id": long_leg["contract_id"], "short_contract_id": short_leg["contract_id"],
+                        "multiplier": multiplier, "currency": "USD", "modeled_greeks": greeks,
+                        "quote_side_scenario": {"premium_usd": crossing,
+                            "max_loss_usd": crossing, "max_profit_usd": unit_width - crossing,
+                            "positive_upside": crossing < unit_width,
+                            "assumption": "BUY_ASK_SELL_BID_ZERO_FEES_NO_FILL_OR_DEPTH_ASSUMPTION"},
                         "underlying_id": options["underlying_id"],
                         "equity_stance": linked["equity_stance"],
                         "option_candidate": linked["option_candidate"],
@@ -882,14 +926,18 @@ class ResearchScreenWorkspace:
             row["structure_rank"] = index
         body = {
             "schema_version": OPTIONS_STRUCTURES,
-            "as_of": screen["as_of"],
+            "as_of": decision.isoformat(),
+            "screen_as_of": screen["as_of"],
             "screen_id": screen["screen_id"],
             "dataset_id": screen["dataset_id"],
             "signal_id": screen["signal_id"],
             "source": screen["source"],
             "input_classification": screen["input_classification"],
             "options_run_ids": [sha256(i) for i in ids],
-            "request": {"width_strikes": width},
+            "request": {"width_strikes": width}, "option_evidence": evidence, "exclusions": exclusions,
+            "greek_units": {"delta": "underlying units", "gamma": "underlying units per USD spot",
+                            "vega": "USD per volatility percentage point", "theta": "USD per calendar day",
+                            "rho": "USD per rate percentage point"},
             "rows": ranked,
             "options_trading_approved": False,
             "trading_approved": False,
@@ -953,7 +1001,7 @@ class ResearchScreenWorkspace:
 
     def enrich_mentions(self, payload: dict[str, Any]) -> Contract:
         """Attach Financial Intelligence entity mentions that lexically match screen names."""
-        fields = _fields(payload, {"screen_id", "document_id", "nlp_profile"}, {"screen_id", "document_id"})
+        fields = _fields(payload, {"screen_id", "document_id", "nlp_profile", "decision_at"}, {"screen_id", "document_id"})
         profile = fields.get("nlp_profile", "v1")
         try:
             screen = self.load(fields["screen_id"])
@@ -965,11 +1013,15 @@ class ResearchScreenWorkspace:
                                   classification="UNAVAILABLE", scope="workspace.research-screen.fi",
                                   error=public_error("DATA_UNAVAILABLE"))
         from gig.financial_intelligence import nlp
+        known = max(aware_timestamp(screen["as_of"]), aware_timestamp(admitted["metadata"]["known_at"]))
+        if "decision_at" in fields and aware_timestamp(fields["decision_at"]) < known:
+            raise ValueError("financial document or screen postdates the decision")
         extracted = nlp.extract(admitted["passages"], profile=profile)
         matches = match_mentions(screen["rows"], extracted.get("entity_mentions", []))
         body = {
             "schema_version": FI_ENRICH,
-            "as_of": screen["as_of"],
+            "as_of": known.isoformat(),
+            "screen_as_of": screen["as_of"], "document_known_at": admitted["metadata"]["known_at"],
             "screen_id": screen["screen_id"],
             "document_id": admitted["metadata"]["document_id"],
             "dataset_id": screen["dataset_id"],
@@ -1126,16 +1178,17 @@ class ResearchScreenWorkspace:
                     f"{len(inconsistent)} reviewed documents with INCONSISTENT checks")
         else:  # watch-check
             alert_changed = record.get("alert_state") == "CHANGED"
-            evidence_docs = list(record.get("new_document_ids") or [])
-            for document_id in evidence_docs:
-                try:
-                    admitted = corpus.document(document_id)
-                except FileNotFoundError:
-                    continue
-                extracted = nlp.extract(admitted["passages"], profile=profile)
-                for mention in extracted.get("entity_mentions", []):
-                    if isinstance(mention, dict):
-                        entity_mentions.append(mention)
+            # A watch snapshots the whole corpus, but a policy may use only
+            # new passages actually retrieved by its saved query.
+            selected: dict[str, set[str]] = {}
+            for hit in record["new_rows"]:
+                selected.setdefault(hit["document_id"], set()).add(hit["passage_id"])
+            evidence_docs = sorted(selected)
+            for document_id, wanted in selected.items():
+                passages = [p for p in corpus.document(document_id)["passages"] if p["passage_id"] in wanted]
+                if len(passages) != len(wanted):
+                    raise ValueError("saved watch citation unavailable")
+                entity_mentions.extend(nlp.extract(passages, profile=profile)["entity_mentions"])
             if alert_changed and evidence_docs:
                 structural_gates["WATCH_ALERT_CHANGED"] = "watch-check alert_state=CHANGED"
 
@@ -1147,6 +1200,7 @@ class ResearchScreenWorkspace:
             mention_counts[name] = mention_counts.get(name, 0) + 1
             evidence_by_name.setdefault(name, []).append({
                 "mention": match["mention"],
+                **({"provenance": match["provenance"]} if "provenance" in match else {}),
                 "link_state": match["link_state"],
                 "evidence_record_id": record["record_id"],
                 "evidence_operation": operation,
@@ -1196,6 +1250,7 @@ class ResearchScreenWorkspace:
             "dataset_id": screen["dataset_id"],
             "signal_id": screen["signal_id"],
             "evidence_kind": operation,
+            **({"watch_evidence_scope": "NEW_RETRIEVED_PASSAGES_ONLY"} if operation == "watch-check" else {}),
             "evidence_record_id": record["record_id"],
             "evidence_document_ids": evidence_docs,
             "source": screen["source"],

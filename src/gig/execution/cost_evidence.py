@@ -22,7 +22,7 @@ import math
 import unicodedata
 from bisect import bisect_left, bisect_right
 from collections.abc import Mapping, Sequence
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 from typing import Any
 
 from gig.timestamps import aware_timestamp
@@ -34,7 +34,7 @@ FILL_CLASSES = frozenset({SIMULATED, OBSERVED, BROKER})
 SIMULATOR_SOURCES = frozenset({"offline-simulator", "offline-oms", "synthetic"})
 _MAX_ROWS = 5000
 _TOP = {"currency", "as_of", "estimates", "fills", "prints", "match_tolerance_seconds",
-        "max_participation"}
+        "max_participation", "benchmark_source"}
 _ESTIMATE = {"estimate_id", "instrument", "side", "quantity", "reference_price", "spread_bps",
              "commission_bps", "impact_eta", "adv_value"}
 _FILL = {"fill_id", "instrument", "side", "quantity", "price", "fees", "executed_at",
@@ -171,7 +171,18 @@ def _match_prints(fills: list[dict[str, Any]], prints: list[dict[str, Any]], tol
         fill["matched_print_id"] = None if matched is None else matched["print_id"]
 
 
-def _fill(row: Mapping[str, Any], as_of_ns: int) -> dict[str, Any]:
+def _evidence_clock(row, observed, cutoff_ns, required):
+    if "knowledge_at" not in row:
+        if required:
+            raise ValueError("the selected tape benchmark requires explicit evidence knowledge clocks")
+        return None
+    known = aware_timestamp(row["knowledge_at"])
+    if known < observed or known.value > cutoff_ns:
+        raise ValueError("evidence knowledge clock falls outside the admissible interval")
+    return known.isoformat()
+
+
+def _fill(row: Mapping[str, Any], as_of_ns: int, clocked: bool = False) -> dict[str, Any]:
     evidence_class = row["evidence_class"]
     if not isinstance(evidence_class, str) or evidence_class not in FILL_CLASSES:
         raise ValueError("unsupported fill evidence class")
@@ -188,7 +199,7 @@ def _fill(row: Mapping[str, Any], as_of_ns: int) -> dict[str, Any]:
     quantity = _decimal(row["quantity"], "quantity", positive=True)
     price = _decimal(row["price"], "price", positive=True)
     fees = _decimal(row["fees"], "fees")
-    arrival = _fields(row["arrival"], _ARRIVAL, name="arrival")
+    arrival = _fields(row["arrival"], _ARRIVAL, {"knowledge_at"}, name="arrival")
     arrival_source = _source(arrival["source"], "arrival.source")
     simulated_arrival = _source_key(arrival_source) in SIMULATOR_SOURCES
     if evidence_class == OBSERVED and simulated_arrival:
@@ -199,6 +210,7 @@ def _fill(row: Mapping[str, Any], as_of_ns: int) -> dict[str, Any]:
     arrival_at = aware_timestamp(arrival["observed_at"])
     if arrival_at > executed:
         raise ValueError("arrival quote must be observed at or before execution")
+    arrival_known = _evidence_clock(arrival, arrival_at, executed.value, clocked)
     mid = (bid + ask) / 2
     touch = ask if side == 1 else bid
     spread = side * (touch - mid) * quantity
@@ -210,9 +222,10 @@ def _fill(row: Mapping[str, Any], as_of_ns: int) -> dict[str, Any]:
     impact_state = "UNKNOWN_NO_POST_TRADE_QUOTE"
     post_source = None
     post_at = None
+    post_known = None
     post = row.get("post_trade")
     if post is not None:
-        post = _fields(post, _POST, name="post_trade")
+        post = _fields(post, _POST, {"knowledge_at"}, name="post_trade")
         post_source = _source(post["source"], "post_trade.source")
         simulated_post = _source_key(post_source) in SIMULATOR_SOURCES
         if evidence_class == OBSERVED and simulated_post:
@@ -220,6 +233,7 @@ def _fill(row: Mapping[str, Any], as_of_ns: int) -> dict[str, Any]:
         post_at = aware_timestamp(post["observed_at"])
         if post_at <= executed or post_at.value > as_of_ns:
             raise ValueError("post-trade midpoint must follow execution and precede the cutoff")
+        post_known = _evidence_clock(post, post_at, as_of_ns, clocked)
         impact = side * (_decimal(post["mid"], "post_trade_mid", positive=True) - mid) * quantity
         impact_state = ("SIMULATED_QUOTE_MOVE_NOT_CAUSAL" if simulated_arrival or simulated_post
                         else "MEASURED_PRICE_MOVE_NOT_CAUSAL")
@@ -228,6 +242,8 @@ def _fill(row: Mapping[str, Any], as_of_ns: int) -> dict[str, Any]:
         "fill_id": _text(row["fill_id"], "fill_id"), "instrument": _text(row["instrument"], "instrument"),
         "side": row["side"], "evidence_class": evidence_class, "source": source,
         "arrival_source": arrival_source, "knowledge_at": knowledge.isoformat(),
+        **({"arrival_knowledge_at": arrival_known} if arrival_known else {}),
+        **({"post_trade_knowledge_at": post_known} if post_known else {}),
         "post_trade_source": post_source, "post_trade_at": post_at.isoformat() if post_at is not None else None,
         "quantity": quantity, "price": price, "notional": notional, "arrival_mid": mid,
         "executed_at": executed.isoformat(), "executed_ns": executed.value,
@@ -239,7 +255,7 @@ def _fill(row: Mapping[str, Any], as_of_ns: int) -> dict[str, Any]:
     }
 
 
-def _print(row: Mapping[str, Any], as_of_ns: int) -> dict[str, Any]:
+def _print(row: Mapping[str, Any], as_of_ns: int, clocked: bool = False) -> dict[str, Any]:
     observed = aware_timestamp(row["observed_at"])
     if observed.value > as_of_ns:
         raise ValueError("print observed after the report cutoff")
@@ -247,7 +263,8 @@ def _print(row: Mapping[str, Any], as_of_ns: int) -> dict[str, Any]:
     return {"print_id": _text(row["print_id"], "print_id"), "instrument": _text(row["instrument"], "instrument"),
             "price": _decimal(row["price"], "price", positive=True),
             "size": _decimal(row["size"], "size", positive=True),
-            "observed_ns": observed.value, "source": source, "source_key": _source_key(source)}
+            "observed_ns": observed.value, "knowledge_at": _evidence_clock(row, observed, as_of_ns, clocked),
+            "source": source, "source_key": _source_key(source)}
 
 
 def _participation(fill: dict[str, Any], prints: list[dict[str, Any]], limit: Decimal | None) -> None:
@@ -267,6 +284,52 @@ def _participation(fill: dict[str, Any], prints: list[dict[str, Any]], limit: De
         fill["capacity_state"] = "NO_ASSUMPTION_SUPPLIED"
     else:
         fill["capacity_state"] = "WITHIN_ASSUMPTION" if fill["participation"] <= limit else "EXCEEDS_ASSUMPTION"
+
+
+def _tape_benchmarks(fills: list[dict[str, Any]], prints: list[dict[str, Any]], source: str) -> None:
+    """Inclusive single-source print windows; prefix differences avoid a fill-by-print scan."""
+    source_key = _source_key(source)
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for row in prints:
+        if row["source_key"] == source_key:
+            groups.setdefault(row["instrument"], []).append(row)
+    windows = {}
+    # Inputs are bounded by 1e15 and 5,000 rows. At most 18 fractional
+    # places makes both prefix sums exact, including a tiny late trade.
+    with localcontext() as context:
+        context.prec = 80
+        for symbol, tape in groups.items():
+            stamps, sizes, values = [], [Decimal(0)], [Decimal(0)]
+            for row in sorted(tape, key=lambda item: item["observed_ns"]):
+                size, price = row["size"], row["price"]
+                if any(number.as_tuple().exponent < -18 for number in (size, price)):
+                    raise ValueError("tape benchmark permits at most 18 fractional places")
+                stamps.append(row["observed_ns"])
+                sizes.append(sizes[-1] + size)
+                values.append(values[-1] + size * price)
+            windows[symbol] = stamps, sizes, values
+        for fill in fills:
+            result: dict[str, Any] = {"source": source, "state": "UNKNOWN", "reason": "NO_ELIGIBLE_PRINTS",
+                      "vwap": None, "volume": None, "print_count": 0, "side_adjusted_bps": None}
+            fill["interval_benchmark"] = result
+            if _source_key(fill["source"]) == source_key:
+                result["reason"] = "SAME_SOURCE"
+                continue
+            if fill["instrument"] not in windows:
+                continue
+            stamps, sizes, values = windows[fill["instrument"]]
+            left = bisect_left(stamps, fill["arrival_ns"])
+            right = bisect_right(stamps, fill["executed_ns"])
+            if right > left:
+                volume = sizes[right] - sizes[left]
+                total_value = values[right] - values[left]
+                if fill["price"].as_tuple().exponent < -18:
+                    raise ValueError("tape benchmark fill price permits at most 18 fractional places")
+                signed_difference = _side(fill["side"]) * (fill["price"] * volume - total_value)
+                with localcontext() as display:
+                    display.prec = 28
+                    result.update(state="AVAILABLE", reason=None, print_count=right - left, volume=volume,
+                                  vwap=total_value / volume, side_adjusted_bps=signed_difference * 10_000 / total_value)
 
 
 def _aggregate(rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -295,17 +358,24 @@ def cost_evidence_report(payload: Mapping[str, Any]) -> dict[str, Any]:
     limit = None if limit is None else _decimal(limit, "max_participation", positive=True)
     if limit is not None and limit > 1:
         raise ValueError("max_participation must be at most 1")
+    benchmark = payload.get("benchmark_source")
+    if "benchmark_source" in payload:
+        benchmark = _source(benchmark, "benchmark_source")
+        if _source_key(benchmark) in SIMULATOR_SOURCES:
+            raise ValueError("tape benchmarks require an independent nonsimulator source")
     estimates = [_estimate(_fields(r, _ESTIMATE, name="estimate"))
                  for r in _rows(payload.get("estimates", []), "estimates")]
-    fills = [_fill(_fields(r, _FILL - {"post_trade"}, {"post_trade"}, name="fill"), as_of.value)
+    fills = [_fill(_fields(r, _FILL - {"post_trade"}, {"post_trade"}, name="fill"), as_of.value, benchmark is not None)
              for r in _rows(payload.get("fills", []), "fills")]
-    prints = [_print(_fields(r, _PRINT, name="print"), as_of.value)
+    prints = [_print(_fields(r, _PRINT, {"knowledge_at"}, name="print"), as_of.value, benchmark is not None)
               for r in _rows(payload.get("prints", []), "prints")]
     for name, rows, key in (("estimate", estimates, "estimate_id"), ("fill", fills, "fill_id"),
                             ("print", prints, "print_id")):
         if len({r[key] for r in rows}) != len(rows):
             raise ValueError(f"duplicate {name} identity")
     market_prints = [p for p in prints if p["source_key"] not in SIMULATOR_SOURCES]
+    if benchmark is not None:
+        _tape_benchmarks(fills, market_prints, benchmark)
     _match_prints(fills, market_prints, tolerance * 1_000_000_000)
     for fill in fills:
         _participation(fill, market_prints, limit)
@@ -323,7 +393,10 @@ def cost_evidence_report(payload: Mapping[str, Any]) -> dict[str, Any]:
         fill.pop("arrival_ns")
     inputs_sha256 = _hash(payload)
     report = {
-        "version": VERSION, "currency": currency, "as_of": as_of.isoformat(),
+        "version": "executed-cost-evidence-v3" if (benchmark is not None or any(p["knowledge_at"] for p in prints)
+                 or any("arrival_knowledge_at" in f or "post_trade_knowledge_at" in f for f in fills)) else VERSION,
+        **({"benchmark_scope": "SUBMITTED_SINGLE_SOURCE_PRINTS_AS_OF_REPORT"} if benchmark is not None else {}),
+        "currency": currency, "as_of": as_of.isoformat(),
         "inputs_sha256": inputs_sha256,
         "classes": {
             ESTIMATED: _aggregate(estimates),

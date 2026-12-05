@@ -192,6 +192,71 @@ class FundedWorkspace:
             raise ValueError("unsupported funded asset kind")
         return item
 
+    @_exact
+    def period_attribution(self, opening_id: str, closing_id: str, cutoff) -> Contract:
+        try:
+            opening, closing = self.load(opening_id), self.load(closing_id)
+        except FileNotFoundError:
+            return self._missing()
+        start, end = aware_timestamp(opening["as_of"]), aware_timestamp(closing["as_of"])
+        if end > cutoff:
+            return self._missing()
+        if start >= end:
+            raise ValueError("funded snapshots require strictly advancing clocks")
+        accounts = [opening["account"], closing["account"]]
+        if any(account["currency"] != "USD" or account["reconciliation_state"] != "AVAILABLE"
+               or account["funding_state"] != "AVAILABLE" or account["mark_state"] != "AVAILABLE"
+               for account in accounts):
+            return Contract.admit(State.UNKNOWN, None, source="funded-offline-account", classification="UNKNOWN",
+                                  as_of=end.isoformat(), scope="workspace.funded-account",
+                                  evidence_state="INCOMPLETE_FUNDED_PERIOD_ENDPOINT")
+        if accounts[0]["initial_cash"] != accounts[1]["initial_cash"]:
+            raise ValueError("funded periods must share the original capital base")
+        for key in ("executions", "lifecycle_events"):
+            previous = opening.get(key, [])
+            if previous != closing.get(key, [])[:len(previous)]:
+                raise ValueError("opening account history must precede the closing evidence")
+        for instrument, terms in opening["instruments"].items():
+            if closing["instruments"].get(instrument) != terms:
+                raise ValueError("instrument terms changed within the funded period")
+        def change(key):
+            return Decimal(accounts[1][key]) - Decimal(accounts[0][key])
+        old_rows, new_rows = ({r["instrument_id"]: r for r in account["rows"]} for account in accounts)
+        if old_rows.keys() - new_rows.keys():
+            raise ValueError("closing ledger lost instrument history")
+        rows = []
+        market_delta = Decimal(0)
+        trading_delta = Decimal(0)
+        for symbol, row in sorted(new_rows.items()):
+            prior = old_rows.get(symbol)
+            changes = {key: Decimal(row[key]) - (Decimal(prior[key]) if prior is not None else Decimal(0))
+                       for key in ("realized_gross_pnl", "unrealized_pnl", "fees", "market_value")}
+            realized, unrealized, fees = changes["realized_gross_pnl"], changes["unrealized_pnl"], changes["fees"]
+            contribution = realized + unrealized - fees
+            market_delta += changes["market_value"]
+            trading_delta += contribution
+            rows.append({"instrument_id": symbol, "kind": row["kind"], "opening_quantity": prior["quantity"] if prior else "0",
+                         "closing_quantity": row["quantity"], "realized_gross_change": str(realized),
+                         "unrealized_change": str(unrealized), "fees_incurred": str(fees),
+                         "net_change_before_dividends": str(contribution)})
+        nav_delta = change("nav")
+        if (nav_delta != change("total_pnl") or nav_delta != trading_delta + change("dividend_income")
+                or nav_delta != change("cash") + market_delta + change("dividend_receivable")):
+            raise ValueError("period P&L and NAV movements do not reconcile")
+        body = {"schema_version": "funded-period-attribution-v1", "opening_snapshot_id": opening_id,
+                "closing_snapshot_id": closing_id, "opening_as_of": start.isoformat(), "as_of": end.isoformat(),
+                "opening_nav": accounts[0]["nav"], "closing_nav": accounts[1]["nav"], "nav_change": str(nav_delta),
+                "cash_change": str(change("cash")), "market_value_change": str(market_delta),
+                "dividend_receivable_change": str(change("dividend_receivable")),
+                "dividend_income_change": str(change("dividend_income")), "reserved_cash_change": str(change("reserved_cash")),
+                "rows": rows, "currency": "USD", "classification": "SIMULATED", "trading_approved": False,
+                "fully_funded_certified": False, "external_counterparty_reconciliation": "UNKNOWN"}
+        identity = _hash(body)
+        return Contract.admit(State.AVAILABLE, {**body, "period_id": identity, "title": "Simulated USD period attribution"},
+                              source="funded-offline-account", classification="SYNTHETIC", as_of=end.isoformat(),
+                              source_identity=identity, scope="workspace.funded-account",
+                              evidence_state="RECOMPUTED_FROM_TWO_HASH_VERIFIED_FUNDED_SNAPSHOTS")
+
     def _publish(self, oms, document, request_id=None):
         identity = _hash(document)
         result = self._contract({**document, "snapshot_id": identity})
@@ -218,12 +283,15 @@ class FundedWorkspace:
             "dispatch": set(), "event": {"event"}, "settle": {"settlement_id", "instrument_id", "spot", "observed_at", "available_at", "fee"},
             "mark": {"marks", "max_age_seconds"}, "state": set(), "replay": {"snapshot_id"}, "kill": {"engaged"}}
         allowed["cancel"] = {"client_id"}
+        allowed["period-attribution"] = {"opening_snapshot_id", "closing_snapshot_id"}
         if not isinstance(operation, str) or operation not in allowed:
             raise ValueError("unsupported funded operation")
         fields = {"operation", "now"}|allowed[operation]
         if operation == "event":
             fields = fields | {"settlement_at"}
         _fields(request, fields, fields-({"settlement_at"} if operation == "event" else set()))
+        if operation == "period-attribution":
+            return self.period_attribution(request["opening_snapshot_id"], request["closing_snapshot_id"], at)
         if operation == "replay":
             try:
                 document = self.load(request["snapshot_id"])

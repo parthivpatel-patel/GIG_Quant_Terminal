@@ -601,7 +601,7 @@ checked("rejected pairs remain visible as backend screening evidence", () => ass
 const sprint6Actions = {
   "funded-initialize": "funded-account", "funded-register": "funded-account", "funded-reserve": "funded-account",
   "funded-dispatch": "funded-account", "funded-fill": "funded-account", "funded-cancel": "funded-account",
-  "funded-mark": "funded-account", "funded-settle": "funded-account", "funded-state": "funded-account", "funded-replay": "funded-account",
+  "funded-mark": "funded-account", "funded-settle": "funded-account", "funded-state": "funded-account", "funded-replay": "funded-account", "funded-period": "funded-account",
   "economic-research": "economic-research", "economic-replay": "economic-replay", "funded-risk": "funded-risk", "funded-risk-replay": "funded-risk-replay",
   "microstructure-admit": "microstructure-admit", "microstructure-research": "microstructure-research", "microstructure-replay": "microstructure-replay",
 };

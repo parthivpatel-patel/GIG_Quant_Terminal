@@ -8,6 +8,8 @@ connectivity or trading approval.
 from __future__ import annotations
 
 import hashlib
+import sqlite3
+from contextlib import closing
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
@@ -64,6 +66,13 @@ def _positive(value: Any, name: str) -> Decimal:
     return number
 
 
+def _evidence_clock(now: Any, *records: dict[str, Any] | None) -> pd.Timestamp:
+    at = aware_timestamp(now)
+    if any(record is not None and aware_timestamp(record["as_of"]) > at for record in records):
+        raise ValueError("saved research evidence postdates the decision")
+    return at
+
+
 class ResearchStrategyWorkspace:
     def __init__(self, base_dir: Path):
         self.workspace = TerminalWorkspace(base_dir)
@@ -97,7 +106,7 @@ class ResearchStrategyWorkspace:
         )
 
     def run(self, payload: dict[str, Any]) -> Contract:
-        allowed = {"screen_id", "now", "initial_cash", "n_long", "n_short", "gross_leverage",
+        allowed = {"screen_id", "size_id", "rebalance_id", "factor_rebalance_id", "now", "initial_cash", "n_long", "n_short", "gross_leverage",
                    "max_name_weight", "lot_size", "max_age_seconds", "annualization", "metadata",
                    "limits", "commission_bps", "slippage_bps", "price_tick", "max_turnover",
                    "max_transaction_cost", "fill"}
@@ -142,7 +151,7 @@ class ResearchStrategyWorkspace:
                                   readiness="RESEARCH_ONLY")
         prep = prepared["data"]
         fills: list[dict[str, Any]] = []
-        if fill:
+        if fill and prep["rows"]:
             self.execution.run({"operation": "dispatch", "now": fields["now"]})
             for client, row in zip(prep["prepared_client_ids"], prep["rows"], strict=True):
                 filled = self.execution.run({
@@ -208,7 +217,7 @@ class ResearchStrategyWorkspace:
                    "annualization", "metadata", "limits", "commission_bps", "slippage_bps",
                    "price_tick", "max_turnover", "max_transaction_cost", "fill", "document_id",
                    "nlp_profile", "estimate_cost", "spread_bps", "impact_eta", "findings_id",
-                   "calculator_record_id", "cost_rebalance", "rebalance_mode",
+                   "financial_watch_id", "financial_watch_policy", "calculator_record_id", "cost_rebalance", "rebalance_mode",
                    "min_trade_notional", "max_one_way_bps", "max_cost_nav", "alpha_scale",
                    "factor_rebalance", "factor_rebalance_mode", "n_factors", "min_obs",
                    "shrinkage", "max_ex_ante_vol", "max_systematic_share", "exposure_id"}
@@ -216,6 +225,12 @@ class ResearchStrategyWorkspace:
                                             "initial_cash", "n_long", "n_short", "gross_leverage",
                                             "max_name_weight", "lot_size", "max_age_seconds",
                                             "annualization", "metadata", "limits"})
+        watch_policy = fields.get("financial_watch_policy", "annotate")
+        if watch_policy not in {"annotate", "gate-hold", "weight-adjust"}:
+            raise ValueError("unknown financial watch policy")
+        if ("financial_watch_policy" in fields and "financial_watch_id" not in fields
+                or "financial_watch_id" in fields and "findings_id" in fields):
+            raise ValueError("provide a single financial watch or existing findings")
         estimate = fields.get("estimate_cost", False)
         if not isinstance(estimate, bool):
             raise ValueError("estimate_cost must be a boolean")
@@ -239,7 +254,8 @@ class ResearchStrategyWorkspace:
         screen = discovered["data"]
         enrich_data = None
         if "document_id" in fields:
-            enrich_payload = {"screen_id": screen["screen_id"], "document_id": fields["document_id"]}
+            enrich_payload = {"screen_id": screen["screen_id"], "document_id": fields["document_id"],
+                              "decision_at": fields["now"]}
             if "nlp_profile" in fields:
                 enrich_payload["nlp_profile"] = fields["nlp_profile"]
             enriched = self.screens.enrich_mentions(enrich_payload).to_dict()
@@ -261,9 +277,23 @@ class ResearchStrategyWorkspace:
         for key in ("max_age_seconds", "vol_scale", "target_volatility", "max_expected_shortfall",
                     "regime_short_bars", "regime_long_bars", "max_gross_exposure",
                     "max_adv_participation", "previous_size_id", "max_size_turnover",
-                    "annualization", "findings_id"):
+                    "annualization", "findings_id", "calculator_record_id"):
             if key in fields:
                 size_payload[key] = fields[key]
+        watch_check = None
+        if "financial_watch_id" in fields:
+            from gig.service.financial_workspace import FinancialIntelligenceWorkspace
+            checked = FinancialIntelligenceWorkspace(self.base_dir).run({
+                "operation": "watch-check", "watch_id": fields["financial_watch_id"], "as_of": fields["now"]})
+            if checked.to_dict()["state"] != State.AVAILABLE.value:
+                return checked
+            watch_check = checked.to_dict()["data"]
+            annotated = self.screens.annotate_fi_findings({
+                "screen_id": screen["screen_id"], "watch_check_id": watch_check["record_id"],
+                "policy": watch_policy, "nlp_profile": fields.get("nlp_profile", "v2")})
+            if annotated.to_dict()["state"] != State.AVAILABLE.value:
+                return annotated
+            size_payload["findings_id"] = annotated.to_dict()["data"]["findings_id"]
         if "max_adv_participation" in fields and "adv_lookback_bars" in fields:
             size_payload["adv_lookback_bars"] = fields["adv_lookback_bars"]
         sized = self.size(size_payload).to_dict()
@@ -372,12 +402,17 @@ class ResearchStrategyWorkspace:
                      "max_gross_exposure", "max_adv_participation", "adv_lookback_bars",
                      "previous_size_id", "max_size_turnover", "document_id", "nlp_profile",
                      "estimate_cost", "spread_bps", "impact_eta", "findings_id",
-                     "calculator_record_id", "cost_rebalance", "rebalance_mode",
+                     "financial_watch_id", "financial_watch_policy", "calculator_record_id", "cost_rebalance", "rebalance_mode",
                      "min_trade_notional", "max_one_way_bps", "max_cost_nav", "alpha_scale",
                      "factor_rebalance", "factor_rebalance_mode", "n_factors", "min_obs",
                      "shrinkage", "max_ex_ante_vol", "max_systematic_share", "exposure_id"}
         simulate_payload = {key: fields[key] for key in fields if key not in size_only}
         simulate_payload["screen_id"] = screen["screen_id"]
+        simulate_payload["size_id"] = sized["data"]["size_id"]
+        if rebalance_data is not None:
+            simulate_payload["rebalance_id"] = rebalance_data["rebalance_id"]
+        if factor_reb_data is not None:
+            simulate_payload["factor_rebalance_id"] = factor_reb_data["factor_rebalance_id"]
         simulated = self.run(simulate_payload).to_dict()
         if simulated["state"] != State.AVAILABLE.value or not isinstance(simulated.get("data"), dict):
             return Contract.admit(simulated["state"], simulated.get("data"),
@@ -444,6 +479,14 @@ class ResearchStrategyWorkspace:
                 "Broker connectivity stays disabled; trading stays unapproved.",
             ],
         }
+        body["execution_quantity_cap_source"] = sized["data"]["size_id"]
+        if watch_check is not None:
+            body["financial_watch"] = {
+                "watch_id": watch_check["watch_id"], "check_id": watch_check["record_id"],
+                "findings_id": size_payload["findings_id"], "policy": watch_policy,
+                "as_of": watch_check["as_of"], "alert_state": watch_check["alert_state"],
+                "classification": watch_check["classification"],
+            }
         identity = _hash(body)
         document = {**body, "cycle_id": identity}
         self._path("cycles").mkdir(parents=True, exist_ok=True)
@@ -491,7 +534,7 @@ class ResearchStrategyWorkspace:
         fields = _fields(payload, allowed, {"signal_ids", "now", "portfolio_notional",
                                             "max_name_notional", "lot_size"})
         monitor_payload = {key: fields[key] for key in fields
-                           if key in {"signal_ids", "buy_threshold", "sell_threshold"}}
+                           if key in {"signal_ids", "buy_threshold", "sell_threshold", "now"}}
         monitored = self.screens.monitor(monitor_payload).to_dict()
         if monitored["state"] != State.AVAILABLE.value or not isinstance(monitored.get("data"), dict):
             return Contract.admit(monitored["state"], monitored.get("data"),
@@ -505,7 +548,8 @@ class ResearchStrategyWorkspace:
         screen_id = monitor["latest_screen_id"]
         enrich_data = None
         if "document_id" in fields:
-            enrich_payload = {"screen_id": screen_id, "document_id": fields["document_id"]}
+            enrich_payload = {"screen_id": screen_id, "document_id": fields["document_id"],
+                              "decision_at": fields["now"]}
             if "nlp_profile" in fields:
                 enrich_payload["nlp_profile"] = fields["nlp_profile"]
             enriched = self.screens.enrich_mentions(enrich_payload).to_dict()
@@ -542,7 +586,7 @@ class ResearchStrategyWorkspace:
         scan_data = None
         if "options_run_ids" in fields:
             scanned = self.screens.scan_options({
-                "screen_id": screen_id, "options_run_ids": fields["options_run_ids"],
+                "screen_id": screen_id, "options_run_ids": fields["options_run_ids"], "decision_at": fields["now"],
             }).to_dict()
             if scanned["state"] != State.AVAILABLE.value or not isinstance(scanned.get("data"), dict):
                 return Contract.admit(scanned["state"], scanned.get("data"),
@@ -620,24 +664,32 @@ class ResearchStrategyWorkspace:
                               evidence="HASH_VERIFIED_RESEARCH_OPPORTUNITY_WATCH",
                               identity_key="watch_id")
 
+    def _outcome_panel(self, dataset: dict[str, Any], fields: dict[str, Any], decision: str) -> tuple[dict[str, Any], pd.Timestamp]:
+        outcome = (PersistedDatasetWorkspace(self.base_dir).load(fields["outcome_dataset_id"])
+                   if "outcome_dataset_id" in fields else dataset)
+        at = _evidence_clock(fields.get("now", decision), outcome, {"as_of": decision})
+        if any(dataset["request"][key] != outcome["request"].get(key)
+               for key in dataset["request"] if key not in {"as_of", "end"}):
+            raise ValueError("outcome dataset must preserve the decision panel source, universe and return conventions")
+        return outcome, at
+
     def exit_eval(self, payload: dict[str, Any]) -> Contract:
         """Historical stop-loss / take-profit path evaluation on saved research sizes.
 
         Uses the saved dataset return panel after the size decision clock.
         Results are research-only path diagnostics, not broker exits.
         """
-        fields = _fields(payload, {"size_id", "stop_loss_pct", "take_profit_pct", "horizon_bars"},
+        fields = _fields(payload, {"size_id", "now", "outcome_dataset_id", "stop_loss_pct", "take_profit_pct", "horizon_bars"},
                          {"size_id", "stop_loss_pct", "take_profit_pct", "horizon_bars"})
         stop = _positive(fields["stop_loss_pct"], "stop_loss_pct")
         take = _positive(fields["take_profit_pct"], "take_profit_pct")
         if stop > Decimal("1") or take > Decimal("5"):
             raise ValueError("stop_loss_pct or take_profit_pct exceeds the research bound")
-        horizon = int(fields["horizon_bars"])
-        if not 1 <= horizon <= 252:
-            raise ValueError("horizon_bars must lie between 1 and 252")
+        horizon = integer(fields["horizon_bars"], "horizon_bars", 1, 252)
         try:
             sized = self.load_size(fields["size_id"])
             dataset = PersistedDatasetWorkspace(self.base_dir).load(sized["dataset_id"])
+            outcome_dataset, at = self._outcome_panel(dataset, fields, sized["as_of"])
         except FileNotFoundError:
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
                                   classification="UNAVAILABLE", scope="workspace.research-strategy",
@@ -646,19 +698,19 @@ class ResearchStrategyWorkspace:
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
                                   classification="UNAVAILABLE", scope="workspace.research-strategy",
                                   error=public_error("DATA_UNAVAILABLE"))
-        panel = pd.DataFrame(dataset["panel_rows"])
+        panel = pd.DataFrame(outcome_dataset["panel_rows"])
         if "return_1" not in panel or "timestamp" not in panel:
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
                                   classification="UNAVAILABLE", scope="workspace.research-strategy",
                                   error=public_error("DATA_UNAVAILABLE"))
         decision = aware_timestamp(sized["as_of"])
+        grid = panel.pivot(index="timestamp", columns="instrument_id", values="return_1")
+        grid.index = pd.to_datetime(grid.index, utc=True)
+        window = grid.loc[(grid.index > decision) & (grid.index <= at)].sort_index().head(horizon)
         rows_out: list[dict[str, Any]] = []
         for row in sized["rows"]:
             symbol = row["instrument_id"]
-            series = panel.loc[panel["instrument_id"] == symbol, ["timestamp", "return_1"]].copy()
-            series["timestamp"] = pd.to_datetime(series["timestamp"], utc=True)
-            series = series.sort_values("timestamp")
-            forward = series.loc[series["timestamp"] > decision].head(horizon)
+            forward = window.reindex(columns=[symbol])[symbol]
             if forward.empty:
                 rows_out.append({
                     "instrument_id": symbol, "side": row["side"], "outcome": "NO_FORWARD_PATH",
@@ -669,12 +721,18 @@ class ResearchStrategyWorkspace:
                 continue
             sign = 1.0 if row["side"] == "buy" else -1.0
             wealth = 1.0
-            outcome = "HORIZON"
+            outcome = "PARTIAL_PATH"
+            bars_observed = 0
             hit_bar = None
             path_return = None
-            for index, (_, point) in enumerate(forward.iterrows(), start=1):
-                wealth *= 1.0 + sign * float(point["return_1"])
-                path_return = wealth - 1.0
+            for index, daily in enumerate(forward, start=1):
+                if not np.isfinite(daily):
+                    break
+                wealth *= 1.0 + float(daily)
+                path_return = sign * (wealth - 1.0)
+                bars_observed = index
+                if index == horizon:
+                    outcome = "HORIZON"
                 if path_return <= -float(stop):
                     outcome = "STOP_LOSS"
                     hit_bar = index
@@ -685,16 +743,19 @@ class ResearchStrategyWorkspace:
                     break
             rows_out.append({
                 "instrument_id": symbol, "side": row["side"], "outcome": outcome,
-                "bars_observed": int(len(forward) if hit_bar is None else hit_bar),
+                "bars_observed": bars_observed,
                 "path_return": None if path_return is None else float(path_return),
                 "hit_bar": hit_bar, "stop_loss_pct": str(stop), "take_profit_pct": str(take),
                 "trading_approved": False,
             })
         counts = {key: sum(1 for row in rows_out if row["outcome"] == key)
-                  for key in ("STOP_LOSS", "TAKE_PROFIT", "HORIZON", "NO_FORWARD_PATH")}
+                  for key in ("STOP_LOSS", "TAKE_PROFIT", "HORIZON", "NO_FORWARD_PATH", "PARTIAL_PATH")}
         body = {
             "schema_version": EXIT_EVAL,
-            "as_of": sized["as_of"],
+            "as_of": at.isoformat(),
+            "decision_as_of": sized["as_of"],
+            "outcome_dataset_id": outcome_dataset["dataset_id"],
+            "return_basis": "SIGNED_FIXED_UNITS_FROM_ENTRY_CLOSE_EXCLUDING_COSTS",
             "dataset_id": sized["dataset_id"],
             "screen_id": sized["screen_id"],
             "size_id": sized["size_id"],
@@ -767,20 +828,25 @@ class ResearchStrategyWorkspace:
         dataset_ids = {item["dataset_id"] for item in evaluations}
         if len(dataset_ids) != 1:
             raise ValueError("exit evaluations must share one dataset identity")
-        totals = {"STOP_LOSS": 0, "TAKE_PROFIT": 0, "HORIZON": 0, "NO_FORWARD_PATH": 0, "names": 0}
+        if len({item["size_id"] for item in evaluations}) != len(evaluations):
+            raise ValueError("duplicate position book in exit feedback")
+        if len({dumps(item["request"]) for item in evaluations}) != 1 or len({
+                item.get("return_basis", "LEGACY_SIGNED_PERIOD_COMPOUNDING") for item in evaluations}) != 1:
+            raise ValueError("exit feedback requires comparable barriers, horizons and return conventions")
+        totals = {"STOP_LOSS": 0, "TAKE_PROFIT": 0, "HORIZON": 0, "NO_FORWARD_PATH": 0, "PARTIAL_PATH": 0, "names": 0}
         path_returns: list[float] = []
         for item in evaluations:
-            for key in ("STOP_LOSS", "TAKE_PROFIT", "HORIZON", "NO_FORWARD_PATH"):
+            for key in ("STOP_LOSS", "TAKE_PROFIT", "HORIZON", "NO_FORWARD_PATH", "PARTIAL_PATH"):
                 totals[key] += int(item["metrics"].get(key, 0))
             totals["names"] += int(item["metrics"].get("names", 0))
             for row in item["rows"]:
-                if row.get("path_return") is not None:
+                if row["outcome"] in {"STOP_LOSS", "TAKE_PROFIT", "HORIZON"} and row.get("path_return") is not None:
                     path_returns.append(float(row["path_return"]))
         observed = totals["STOP_LOSS"] + totals["TAKE_PROFIT"] + totals["HORIZON"]
         mean_path = (sum(path_returns) / len(path_returns)) if path_returns else None
         body = {
             "schema_version": FEEDBACK,
-            "as_of": max(item["as_of"] for item in evaluations),
+            "as_of": max(aware_timestamp(item["as_of"]) for item in evaluations).isoformat(),
             "dataset_id": next(iter(dataset_ids)),
             "exit_eval_ids": [sha256(i) for i in ids],
             "source": evaluations[-1]["source"],
@@ -1225,16 +1291,36 @@ class ResearchStrategyWorkspace:
         If ``now`` is before ``next_due``, returns STALE without executing.
         After ``max_ticks``, further ticks are UNAVAILABLE.
         """
-        from datetime import timedelta
-
         fields = _fields(payload, {"schedule_id", "now"}, {"schedule_id", "now"})
+        identity = sha256(fields["schedule_id"])
+        clock = aware_timestamp(fields["now"])
         try:
-            plan = self.load_schedule_state(fields["schedule_id"])
+            self.load_schedule(identity)
         except FileNotFoundError:
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
                                   classification="UNAVAILABLE", scope="workspace.research-strategy",
                                   error=public_error("DATA_UNAVAILABLE"))
-        clock = aware_timestamp(fields["now"])
+        journal = self._path("schedules/" + identity + ".sqlite")
+        with closing(sqlite3.connect(journal, timeout=0)) as connection, connection:
+            try:
+                connection.execute("CREATE TABLE IF NOT EXISTS progress (id INTEGER PRIMARY KEY CHECK(id=1), pointer BLOB NOT NULL)")
+                connection.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError as exc:
+                if (getattr(exc, "sqlite_errorcode", 0) & 255) != sqlite3.SQLITE_BUSY:
+                    raise
+                return self._uncertain_tick(identity, clock, "SCHEDULE_TICK_IN_PROGRESS")
+            return self._tick_locked(self.load_schedule_state(identity), clock, connection)
+
+    @staticmethod
+    def _uncertain_tick(identity: str, clock: pd.Timestamp, reason: str) -> Contract:
+        return Contract.admit(State.UNKNOWN, None, source="persisted-research-strategy",
+                              classification="UNKNOWN", as_of=clock.isoformat(),
+                              scope="workspace.research-strategy", model_identity=identity,
+                              model_version=TICK, evidence_state=reason, readiness="RESEARCH_ONLY")
+
+    def _tick_locked(self, plan: dict[str, Any], clock: pd.Timestamp, connection: sqlite3.Connection) -> Contract:
+        from datetime import timedelta
+
         due = aware_timestamp(plan["next_due"])
         if int(plan["ticks_completed"]) >= int(plan["max_ticks"]):
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
@@ -1300,15 +1386,45 @@ class ResearchStrategyWorkspace:
                 evidence_state="HASH_VERIFIED_RESEARCH_STRATEGY_SCHEDULE_TICK",
                 readiness="RESEARCH_ONLY",
             )
+        # The database write lock serializes callers. The immutable start marker
+        # survives a process death before SQLite can commit the progress pointer.
+        sequence = int(plan["ticks_completed"]) + 1
+        stem = f"schedule-attempts/{plan['schedule_id']}/{sequence}"
+        intent = self._path(stem + ".intent.json")
+        receipt = self._path(stem + ".result.json")
+        if intent.is_file():
+            started = loads(intent.read_bytes())
+            if started["schedule_id"] != plan["schedule_id"] or started["sequence"] != sequence:
+                raise ValueError("schedule attempt identity mismatch")
+            original_clock = aware_timestamp(started["as_of"])
+            if clock < original_clock:
+                return self._uncertain_tick(plan["schedule_id"], clock, "SCHEDULE_ATTEMPT_POSTDATES_REQUEST")
+            clock = original_clock
+            if plan["action"] == "cycle" and not receipt.is_file():
+                return self._uncertain_tick(plan["schedule_id"], clock, "OFFLINE_CYCLE_RECONCILIATION_REQUIRED")
+        else:
+            started = {"schedule_id": plan["schedule_id"], "sequence": sequence, "as_of": clock.isoformat()}
+            write_immutable(intent, dumps(started).encode())
         request = {**plan["request"], "now": clock.isoformat()}
-        # Chain the prior tick size so later cycles/watches measure turnover and delta TCA.
         if "previous_size_id" not in request and plan.get("last_size_id"):
             request["previous_size_id"] = plan["last_size_id"]
-        if plan["action"] == "cycle":
-            executed = self.cycle(request).to_dict()
+        if receipt.is_file():
+            saved = loads(receipt.read_bytes())
+            if saved["attempt"] != started:
+                raise ValueError("schedule receipt differs from the pending attempt")
+            if plan["action"] == "cycle":
+                result_contract = self.replay_cycle({"cycle_id": saved["result_id"]})
+            else:
+                result_contract = self.replay_watch({"watch_id": saved["result_id"]})
+            if result_contract.to_dict()["state"] != State.AVAILABLE.value:
+                return self._uncertain_tick(plan["schedule_id"], clock, "SCHEDULE_RESULT_UNAVAILABLE")
         else:
-            executed = self.watch(request).to_dict()
+            result_contract = self.cycle(request) if plan["action"] == "cycle" else self.watch(request)
+        executed = result_contract.to_dict()
         if executed["state"] != State.AVAILABLE.value or not isinstance(executed.get("data"), dict):
+            # A normal non-admission may be retried with newly available data.
+            # An interrupted/raised offline action retains its uncertainty fence.
+            intent.unlink()
             return Contract.admit(executed["state"], executed.get("data"),
                                   source="persisted-research-strategy",
                                   classification=executed["provenance"]["classification"],
@@ -1317,6 +1433,7 @@ class ResearchStrategyWorkspace:
                                   error=executed.get("error"),
                                   readiness="RESEARCH_ONLY")
         result = executed["data"]
+        write_immutable(receipt, dumps({"attempt": started, "result_id": result[plan["action"] + "_id"]}).encode())
         completed = int(plan["ticks_completed"]) + 1
         next_due = (clock + timedelta(seconds=int(plan["cadence_seconds"]))).isoformat()
         exit_eval_id = None
@@ -1505,7 +1622,7 @@ class ResearchStrategyWorkspace:
         document = {**body, "tick_id": identity}
         self._path("schedule-ticks").mkdir(parents=True, exist_ok=True)
         write_immutable(self._path("schedule-ticks/" + identity + ".json"), dumps(document).encode())
-        # Advance mutable schedule bookkeeping in a companion pointer file.
+        # Commit progress after the durable result and tick receipt exist.
         pointer = {
             "schedule_id": plan["schedule_id"],
             "ticks_completed": completed,
@@ -1530,8 +1647,8 @@ class ResearchStrategyWorkspace:
             "factor_breaches": factor_breaches if factor_breached else plan.get("factor_breaches") or [],
             "invalidation_id": invalidation_id if invalidation_id is not None else plan.get("invalidation_id"),
         }
-        pointer_path = self._path("schedules/" + plan["schedule_id"] + ".pointer.json")
-        pointer_path.write_bytes(dumps(pointer).encode())
+        wire = dumps({"pointer": pointer, "sha256": _hash(pointer)}).encode()
+        connection.execute("INSERT OR REPLACE INTO progress (id, pointer) VALUES (1, ?)", (wire,))
         return self._contract(document, title="Unapproved research strategy schedule tick",
                               model_version=TICK,
                               evidence="HASH_VERIFIED_RESEARCH_STRATEGY_SCHEDULE_TICK",
@@ -1540,10 +1657,29 @@ class ResearchStrategyWorkspace:
     def load_schedule_state(self, schedule_id: str) -> dict[str, Any]:
         plan = self.load_schedule(schedule_id)
         pointer_path = self._path("schedules/" + plan["schedule_id"] + ".pointer.json")
-        if pointer_path.is_file():
+        journal = self._path("schedules/" + plan["schedule_id"] + ".sqlite")
+        pointer = None
+        if journal.is_file():
+            with closing(sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True)) as reader:
+                if reader.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='progress'").fetchone():
+                    row = reader.execute("SELECT pointer FROM progress WHERE id=1").fetchone()
+                    if row:
+                        stored = loads(bytes(row[0]))
+                        pointer = stored["pointer"]
+                        if _hash(pointer) != stored["sha256"]:
+                            raise ValueError("schedule progress checksum mismatch")
+        if pointer is None and pointer_path.is_file():
             pointer = loads(pointer_path.read_bytes())
+        if pointer is not None:
             if pointer.get("schedule_id") != plan["schedule_id"]:
                 raise ValueError("schedule pointer integrity mismatch")
+            tick_id = sha256(pointer["last_tick_id"])
+            tick = loads(self._path("schedule-ticks/" + tick_id + ".json").read_bytes())
+            evidence = {key: value for key, value in tick.items() if key != "tick_id"}
+            if (tick.get("tick_id") != tick_id or _hash(evidence) != tick_id
+                    or tick["schedule_id"] != plan["schedule_id"] or tick["tick_index"] != pointer["ticks_completed"]
+                    or tick["next_due"] != pointer["next_due"]):
+                raise ValueError("schedule progress differs from its saved tick")
             return {**plan, "ticks_completed": pointer["ticks_completed"],
                     "next_due": pointer["next_due"], "last_tick_id": pointer.get("last_tick_id"),
                     "last_size_id": pointer.get("last_size_id"),
@@ -1742,6 +1878,9 @@ class ResearchStrategyWorkspace:
         if findings is not None and findings["screen_id"] != screen["screen_id"]:
             raise ValueError("findings_id must reference the same screen_id")
         if findings is not None:
+            if (findings.get("evidence_kind") == "watch-check" and findings.get("policy") != "annotate"
+                    and findings.get("watch_evidence_scope") != "NEW_RETRIEVED_PASSAGES_ONLY"):
+                raise ValueError("rerun the financial annotation to bind retrieved watch passages")
             if "evidence_as_of" not in findings:
                 raise ValueError("rerun the financial annotation to establish its evidence cutoff")
             if aware_timestamp(findings["as_of"]) > aware_timestamp(fields["now"]):
@@ -1777,7 +1916,7 @@ class ResearchStrategyWorkspace:
                                       classification="UNAVAILABLE",
                                       scope="workspace.research-strategy",
                                       error=public_error("DATA_UNAVAILABLE"))
-        at = aware_timestamp(fields["now"])
+        at = _evidence_clock(fields["now"], screen, dataset, previous_size)
         portfolio = _positive(fields["portfolio_notional"], "portfolio_notional")
         name_cap = _positive(fields["max_name_notional"], "max_name_notional")
         lot = int(fields["lot_size"])
@@ -1832,7 +1971,7 @@ class ResearchStrategyWorkspace:
             for row in screen_rows:
                 alloc_weight = allocation_weights.get(row["instrument_id"])
                 updated = dict(row)
-                if alloc_weight is None or alloc_weight == 0.0:
+                if not alloc_weight or row["stance"] == "RESEARCH_HOLD" or row["research_weight"] == 0:
                     updated["research_weight"] = 0.0
                 else:
                     sign = 1.0 if float(row.get("research_weight", 0)) >= 0 else -1.0
@@ -1840,7 +1979,10 @@ class ResearchStrategyWorkspace:
                         sign = -1.0
                     elif row.get("stance") == "RESEARCH_BUY":
                         sign = 1.0
-                    updated["research_weight"] = sign * abs(float(alloc_weight))
+                    adjustment = 1.0
+                    if findings and row.get("fi_weight_adjusted"):
+                        adjustment = findings["request"]["weight_demote"] ** min(row["fi_mention_count"], 8)
+                    updated["research_weight"] = sign * abs(float(alloc_weight)) * adjustment
                     updated["allocation_weight_source"] = weight_kind
                 remapped.append(updated)
             screen_rows = remapped
@@ -1936,7 +2078,8 @@ class ResearchStrategyWorkspace:
                     and row["corporate_action_policy"] == source_policy
                     and (symbol not in marks
                          or aware_timestamp(row["timestamp"]) > aware_timestamp(marks[symbol]["as_of"]))):
-                marks[symbol] = {"price": str(row["close"]), "as_of": row["timestamp"]}
+                marks[symbol] = {"price": str(row["close"]), "as_of": row["timestamp"],
+                                 "source_sha256": row["snapshot_hash"]}
         if set(marks) != set(symbols):
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
                                   classification="UNAVAILABLE", scope="workspace.research-strategy",
@@ -2306,7 +2449,7 @@ class ResearchStrategyWorkspace:
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
                                   classification="UNAVAILABLE", scope="workspace.research-strategy",
                                   error=public_error("DATA_UNAVAILABLE"))
-        at = aware_timestamp(fields["now"])
+        at = _evidence_clock(fields["now"], source, proposal)
         lot = int(fields.get("lot_size", source["request"]["lot_size"]))
         if lot < 1:
             raise ValueError("lot_size must be a positive integer")
@@ -2493,7 +2636,7 @@ class ResearchStrategyWorkspace:
                                       classification="UNAVAILABLE",
                                       scope="workspace.research-strategy",
                                       error=public_error("DATA_UNAVAILABLE"))
-        at = aware_timestamp(fields["now"])
+        at = _evidence_clock(fields["now"], sized, previous)
         spread_bps = _positive(fields.get("spread_bps", "4"), "spread_bps")
         commission_bps = _positive(fields.get("commission_bps", "1"), "commission_bps")
         if spread_bps > Decimal("500") or commission_bps > Decimal("500"):
@@ -2740,7 +2883,7 @@ class ResearchStrategyWorkspace:
                                       classification="UNAVAILABLE",
                                       scope="workspace.research-strategy",
                                       error=public_error("DATA_UNAVAILABLE"))
-        at = aware_timestamp(fields["now"])
+        at = _evidence_clock(fields["now"], sized, cost, previous)
         portfolio = Decimal(sized["request"]["portfolio_notional"])
         target = {
             row["instrument_id"]: Decimal(row["target_notional"]) * (
@@ -3008,7 +3151,7 @@ class ResearchStrategyWorkspace:
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
                                   classification="UNAVAILABLE", scope="workspace.research-strategy",
                                   error=public_error("DATA_UNAVAILABLE"))
-        at = aware_timestamp(fields["now"])
+        at = _evidence_clock(fields["now"], sized)
         n_factors = int(fields.get("n_factors", 3))
         if not 1 <= n_factors <= 8:
             raise ValueError("n_factors must lie between 1 and 8")
@@ -3205,7 +3348,7 @@ class ResearchStrategyWorkspace:
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
                                   classification="UNAVAILABLE", scope="workspace.research-strategy",
                                   error=public_error("DATA_UNAVAILABLE"))
-        at = aware_timestamp(fields["now"])
+        at = _evidence_clock(fields["now"], sized)
         exposure: dict[str, Any] | None = None
         if "exposure_id" in fields:
             try:
@@ -3215,6 +3358,7 @@ class ResearchStrategyWorkspace:
                                       classification="UNAVAILABLE",
                                       scope="workspace.research-strategy",
                                       error=public_error("DATA_UNAVAILABLE"))
+            _evidence_clock(at, exposure)
             if exposure["size_id"] != sized["size_id"]:
                 raise ValueError("exposure_id must reference the same size_id")
             if exposure["dataset_id"] != sized["dataset_id"]:
@@ -3369,7 +3513,7 @@ class ResearchStrategyWorkspace:
         into systematic (common-factor) and specific contributions. Research
         diagnostics only — not broker P&L or trading approval.
         """
-        fields = _fields(payload, {"size_id", "now", "horizon_bars", "n_factors", "min_obs",
+        fields = _fields(payload, {"size_id", "now", "horizon_bars", "outcome_dataset_id", "n_factors", "min_obs",
                                    "lookback", "shrinkage", "annualization"},
                          {"size_id", "now", "horizon_bars"})
         horizon = int(fields["horizon_bars"])
@@ -3392,7 +3536,9 @@ class ResearchStrategyWorkspace:
             raise ValueError("annualization must be a positive integer")
         try:
             sized = self.load_size(fields["size_id"])
-            dataset = PersistedDatasetWorkspace(self.base_dir).load(sized["dataset_id"])
+            datasets = PersistedDatasetWorkspace(self.base_dir)
+            dataset = datasets.load(sized["dataset_id"])
+            outcome, at = self._outcome_panel(dataset, fields, sized["as_of"])
         except FileNotFoundError:
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
                                   classification="UNAVAILABLE", scope="workspace.research-strategy",
@@ -3401,7 +3547,6 @@ class ResearchStrategyWorkspace:
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
                                   classification="UNAVAILABLE", scope="workspace.research-strategy",
                                   error=public_error("DATA_UNAVAILABLE"))
-        at = aware_timestamp(fields["now"])
         decision = aware_timestamp(sized["as_of"])
         portfolio = Decimal(sized["request"]["portfolio_notional"])
         if portfolio <= 0:
@@ -3439,7 +3584,9 @@ class ResearchStrategyWorkspace:
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
                                   classification="UNAVAILABLE", scope="workspace.research-strategy",
                                   error=public_error("DATA_UNAVAILABLE"))
-        forward = wide.loc[wide.index > decision].head(horizon)
+        outcomes = pd.DataFrame(outcome["panel_rows"]).pivot(index="timestamp", columns="instrument_id", values="return_1")
+        outcomes.index = pd.to_datetime(outcomes.index, utc=True)
+        forward = outcomes.loc[(outcomes.index > decision) & (outcomes.index <= at)].sort_index().reindex(columns=symbols).head(horizon)
         b = model.exposures.reindex(index=symbols).fillna(0.0).to_numpy(dtype=float)
         w = weights.reindex(symbols).fillna(0.0).to_numpy(dtype=float)
         # OLS factor scores per bar: f = (B'B)^{-1} B' r for held names.
@@ -3456,7 +3603,9 @@ class ResearchStrategyWorkspace:
         factor_names = list(model.exposures.columns)
         cum_factors = {name: 0.0 for name in factor_names}
         for stamp, row in forward.iterrows():
-            r = row.reindex(symbols).fillna(0.0).to_numpy(dtype=float)
+            r = row.to_numpy(dtype=float)
+            if not np.isfinite(r).all():
+                break
             total = float(w @ r)
             scores = gram_inv @ (b.T @ r)
             factor_parts = {
@@ -3486,6 +3635,7 @@ class ResearchStrategyWorkspace:
             "schema_version": FACTOR_ATTRIBUTION,
             "as_of": at.isoformat(),
             "dataset_id": sized["dataset_id"],
+            "outcome_dataset_id": outcome["dataset_id"],
             "screen_id": sized["screen_id"],
             "size_id": sized["size_id"],
             "source": sized["source"],
@@ -3515,13 +3665,14 @@ class ResearchStrategyWorkspace:
             "classification": "MODEL_ESTIMATE",
             "metrics": {
                 "bars_observed": len(path_rows),
+                "outcome_status": "COMPLETE" if len(path_rows) == horizon else ("PARTIAL" if path_rows else "UNAVAILABLE"),
                 "horizon_bars": horizon,
-                "cumulative_total": cum_total,
-                "cumulative_systematic": cum_systematic,
-                "cumulative_specific": cum_specific,
-                "factor_cumulative": cum_factors,
+                "cumulative_total": cum_total if path_rows else None,
+                "cumulative_systematic": cum_systematic if path_rows else None,
+                "cumulative_specific": cum_specific if path_rows else None,
+                "factor_cumulative": cum_factors if path_rows else None,
                 "systematic_share_of_path": (
-                    cum_systematic / cum_total if cum_total != 0 else float("nan")),
+                    cum_systematic / cum_total if cum_total != 0 else None),
                 "trading_approved": False,
             },
             "notes": [

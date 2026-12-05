@@ -113,7 +113,7 @@
   for (const [key] of boundedFamilies) workspaceActions[boundedKind(key)] = "research-model";
   workspaceActions["workspace-options-overlay-replay"] = "options-overlay-replay";
   Object.assign(workspaceActions, { "workspace-economic-research": "economic-research", "workspace-economic-replay": "economic-replay", "workspace-microstructure-admit": "microstructure-admit", "workspace-microstructure-research": "microstructure-research", "workspace-microstructure-replay": "microstructure-replay", "workspace-funded-risk": "funded-risk", "workspace-funded-risk-replay": "funded-risk-replay" });
-  for (const operation of ["initialize", "register", "reserve", "dispatch", "fill", "cancel", "mark", "settle", "state", "replay"]) workspaceActions["workspace-funded-" + operation] = "funded-account";
+  for (const operation of ["initialize", "register", "reserve", "dispatch", "fill", "cancel", "mark", "settle", "state", "replay", "period"]) workspaceActions["workspace-funded-" + operation] = "funded-account";
   Object.assign(workspaceActions, { "workspace-lifecycle-configure": "funded-lifecycle", "workspace-lifecycle-split": "funded-lifecycle", "workspace-lifecycle-dividend": "funded-lifecycle", "workspace-lifecycle-apply": "funded-lifecycle", "workspace-lifecycle-state": "funded-lifecycle", "workspace-lifecycle-replay": "funded-lifecycle", "workspace-statement-admit": "statement-admit", "workspace-statement-reconcile": "statement-reconcile", "workspace-statement-replay": "statement-replay", "workspace-observed-fetch": "observed-reference", "workspace-observed-admit": "observed-reference", "workspace-observed-research": "observed-reference", "workspace-observed-replay": "observed-reference" });
   workspaceActions["workspace-observed-evaluate"] = "observed-reference";
   workspaceActions["workspace-observed-evaluation-replay"] = "observed-reference";
@@ -816,14 +816,14 @@
   };
   examples.calendar = { calendar: "XNYS", start: "2026-11-23", end: "2026-11-30", as_of: "2026-11-27T18:00:00+00:00", last_bar_close: "2026-11-25T21:00:00+00:00", max_missed_sessions: 0, grace_seconds: 0 };
   examples["corporate-actions"] = { source: "authored-synthetic-action-fixture", classification: "SYNTHETIC", currency: "USD", as_of: "2026-09-29T20:00:00+00:00", mode: "SPLIT_ADJUSTED", rows: [ { instrument_id: "SYN001", timestamp: "2026-09-28T20:00:00+00:00", available_at: "2026-09-28T20:00:00+00:00", open: 100, high: 101, low: 99, close: 100, volume: 1000000 }, { instrument_id: "SYN001", timestamp: "2026-09-29T20:00:00+00:00", available_at: "2026-09-29T20:00:00+00:00", open: 50, high: 50.5, low: 49.5, close: 50, volume: 2000000 } ], actions: [ { action_id: "authored-split-1", instrument_id: "SYN001", source: "authored-synthetic-action-fixture", kind: "SPLIT", effective_at: "2026-09-29T13:30:00+00:00", available_at: "2026-09-27T21:00:00+00:00", ratio_new: 2, ratio_old: 1 } ] };
-  examples["cost-evidence"] = { currency: "USD", as_of: "2026-09-30T21:00:00+00:00", match_tolerance_seconds: 1, max_participation: "0.25",
+  examples["cost-evidence"] = { currency: "USD", benchmark_source: "authored-tape", as_of: "2026-09-30T21:00:00+00:00", match_tolerance_seconds: 1, max_participation: "0.25",
     estimates: [{ estimate_id: "authored-estimate-1", instrument: "SYN001", side: "BUY", quantity: "100", reference_price: "50", spread_bps: "4", commission_bps: "1", impact_eta: "0.1", adv_value: "5000000" }],
     fills: [
-      { fill_id: "authored-sim-1", instrument: "SYN001", side: "BUY", quantity: "100", price: "50.03", fees: "1.00", executed_at: "2026-09-30T14:00:05+00:00", knowledge_at: "2026-09-30T14:00:05+00:00", evidence_class: "SIMULATED", source: "offline-simulator", arrival: { bid: "49.98", ask: "50.02", observed_at: "2026-09-30T14:00:00+00:00", source: "authored-quote" }, post_trade: { mid: "50.04", observed_at: "2026-09-30T14:05:00+00:00", source: "authored-quote" } },
-      { fill_id: "authored-hist-1", instrument: "SYN002", side: "SELL", quantity: "200", price: "20.00", fees: "0.50", executed_at: "2026-09-30T15:00:00+00:00", knowledge_at: "2026-09-30T16:00:00+00:00", evidence_class: "OBSERVED_HISTORICAL", source: "authored-execution-report", arrival: { bid: "20.01", ask: "20.03", observed_at: "2026-09-30T14:59:59+00:00", source: "authored-quote" } } ],
+      { fill_id: "authored-sim-1", instrument: "SYN001", side: "BUY", quantity: "100", price: "50.03", fees: "1.00", executed_at: "2026-09-30T14:00:05+00:00", knowledge_at: "2026-09-30T14:00:05+00:00", evidence_class: "SIMULATED", source: "offline-simulator", arrival: { bid: "49.98", ask: "50.02", observed_at: "2026-09-30T14:00:00+00:00", knowledge_at: "2026-09-30T14:00:00+00:00", source: "authored-quote" }, post_trade: { mid: "50.04", observed_at: "2026-09-30T14:05:00+00:00", knowledge_at: "2026-09-30T14:05:00+00:00", source: "authored-quote" } },
+      { fill_id: "authored-hist-1", instrument: "SYN002", side: "SELL", quantity: "200", price: "20.00", fees: "0.50", executed_at: "2026-09-30T15:00:00+00:00", knowledge_at: "2026-09-30T16:00:00+00:00", evidence_class: "OBSERVED_HISTORICAL", source: "authored-execution-report", arrival: { bid: "20.01", ask: "20.03", observed_at: "2026-09-30T14:59:59+00:00", knowledge_at: "2026-09-30T14:59:59+00:00", source: "authored-quote" } } ],
     prints: [
-      { print_id: "authored-print-1", instrument: "SYN002", price: "20.00", size: "200", observed_at: "2026-09-30T15:00:00.400+00:00", source: "authored-tape" },
-      { print_id: "authored-print-2", instrument: "SYN002", price: "20.02", size: "600", observed_at: "2026-09-30T14:59:59.500+00:00", source: "authored-tape" } ] };
+      { print_id: "authored-print-1", instrument: "SYN002", price: "20.00", size: "200", observed_at: "2026-09-30T15:00:00.400+00:00", knowledge_at: "2026-09-30T15:00:00.400+00:00", source: "authored-tape" },
+      { print_id: "authored-print-2", instrument: "SYN002", price: "20.02", size: "600", observed_at: "2026-09-30T14:59:59.500+00:00", knowledge_at: "2026-09-30T14:59:59.500+00:00", source: "authored-tape" } ] };
   examples.provenance = { record_id: "UCI_DOW_JONES_WEEKLY_2011", as_of: "2026-11-04T00:00:00+00:00", purpose: "point_in_time_research" };
   const fixtureTimestamp = (day) => `2026-09-${String(day).padStart(2, "0")}T20:00:00+00:00`;
   examples["workspace-bars"] = { source: "authored-synthetic-workbench-v1", classification: "SYNTHETIC", corporate_action_policy: "RAW", currency: "USD", rows: Array.from({ length: 28 }, (_, index) => ["SYN001", "SYN002"].map((instrument_id, instrument) => { const close = instrument ? 50 - index * .2 : 100 + index * .5; return { instrument_id, timestamp: fixtureTimestamp(index + 1), available_at: fixtureTimestamp(index + 1), open: close - .2, high: close + 1, low: close - 1, close, volume: 1000000 }; })).flat() };
@@ -988,6 +988,7 @@
   examples["workspace-funded-mark"] = { operation: "mark", now: fundedNow, marks: { SYN101: { price: "110", as_of: fundedNow }, [fundedOption]: { price: "2.924497", as_of: fundedNow } }, max_age_seconds: 3600 };
   examples["workspace-funded-settle"] = { operation: "settle", now: "2026-12-02T15:49:00Z", settlement_id: "authored-funded-expiry-1", instrument_id: fundedOption, spot: "100", observed_at: "2026-12-02T15:49:00Z", available_at: "2026-12-02T15:49:00Z", fee: "0" };
   examples["workspace-funded-state"] = { operation: "state", now: fundedNow };
+  examples["workspace-funded-period"] = { operation: "period-attribution", now: fundedNow, opening_snapshot_id: "0".repeat(64), closing_snapshot_id: "0".repeat(64) };
   examples["workspace-funded-replay"] = { operation: "replay", now: fundedNow, snapshot_id: "0".repeat(64) };
   examples["workspace-economic-research"] = { kind: "CPU", run_ids: ["0".repeat(64)], now: pipelineStamp(79), annualization: 98280, cost_bps_grid: [0, 10], slippage_bps_grid: [0, 5], notional: 10000, participation_limit: .1, declared_trials: 4, bootstrap_repetitions: 100, block_size: 5, seed: 17 };
   examples["workspace-economic-replay"] = { report_id: "0".repeat(64) };
@@ -1039,6 +1040,10 @@
     if (kind === "workspace-financial-entity-graph" && workflowReferences.financial_document_id) example.document_ids = [workflowReferences.financial_document_id];
     if (["workspace-financial-compare", "workspace-financial-mention-diff"].includes(kind) && workflowReferences.financial_base_document_id) Object.assign(example, { base_document_id: workflowReferences.financial_base_document_id, revised_document_id: workflowReferences.financial_document_id });
     if (kind === "workspace-financial-watch-history" && workflowReferences.watch_check_ids?.length) example.check_ids = [...workflowReferences.watch_check_ids];
+    if (kind === "workspace-research-cycle" && workflowReferences.financial_watch_id) {
+      example.financial_watch_id = workflowReferences.financial_watch_id;
+      example.financial_watch_policy = "annotate";
+    }
     if (kind === "workspace-financial-watch-check" && workflowReferences.financial_watch_id) example.watch_id = workflowReferences.financial_watch_id;
     if (kind === "workspace-financial-record-replay" && workflowReferences.financial_record_id) example.record_id = workflowReferences.financial_record_id;
     if (kind === "workspace-financial-source-review" && workflowReferences.financial_investigation_id) example.record_id = workflowReferences.financial_investigation_id;
@@ -1141,6 +1146,11 @@
     if (kind === "workspace-economic-research" && workflowReferences.run_id) example.run_ids = [workflowReferences.run_id];
     if (kind === "workspace-economic-replay" && workflowReferences.economic_report_id) example.report_id = workflowReferences.economic_report_id;
     if (kind === "workspace-microstructure-replay" && workflowReferences.microstructure_report_id) example.report_id = workflowReferences.microstructure_report_id;
+    if (kind === "workspace-funded-period") {
+      if (workflowReferences.funded_period_open_id) example.opening_snapshot_id = workflowReferences.funded_period_open_id;
+      if (workflowReferences.funded_snapshot_id) example.closing_snapshot_id = workflowReferences.funded_snapshot_id;
+      if (workflowReferences.funded_snapshot_at) example.now = workflowReferences.funded_snapshot_at;
+    }
     if (kind === "workspace-funded-replay" && workflowReferences.funded_snapshot_id) example.snapshot_id = workflowReferences.funded_snapshot_id;
     if (["workspace-funded-risk", "workspace-funded-factor-risk"].includes(kind) && workflowReferences.options_run_id) example.options_run_ids = [workflowReferences.options_run_id];
     if (kind === "workspace-funded-risk-replay" && workflowReferences.funded_risk_id) example.report_id = workflowReferences.funded_risk_id;
@@ -1192,12 +1202,13 @@
       "workspace-funded-mark": "Reconcile SIMULATED positions, exact cash, premium and fee flows using explicit fresh marks. Missing liabilities and unsupported financing remain unknown; no global funding certification is implied.",
       "workspace-funded-settle": "Apply the declared European CASH-settlement assumption using an explicit underlying observation at exact expiry. No physical delivery, American early exercise or observed broker assignment is inferred.",
       "workspace-funded-state": "Inspect the separate SIMULATED cash-account lifecycle and funding evidence. This does not fetch quotes, place orders or replace missing marks.",
+      "workspace-funded-period": "Compare two chronological, reconciled USD account snapshots. Changes in cash, market value and dividend receivables must agree with realized and unrealized P&L, dividend income and fees.",
       "workspace-funded-replay": "Verify and reload an immutable SIMULATED account snapshot. Historical replay does not reapprove a current portfolio or reset its capital.",
       "workspace-economic-research": "Evaluate saved admitted out-of-sample research under explicit cost, slippage, capacity and multiple-trial assumptions. Bootstrap/statistical diagnostics do not establish validated profitability, alpha or production suitability.",
       "workspace-economic-replay": "Replay the saved economic research report and its source/model identities. No missing or delisted security outcome is replaced with zero.",
       "workspace-funded-risk": "Evaluate the actual SIMULATED cash-account positions and outstanding reservations using saved option models, fresh exact marks and explicit risk budgets. Hypothetical positions in research runs are ignored. Missing executed-print liquidity remains UNKNOWN; declared model assumptions do not certify economic value.",
       "workspace-funded-risk-replay": "Replay a saved actual-account risk report by identity. Historical risk evidence does not reapprove a changed account, reset a kill switch or manufacture missing exposures.",
-      "cost-evidence": "Decompose fills into fees, half-spread, slippage and measured post-trade price move against a causal arrival quote. ESTIMATED, SIMULATED and OBSERVED_HISTORICAL costs are never summed together; simulated fills are never promoted by matching prints; BROKER_RECONCILED is unavailable because no broker is connected.",
+      "cost-evidence": "Inspect fees, half-spread, slippage and post-trade price moves. Select one timestamped print source for an interval VWAP benchmark. Positive side-adjusted basis points mean a worse fill before fees. Volume covers only the submitted prints. ESTIMATED, SIMULATED and OBSERVED_HISTORICAL costs are never summed together; simulated fills are never promoted by matching prints; BROKER_RECONCILED is unavailable because no broker is connected.",
       "provenance": "Evaluate a lineage record and its ancestry for archive inspection, point-in-time research or funded allocation at a cutoff. Missing publication, revision, identity, currency or availability evidence yields UNKNOWN, never ELIGIBLE.",
       "workspace-microstructure-admit": "Admit explicitly authored SYNTHETIC quote and trade-print events with separate observation, acquisition and knowledge clocks. Quotes or displayed depth are not represented as executed liquidity.",
       "workspace-microstructure-research": "Compute causal quote/print diagnostics from admitted events: best-queue OFI, trade classification, Kyle regression and volume-bucket VPIN where supported. Capacity and impact estimates remain model assumptions, not executable liquidity.",
@@ -1231,17 +1242,17 @@
       "workspace-research-strategy": "Allocate from a research screen, prepare offline intents, and optionally fill at reference prices in the offline OMS. Broker stays off; trading stays unapproved.",
       "workspace-research-size": "Convert screen research weights into capped lot sizes using admitted marks. Optional target_volatility and max_expected_shortfall scale notionals from the saved return panel. Optional calculator_record_id overlays risk-parity / HRP / max-div weights. No OMS prepare or broker order.",
       "workspace-size-from-rebalance": "Materialize a cost or factor rebalance proposal into a chained size book (provide rebalance_id or factor_rebalance_id). Enables later TCA and factor exposure on the gated book. Research-only.",
-      "workspace-research-cycle": "One research cycle: discover from saved model runs, size positions, optional pre-trade TCA, then allocate/prepare/optionally fill offline. Broker stays off; trading stays unapproved.",
+      "workspace-research-cycle": "Discover from saved model runs, size positions and simulate offline. Allocation enforces saved size, cost and volatility proposals before offline preparation. A fully clipped book can finish with zero orders. An optional saved financial watch checks the local corpus at the decision time.",
       "workspace-strategy-replay": "Reload a saved offline strategy simulation. No new orders are created.",
       "workspace-size-replay": "Reload saved research position sizes by identity. Replay does not approve trading.",
       "workspace-cycle-replay": "Reload a saved research opportunity cycle by identity. Replay does not approve trading.",
       "workspace-research-watch": "Explicit watch pass: monitor successive saved signals, optional FI enrich, size the latest screen, optionally scan options. Not a live subscription; broker stays off.",
       "workspace-watch-replay": "Reload a saved research watch pass by identity. Replay does not approve trading.",
-      "workspace-research-exit-eval": "Walk the saved return panel after a research size decision and mark first stop-loss, take-profit, or horizon. Research-only; not a broker exit.",
+      "workspace-research-exit-eval": "Evaluate research stop and profit levels at observed bar closes. Supply a matching outcome_dataset_id and now clock to evaluate later bars. Incomplete paths stay outside confirmed outcome rates.",
       "workspace-research-feedback": "Aggregate one or more saved exit evaluations into descriptive stop/take-profit rates. Research diagnostics only.",
       "workspace-research-invalidate": "Record a permanent research invalidation for a screen or size lineage. Blocks later size and simulate.",
       "workspace-research-schedule": "Persist a bounded research scan schedule (cycle or watch). Optional exit_eval/feedback, cost_rebalance, factor_rebalance/materialize_rebalance, factor_exposure (with factor_breach_action), factor_attribution, and min_ic_ir / min_ic_half_life_steps soft-stop on ticks. Cadence is advisory; ticks are explicit. Broker stays off.",
-      "workspace-research-schedule-tick": "Execute one due schedule tick under an explicit clock. Returns STALE when not yet due.",
+      "workspace-research-schedule-tick": "Run one due tick. Saved results resume after restart. An interrupted offline cycle with unconfirmed effects requires reconciliation.",
       "workspace-research-due-schedules": "Inventory schedules due at an explicit clock for agent orchestration. Does not execute ticks.",
       "workspace-research-tick-due": "Execute one schedule-tick for each due plan under a shared agent clock. Bounded batch; broker stays off.",
       "workspace-research-estimate-cost": "Estimate pre-trade TCA on a research size using half-spread, commission, and square-root impact against trailing ADV. Optional previous_size_id measures the trade delta. ESTIMATED only; broker stays off.",
@@ -1252,7 +1263,7 @@
       "workspace-factor-exposure-replay": "Replay a saved factor exposure attribution.",
       "workspace-research-factor-rebalance": "Propose KEEP/SHRINK actions that scale a sized book until PCA ex-ante vol ≤ max_ex_ante_vol. Advisory; sized books are not rewritten. Research-only.",
       "workspace-factor-rebalance-replay": "Replay a saved factor shrink-to-vol proposal.",
-      "workspace-research-factor-attribution": "Walk forward returns after a size decision and split path PnL into PCA systematic vs specific contributions. Research-only.",
+      "workspace-research-factor-attribution": "Fit PCA on the saved decision panel. Supply outcome_dataset_id from a later matching panel to attribute observed forward returns as of the evaluation clock.",
       "workspace-factor-attribution-replay": "Replay a saved factor path attribution.",
       "workspace-research-pairs": "Project saved statistical-arbitrage pair weights into a research buy/hold/sell screen.",
       "workspace-research-signals-pairs": "Center latest AVAILABLE pair proposal weights into unapproved research scores.",
@@ -1411,7 +1422,15 @@
         if (action === "research-strategy" && identity(result.data.screen_id)) workflowReferences.screen_id = result.data.screen_id;
         if (action === "portfolio-accounting" && identity(result.data.checkpoint_id)) { workflowReferences.checkpoint_id = result.data.checkpoint_id; workflowReferences.overlay_id = null; }
         if (action === "options-overlay" && identity(result.data.overlay_id)) workflowReferences.overlay_id = result.data.overlay_id;
-        if (action === "funded-account" && identity(result.data.snapshot_id)) workflowReferences.funded_snapshot_id = result.data.snapshot_id;
+        if (action === "funded-account" && identity(result.data.snapshot_id)) {
+          if (workflowReferences.funded_snapshot_at && result.data.as_of !== workflowReferences.funded_snapshot_at) {
+            const utcKey = value => value.replace(/(?:\.(\d+))?(?:Z|\+00:00)$/, (_, digits = "") => "." + digits.padEnd(9, "0") + "Z");
+            workflowReferences.funded_period_open_id = utcKey(result.data.as_of) > utcKey(workflowReferences.funded_snapshot_at)
+              ? workflowReferences.funded_snapshot_id : null;
+          }
+          workflowReferences.funded_snapshot_id = result.data.snapshot_id;
+          workflowReferences.funded_snapshot_at = result.data.as_of;
+        }
         if (action === "economic-research" && identity(result.data.report_id)) workflowReferences.economic_report_id = result.data.report_id;
         if (action === "microstructure-admit" && identity(result.data.snapshot_id)) workflowReferences.microstructure_snapshot_id = result.data.snapshot_id;
         if (action === "microstructure-research" && identity(result.data.report_id)) workflowReferences.microstructure_report_id = result.data.report_id;
@@ -1459,6 +1478,25 @@
     const data = result.data;
     if (!["AVAILABLE", "STALE"].includes(result.state) || !isObject(data)) return;
     const entries = [];
+    if (data.period_id && Array.isArray(data.rows)) {
+      entries.push(["Opening NAV (USD)", data.opening_nav], ["Closing NAV (USD)", data.closing_nav],
+        ["Period P&L (USD)", data.nav_change], ["Cash movement", data.cash_change],
+        ["Position market value movement", data.market_value_change], ["Dividend receivable movement", data.dividend_receivable_change],
+        ["Dividend income", data.dividend_income_change], ["Reserved cash movement", data.reserved_cash_change]);
+      for (const row of data.rows.slice(0, 16)) entries.push([row.instrument_id,
+        "Realized " + row.realized_gross_change + " · unrealized " + row.unrealized_change + " · fees " + row.fees_incurred]);
+    }
+    if (data.structures_id && data.greek_units && Array.isArray(data.rows)) {
+      entries.push(["Research decision", data.as_of], ["Eligible verticals", data.rows.length],
+        ["Excluded leg pairs", Object.entries(data.exclusions).map(([key, count]) => key.replaceAll("_", " ") + " " + count).join(" · ")]);
+      for (const row of data.rows.slice(0, 6)) {
+        const side = row.quote_side_scenario;
+        entries.push([row.long_contract_id + " / " + row.short_contract_id,
+          "Midpoint debit USD " + row.net_premium.toFixed(2) + " · buy ask / sell bid USD " + side.premium_usd.toFixed(2)
+          + " · modeled delta " + row.modeled_greeks.delta.toFixed(2) + " underlying units"]);
+      }
+      entries.push(["Pricing assumptions", "European expiry payoff, one matched contract per leg. Displayed quotes do not establish executable size or simultaneous fills."]);
+    }
     if (data.findings_id && data.evidence_as_of) entries.push(["Screen as of", data.screen_as_of], ["Financial evidence as of", data.evidence_as_of], ["Annotation available from", data.as_of]);
     if (typeof data.verification_id === "string") {
       entries.push(["Verification scope", "Immutable byte provenance only"], ["Verification ID", data.verification_id], ["Saved query", data.snapshot_id], ["Passage", data.passage_id], ["Source bytes SHA-256", data.source_bytes_sha256], ["Quoted bytes SHA-256", data.quoted_bytes_sha256], ["Original source quote", data.source_excerpt], ["Normalized passage", data.normalized_passage], ["Text / byte relationship", data.direct_text_byte_match ? "Exact UTF-8 source text" : "Rendered text; original source bytes shown separately"], ["Original-byte range", `${data.source_start}–${data.source_end}`], ["Source license", data.source_license], ["Financial truth / issuer identity", `${data.content_truth_state} / ${data.issuer_identity_state}`], ["Signature / freshness", `${data.signature_state} / ${data.freshness_state}`], ["Persistence", "Read only · no new state written"]);

@@ -127,7 +127,8 @@ class FundedLifecycleTests(unittest.TestCase):
         identity = self.admit(dividend())
         original = self.mark("10", NOW)
         at = NOW+timedelta(days=3)
-        pending = self.mark("9", at)["account"]
+        accrued = self.mark("9", at)
+        pending = accrued["account"]
         self.assertEqual(pending["mark_state"], "AVAILABLE")
         self.assertEqual(pending["funding_state"], "AVAILABLE")
         self.assertEqual(pending["reconciliation_state"], "AVAILABLE")
@@ -142,7 +143,22 @@ class FundedLifecycleTests(unittest.TestCase):
         self.assertEqual(due["funding_state"], "AVAILABLE")
         self.assertEqual(due["dividend_receivable"], "10")
         self.apply(identity, NOW+timedelta(days=4))
-        paid = self.mark("9", NOW+timedelta(days=4))["account"]
+        closing = self.mark("9", NOW+timedelta(days=4))
+        paid = closing["account"]
+        def period(opening, ending):
+            return FundedWorkspace(self.base).run({"operation": "period-attribution", "now": closing["as_of"],
+                "opening_snapshot_id": opening["snapshot_id"], "closing_snapshot_id": ending["snapshot_id"]}).to_dict()["data"]
+        ex_date = period(original, accrued)
+        self.assertEqual(Decimal(ex_date["dividend_receivable_change"]), 10)
+        self.assertEqual(Decimal(ex_date["dividend_income_change"]), 10)
+        self.assertEqual(Decimal(ex_date["market_value_change"]), -10)
+        self.assertEqual(Decimal(ex_date["nav_change"]), 0)
+        payment = period(accrued, closing)
+        self.assertEqual(Decimal(payment["cash_change"]), 10)
+        self.assertEqual(Decimal(payment["dividend_receivable_change"]), -10)
+        self.assertEqual(Decimal(payment["dividend_income_change"]), 0)
+        self.assertEqual(Decimal(payment["nav_change"]), 0)
+        self.assertEqual(payment, period(accrued, closing))
         self.assertEqual(paid["dividend_accrual_state"], "NOT_REQUIRED")
         self.assertEqual(paid["reconciliation_state"], "AVAILABLE")
         self.assertIsNotNone(paid["nav"])

@@ -109,6 +109,25 @@ class FundedAccountingTests(unittest.TestCase):
         self.assertEqual(Decimal(marked["total_pnl"]), Decimal("49.9"))
         self.assertFalse(marked["fully_funded_certified"])
 
+    def test_period_report_rejects_unknown_end_marks_future_or_reversed_snapshots(self):
+        opening = self.workspace.run({"operation": "state", "now": NOW.isoformat()}).to_dict()["data"]
+        self.prepare()
+        later = NOW + timedelta(minutes=1)
+        missing = funded_fill(self.workspace, now=later).to_dict()["data"]
+        payload = {"operation": "period-attribution", "now": later.isoformat(),
+                   "opening_snapshot_id": opening["snapshot_id"], "closing_snapshot_id": missing["snapshot_id"]}
+        self.assertEqual(self.workspace.run(payload).to_dict()["state"], "UNKNOWN")
+        end = self.mark({"AC": "3"}, now=later)["data"]
+        payload["closing_snapshot_id"] = end["snapshot_id"]
+        report = self.workspace.run(payload).to_dict()["data"]
+        self.assertEqual(Decimal(report["nav_change"]), Decimal("49.9"))
+        self.assertEqual(Decimal(report["rows"][0]["fees_incurred"]), Decimal("0.1"))
+        self.assertFalse(report["fully_funded_certified"])
+        self.assertEqual(FundedWorkspace(self.base).run(payload).to_dict()["data"], report)
+        self.assertEqual(self.workspace.run({**payload, "now": NOW.isoformat()}).to_dict()["state"], "UNAVAILABLE")
+        with self.assertRaisesRegex(ValueError, "advancing clocks"):
+            self.workspace.run({**payload, "opening_snapshot_id": end["snapshot_id"]})
+
     def test_fifo_sale_and_long_cash_exercise_conserve_premium_and_realized_pnl(self):
         self.prepare()
         funded_fill(self.workspace)

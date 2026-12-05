@@ -24,6 +24,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--evidence-dir", type=Path, required=True)
     parser.add_argument("--axe", type=Path)
+    parser.add_argument("--executable")
     parser.add_argument("--skip-funded-risk", action="store_true", help="Verify other workstreams while the funded-risk backend is unavailable; reports this exclusion explicitly.")
     args = parser.parse_args()
     output = args.evidence_dir.absolute()
@@ -60,7 +61,7 @@ def main():
             try:
                 wait_ready(url, server)
                 with sync_playwright() as pw:
-                    browser = pw.chromium.launch(headless=True, args=["--no-sandbox"], env=env)
+                    browser = pw.chromium.launch(headless=True, args=["--no-sandbox"], env=env, executable_path=args.executable)
                     report["chromium_version"] = browser.version
                     context = browser.new_context(viewport={"width": 1440, "height": 1100}, reduced_motion="reduce")
                     context.route("**/*", lambda route: route.continue_() if route.request.url.startswith(url + "/") else route.abort())
@@ -133,6 +134,13 @@ def main():
                     account = settled["data"]["account"]
                     check("European cash settlement conserves premium fee and intrinsic flows", Decimal(account["cash"]) == Decimal("101414.9006") and Decimal(account["nav"]) == Decimal("101414.9006"))
                     check("expiry closes effective quantity without inventing an OMS fill", Decimal(account["effective_positions"]["AUTHORED:SYN101:0:110:PUT"]) == 0 and len(settled["data"]["executions"]) == 2)
+                    period = action("funded-period", "funded-account")
+                    check("period contribution reconciles both saved account snapshots",
+                          period["data"]["opening_snapshot_id"] == marked["data"]["snapshot_id"]
+                          and period["data"]["closing_snapshot_id"] == settled["data"]["snapshot_id"]
+                          and Decimal(period["data"]["nav_change"]) == Decimal("1415.1006")
+                          and "Period P&L (USD)" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "funded-period.png"))
                     replay = action("funded-replay", "funded-account", change={"now": "2026-12-02T15:49:00Z"})
                     check("funded immutable replay preserves complete lifecycle snapshot", settled == replay)
                     check("funded simulation leaves legacy account untouched", legacy_before == context.request.get(legacy_url).json())
