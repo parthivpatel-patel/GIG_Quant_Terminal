@@ -237,6 +237,11 @@ def analytics(kind: str, payload: dict[str, Any]) -> Contract:
             return unavailable(scope)
         return _response(result, scope=scope, source="caller-evidenced-corporate-action-research",
                          as_of=payload["as_of"])
+    if kind == "engine-book-metrics":
+        from gig.microstructure.engine_book import inspect_book
+
+        return _response(inspect_book(payload), scope=scope, source="caller-supplied-engine-wire",
+                         classification="SNAPSHOT")
     if kind == "cost-evidence":
         from gig.execution.cost_evidence import cost_evidence_report
 

@@ -133,6 +133,15 @@ def main() -> int:
                       and benchmark["vwap"] == {"$decimal": "20.02"} and "interval_benchmark" in output)
                 first_hash = data.get("report_sha256")
 
+                status, wire = calculate("engine-book-metrics")
+                summary = page.locator("#analysis-summary").inner_text()
+                check("engine wire exact fractions and missing codes", status == 200
+                      and "99/1" in summary and "Unavailable · one-sided book (2)" in summary
+                      and wire["data"]["market_data_origin"] == "UNKNOWN")
+                check("wire inspection keeps authority disabled", wire["data"]["trading_authorized"] is False
+                      and wire["data"]["engine_authorship_verified"] is False)
+                page.locator("#analysis-summary").scroll_into_view_if_needed()
+                page.screenshot(path=str(out / "engine-book-metrics.png"))
                 status, lineage = calculate("provenance")
                 check("lineage eligibility browser calculation",
                       status == 200 and lineage["data"]["eligibility"] == "UNKNOWN", lineage.get("data", {}).get("eligibility"))
