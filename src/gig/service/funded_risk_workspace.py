@@ -542,6 +542,40 @@ class FundedRiskWorkspace:
         except FileNotFoundError:
             return self._missing()
 
+    def screen_losses(self, payload):
+        """Find authored scenarios reaching a USD loss target in a verified saved report."""
+        keys = {"report_id", "loss_target_usd"}
+        _fields(payload, keys, keys)
+        target = _number(payload["loss_target_usd"], positive=True)
+        if target > 1e15:
+            raise ValueError("loss target exceeds the supported USD range")
+        provenance = {"scope": "workspace.funded-loss-screen", "source": "funded-scoped-risk"}
+        try:
+            report = self.load(payload["report_id"])
+        except FileNotFoundError:
+            report = None
+        if report is None or not report.get("scenarios") or "account_snapshot" not in report:
+            return Contract.admit(State.UNAVAILABLE, None, classification="UNAVAILABLE",
+                                  error=public_error("DATA_UNAVAILABLE"), **provenance)
+        assumptions = {s["name"]: s for s in report["request"]["scenarios"]}
+        rows = []
+        for scenario in report["scenarios"]:
+            current = max(0., -scenario["current_model_pnl"])
+            working = max(0., -scenario["worst_async_model_pnl"])
+            rows.append({**assumptions[scenario["name"]], "current_loss_usd": current,
+                         "worst_working_loss_usd": working, "current_reaches_target": current >= target,
+                         "worst_working_reaches_target": working >= target})
+        rows.sort(key=lambda row: (-row["worst_working_loss_usd"], row["name"]))
+        data = {"title": "Funded scenario loss screen", "report_id": report["report_id"],
+                "as_of": report["as_of"], "source_risk_state": report["state"], "loss_target_usd": target,
+                "evaluated_scenarios": len(rows), "current_matches": sum(r["current_reaches_target"] for r in rows),
+                "working_matches": sum(r["worst_working_reaches_target"] for r in rows), "scenarios": rows,
+                "scope": "SAVED_DISCRETE_SCENARIOS_ONLY", "breach_probability": None, "trading_approved": False}
+        return Contract.admit(State.AVAILABLE, data, classification="MODEL_ESTIMATE", as_of=report["as_of"],
+                              source_identity=report["report_id"], model_version="funded-loss-screen-v1",
+                              model_identity=_hash(data), evidence_state="REPLAYED_SIMULATED_ACCOUNT_SCENARIOS",
+                              readiness="RESEARCH_ONLY", **provenance)
+
     def section(self, section, as_of, max_age_seconds):
         if section not in {"risk", "portfolio", "options", "execution"}:
             return None

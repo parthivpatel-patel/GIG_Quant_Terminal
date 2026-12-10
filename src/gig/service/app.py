@@ -217,6 +217,7 @@ def create_app(cloud_limit: int = 220, cloud_ttl: float = 90.0, *, state_dir: Pa
                    "microstructure-research": integrations.microstructure_research,
                    "microstructure-replay": integrations.microstructure_replay,
                    "funded-risk": integrations.funded_risk, "funded-risk-replay": integrations.funded_risk_replay,
+                   "funded-loss-screen": integrations.funded_loss_screen,
                    "funded-lifecycle": integrations.funded_lifecycle,
                    "statement-admit": integrations.statement_admit, "statement-reconcile": integrations.statement_reconcile,
                    "statement-replay": integrations.statement_replay, "observed-reference": integrations.observed_reference,

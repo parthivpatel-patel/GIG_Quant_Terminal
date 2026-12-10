@@ -321,6 +321,9 @@ class CycleServices:
     def funded_risk(self, payload: dict[str, Any]) -> Contract:
         return self._funded_risk().run(payload)
 
+    def funded_loss_screen(self, payload: dict[str, Any]) -> Contract:
+        return self._funded_risk().screen_losses(payload)
+
     def funded_risk_replay(self, payload: dict[str, Any]) -> Contract:
         return self._funded_risk().replay(payload)
 
