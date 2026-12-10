@@ -223,12 +223,14 @@ class FundedRiskWorkspace:
                 values = black_scholes(**option)
             changes = {}
             for scenario in request["scenarios"]:
-                if underlying not in scenario["spot_shocks"] or underlying not in scenario["vol_shocks"]:
-                    raise RiskUnavailable("every modeled underlying needs explicit stress coordinates")
+                if underlying not in scenario["spot_shocks"]:
+                    raise RiskUnavailable("every modeled underlying needs an explicit spot shock")
                 shock = scenario["spot_shocks"][underlying]
                 if option is None:
                     change = price*shock
                 else:
+                    if underlying not in scenario["vol_shocks"]:
+                        raise RiskUnavailable("option stress requires an explicit volatility shock")
                     changed = {**option, "spot": spot*(1+shock), "vol": option["vol"]+scenario["vol_shocks"][underlying],
                                "ttm": option["ttm"]-scenario["elapsed_days"]/365}
                     if changed["ttm"] <= 0 or changed["vol"] <= 0:
