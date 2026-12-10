@@ -1,0 +1,10 @@
+{
+  "installed_build": "55e05a913bb8bda4272ef21c033380d12437ade3",
+  "classification": "AUTHORED_SIMULATED",
+  "accounts": 8,
+  "scenarios_verified": 200,
+  "integer_fill_combinations": 2100,
+  "concurrent_exact_replays": 96,
+  "maximum_reference_tolerance_usd": 1e-09,
+  "trade_authorization": false
+}

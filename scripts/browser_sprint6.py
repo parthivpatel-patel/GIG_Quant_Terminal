@@ -137,6 +137,16 @@ def main():
                               summary.is_visible() and "Loss target" in summary.inner_text()
                               and all(row["name"] in summary.inner_text() for row in screen["scenarios"]))
                         summary.screenshot(path=str(output / "funded-loss-screen.png"))
+                        bands = action("funded-delta-bands")["data"]
+                        delta = bands["rows"][0]
+                        check("signed put exposure and theoretical offset use the saved simulated position",
+                              bands["report_id"] == risk["data"]["report_id"] and delta["held_delta_shares"] < 0
+                              and delta["theoretical_offset_shares"] == -delta["held_delta_shares"]
+                              and delta["worst_residual_after_offset_shares"] == 0 and not bands["trading_approved"])
+                        check("rendered delta ranges identify the modeled underlying",
+                              summary.is_visible() and "Funded delta exposure" in summary.inner_text()
+                              and delta["underlying_id"] in summary.inner_text())
+                        summary.screenshot(path=str(output / "funded-delta-bands.png"))
                         check("risk remains an unapproved simulation result", risk["data"]["trading_approved"] is False)
                     check("submicrosecond execution timestamp is rejected explicitly", action("funded-initialize", "funded-account", change={"now": "2026-11-02T15:49:00.000000001Z"}, expect="ERROR", status=422)["data"] is None)
                     settled = action("funded-settle", "funded-account")
