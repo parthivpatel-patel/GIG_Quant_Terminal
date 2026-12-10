@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import httpx
+import pandas as pd
 
 from gig.financial_intelligence import research
 from gig.financial_intelligence.xbrl import instance
@@ -78,6 +79,71 @@ class XBRLTests(unittest.TestCase):
     def compared(self, before, after):
         return self.workspace.run({'operation': 'xbrl-compare', 'base_record_id': before['record_id'],
                                    'comparison_record_id': after['record_id']}).to_dict()['data']
+
+    def period_request(self, before, after, **updates):
+        return {"operation": "xbrl-period-change", "base_record_id": before["record_id"],
+                "comparison_record_id": after["record_id"], "base_context_id": "c",
+                "comparison_context_id": "c", "as_of": after["known_at"], **updates}
+
+    def test_consecutive_periods_replay_original_citations_and_exact_rates(self):
+        first = self.saved(XML, "annual-before")
+        second_xml = XML.replace("2024-", "2025-").replace("1234.50", "1246.845")
+        second = self.saved(second_xml, "annual-after")
+        request = self.period_request(first, second)
+        with localcontext() as ctx:
+            ctx.prec = 2
+            result = self.workspace.run(request).to_dict()["data"]
+        rows = {row["concept"].split("}")[-1]: row for row in result["rows"]}
+        self.assertEqual((result["calendar_months"], result["comparable_count"]), (12, 2))
+        self.assertEqual(rows["Revenue"]["delta"], "12.345")
+        self.assertEqual(rows["Revenue"]["relative_change"], {"numerator": "1", "denominator": "100"})
+        self.assertEqual(rows["Income"]["relative_change_state"], "UNAVAILABLE_NONPOSITIVE_BASE")
+        self.assertIsNone(rows["Missing"]["delta"])
+        for key, raw in (("base", XML.encode()), ("comparison", second_xml.encode())):
+            citation = rows["Revenue"][key][0]["citation"]
+            self.assertEqual(hashlib.sha256(raw[citation["source_start"]:citation["source_end"]]).hexdigest(),
+                             citation["quoted_bytes_sha256"])
+        self.saved(second_xml.replace("1246.845", "987"), "annual-after")
+        reopened = FinancialIntelligenceWorkspace(self.root)
+        replay = reopened.run({"operation":"research-replay", "record_id": result["record_id"]}).to_dict()["data"]
+        self.assertEqual((replay["rows"], replay["record_id"]), (result["rows"], result["record_id"]))
+        self.assertFalse(result["trading_approved"])
+        self.assertIsNone(result["filed_at"])
+
+    def test_rejects_lookahead_entity_switch_gaps_and_noncomparable_spans(self):
+        first = self.saved(XML, "base")
+        second = self.saved(XML.replace("2024-", "2025-"), "next")
+        self.assertRaises(ValueError, self.workspace.run, self.period_request(first, second, as_of="2020-01-01T00:00:00Z"))
+        # The same source cutoff rejects even a one-nanosecond move before acquisition.
+        from gig.timestamps import aware_timestamp
+        cutoff = aware_timestamp(second["known_at"]) - pd.Timedelta(nanoseconds=1)
+        with self.assertRaises(ValueError):
+            self.workspace.run(self.period_request(first, second, as_of=cutoff.isoformat()))
+        for name, text in (("gap", XML.replace("2024-", "2026-")),
+                           ("partial", XML.replace("2024-", "2025-").replace("01-01", "01-02")),
+                           ("half", XML.replace("2024-", "2025-").replace("12-31","06-30")),
+                           ("entity", XML.replace("2024-", "2025-").replace("Authored Δ Entity", "Another Entity"))):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                self.workspace.run(self.period_request(first, self.saved(text, name)))
+
+    def test_later_cutoff_does_not_promote_forward_dated_declarations(self):
+        first = self.saved(XML.replace("2024-", "2025-"), "previous")
+        forecast = self.saved(XML.replace("2024-", "2026-"), "not-yet-ended")
+        for as_of in ("2026-12-31T23:59:59Z", "2027-01-15T00:00:00Z"):
+            with self.subTest(as_of=as_of), self.assertRaisesRegex(ValueError, "first became known"):
+                self.workspace.run(self.period_request(first, forecast, as_of=as_of))
+
+    def test_equivalent_context_alias_cannot_bypass_duplicate_detection(self):
+        first = self.saved(XML, "base")
+        start, end = XML.index('<x:context id="c">'), XML.index("</x:context>") + len("</x:context>")
+        alias = XML[start:end].replace('id="c"', 'id="alias"')
+        second = XML.replace("</x:context>", "</x:context>" + alias).replace("2024-", "2025-")
+        second = second.replace("</x:xbrl>", '<g:Revenue contextRef="alias" unitRef="USD">900</g:Revenue></x:xbrl>')
+        report = self.workspace.run(self.period_request(first, self.saved(second, "alias"))).to_dict()["data"]
+        revenue = next(row for row in report["rows"] if row["concept"].endswith("}Revenue"))
+        self.assertEqual(revenue["delta_state"], "UNAVAILABLE_AMBIGUOUS_DECLARATIONS")
+        self.assertEqual(len(revenue["comparison"]), 2)
+        self.assertIsNone(revenue["relative_change"])
 
     def test_comparison_matches_semantic_ids_and_returns_exact_wide_deltas_even_in_low_precision(self):
         before = self.saved(XML.replace('1234.50', '9'*34), 'base')

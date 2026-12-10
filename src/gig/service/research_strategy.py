@@ -1289,6 +1289,95 @@ class ResearchStrategyWorkspace:
             "screen_id": screen["screen_id"],
         }
 
+    @staticmethod
+    def _read_attempt(path: Path, identity: str, sequence: int, due: str) -> dict:
+        started = loads(path.read_bytes())
+        _fields(started, {"schedule_id", "sequence", "as_of", "version"}, {"schedule_id", "sequence", "as_of"})
+        if "version" in started and started["version"] != "bound-attempt-v2":
+            raise ValueError("unsupported schedule attempt format")
+        if (started["schedule_id"] != identity or type(started["sequence"]) is not int
+                or started["sequence"] != sequence or aware_timestamp(started["as_of"]) < aware_timestamp(due)):
+            raise ValueError("schedule attempt identity or clock mismatch")
+        return started
+
+    def _read_receipt(self, path: Path, plan: dict, started: dict) -> tuple[str, dict]:
+        receipt = loads(path.read_bytes())
+        keys = {"attempt", "result_id"}
+        if "version" in started:
+            keys.add("binding_sha256")
+        _fields(receipt, keys, keys)
+        if "binding_sha256" in keys and receipt["binding_sha256"] != _hash(
+                {"attempt": started, "result_id": receipt["result_id"]}):
+            raise ValueError("schedule receipt binding mismatch")
+        if dumps(receipt["attempt"]) != dumps(started):
+            raise ValueError("schedule receipt differs from the pending attempt")
+        identity = sha256(receipt["result_id"])
+        result = self.load_cycle(identity) if plan["action"] == "cycle" else self.load_watch(identity)
+        dataset_id = plan["request"].get("dataset_id")
+        if (aware_timestamp(result["as_of"]) != aware_timestamp(started["as_of"])
+                or (dataset_id is not None and result["dataset_id"] != dataset_id)):
+            raise ValueError("schedule result differs from its decision clock or dataset")
+        return identity, result
+
+    def schedule_recovery(self, payload: dict[str, Any]) -> Contract:
+        fields = _fields(payload, {"schedule_id"}, {"schedule_id"})
+        identity = sha256(fields["schedule_id"])
+        try:
+            plan = self.load_schedule_state(identity)
+        except FileNotFoundError:
+            if self._path("schedules/" + identity + ".json").is_file():
+                raise ValueError("committed schedule evidence is missing") from None
+            return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
+                                  classification="UNAVAILABLE", scope="workspace.research-strategy",
+                                  error=public_error("DATA_UNAVAILABLE"))
+        sequence = plan["ticks_completed"] + 1
+        stem = f"schedule-attempts/{identity}/{sequence}"
+        intent, receipt = self._path(stem + ".intent.json"), self._path(stem + ".result.json")
+        has_intent, has_receipt = intent.is_file(), receipt.is_file()
+        result_id = attempt_clock = receipt_integrity = None
+        status = "NO_PENDING_MARKER"
+        if has_intent:
+            try:
+                started = self._read_attempt(intent, identity, sequence, plan["next_due"])
+            except FileNotFoundError:
+                return self._inspection_changed(identity)
+            attempt_clock = started["as_of"]
+            status = "CYCLE_EFFECTS_UNCONFIRMED" if plan["action"] == "cycle" else "WATCH_RESULT_UNCONFIRMED"
+            if has_receipt:
+                try:
+                    result_id, _ = self._read_receipt(receipt, plan, started)
+                    status = "RESULT_VERIFIED_PROGRESS_PENDING"
+                    receipt_integrity = "ATTEMPT_RESULT_DIGEST_VERIFIED" if "version" in started else "LEGACY_RECEIPT"
+                except FileNotFoundError:
+                    status = "RECEIPT_RESULT_MISSING"
+        elif has_receipt:
+            if intent.is_file():
+                return self._inspection_changed(identity)
+            raise ValueError("schedule result receipt lacks its start marker")
+        latest = self.load_schedule_state(identity)
+        if (latest.get("last_tick_id") != plan.get("last_tick_id") or
+                (intent.is_file(), receipt.is_file()) != (has_intent, has_receipt)):
+            return self._inspection_changed(identity)
+        stopped = plan.get("alpha_decayed") or plan.get("factor_breached")
+        budget_remaining = plan["max_ticks"] - plan["ticks_completed"]
+        schedule_state = "STOPPED_BY_RISK_POLICY" if stopped else "BUDGET_EXHAUSTED" if budget_remaining == 0 else "OPEN"
+        data = {"schedule_id": identity, "recovery_status": status, "schedule_state": schedule_state, "action": plan["action"],
+                "committed_ticks": plan["ticks_completed"], "last_committed_tick_id": plan.get("last_tick_id"),
+                "tick_budget": plan["max_ticks"], "next_sequence": sequence if schedule_state == "OPEN" or has_intent else None, "attempt_clock": attempt_clock,
+                "next_due": plan["next_due"], "result_id": result_id, "receipt_present": has_receipt,
+                "receipt_integrity": receipt_integrity,
+                "alpha_decay_stop": plan.get("alpha_decayed", False), "factor_breach_stop": plan.get("factor_breached", False),
+                "writer_liveness": "UNKNOWN", "oms_effects_reconciled": False, "trading_approved": False}
+        return Contract.admit(State.AVAILABLE, data, source="persisted-research-strategy", classification="SNAPSHOT",
+                              scope="workspace.research-strategy", model_identity=identity,
+                              evidence_state="READ_ONLY_SCHEDULE_INSPECTION", readiness="RESEARCH_ONLY")
+
+    @staticmethod
+    def _inspection_changed(identity: str) -> Contract:
+        return Contract.admit(State.UNKNOWN, None, source="persisted-research-strategy", classification="UNKNOWN",
+                              scope="workspace.research-strategy", model_identity=identity,
+                              evidence_state="SCHEDULE_CHANGED_DURING_INSPECTION")
+
     def tick_schedule(self, payload: dict[str, Any]) -> Contract:
         """Run one due schedule action and persist a tick receipt.
 
@@ -1397,9 +1486,7 @@ class ResearchStrategyWorkspace:
         intent = self._path(stem + ".intent.json")
         receipt = self._path(stem + ".result.json")
         if intent.is_file():
-            started = loads(intent.read_bytes())
-            if started["schedule_id"] != plan["schedule_id"] or started["sequence"] != sequence:
-                raise ValueError("schedule attempt identity mismatch")
+            started = self._read_attempt(intent, plan["schedule_id"], sequence, plan["next_due"])
             original_clock = aware_timestamp(started["as_of"])
             if clock < original_clock:
                 return self._uncertain_tick(plan["schedule_id"], clock, "SCHEDULE_ATTEMPT_POSTDATES_REQUEST")
@@ -1407,21 +1494,21 @@ class ResearchStrategyWorkspace:
             if plan["action"] == "cycle" and not receipt.is_file():
                 return self._uncertain_tick(plan["schedule_id"], clock, "OFFLINE_CYCLE_RECONCILIATION_REQUIRED")
         else:
-            started = {"schedule_id": plan["schedule_id"], "sequence": sequence, "as_of": clock.isoformat()}
+            if receipt.is_file():
+                raise ValueError("schedule result receipt lacks its start marker")
+            started = {"schedule_id": plan["schedule_id"], "sequence": sequence, "as_of": clock.isoformat(),
+                       "version": "bound-attempt-v2"}
             write_immutable(intent, dumps(started).encode())
         request = {**plan["request"], "now": clock.isoformat()}
         if "previous_size_id" not in request and plan.get("last_size_id"):
             request["previous_size_id"] = plan["last_size_id"]
-        if receipt.is_file():
-            saved = loads(receipt.read_bytes())
-            if saved["attempt"] != started:
-                raise ValueError("schedule receipt differs from the pending attempt")
-            if plan["action"] == "cycle":
-                result_contract = self.replay_cycle({"cycle_id": saved["result_id"]})
-            else:
-                result_contract = self.replay_watch({"watch_id": saved["result_id"]})
-            if result_contract.to_dict()["state"] != State.AVAILABLE.value:
+        resume_result = receipt.is_file()
+        if resume_result:
+            try:
+                _, saved_result = self._read_receipt(receipt, plan, started)
+            except FileNotFoundError:
                 return self._uncertain_tick(plan["schedule_id"], clock, "SCHEDULE_RESULT_UNAVAILABLE")
+            result_contract = self._contract(saved_result, identity_key=plan["action"] + "_id")
         else:
             result_contract = self.cycle(request) if plan["action"] == "cycle" else self.watch(request)
         executed = result_contract.to_dict()
@@ -1437,7 +1524,11 @@ class ResearchStrategyWorkspace:
                                   error=executed.get("error"),
                                   readiness="RESEARCH_ONLY")
         result = executed["data"]
-        write_immutable(receipt, dumps({"attempt": started, "result_id": result[plan["action"] + "_id"]}).encode())
+        if not resume_result:
+            binding = {"attempt": started, "result_id": result[plan["action"] + "_id"]}
+            if "version" in started:
+                binding["binding_sha256"] = _hash(binding)
+            write_immutable(receipt, dumps(binding).encode())
         completed = int(plan["ticks_completed"]) + 1
         next_due = (clock + timedelta(seconds=int(plan["cadence_seconds"]))).isoformat()
         exit_eval_id = None
@@ -1744,8 +1835,12 @@ class ResearchStrategyWorkspace:
         pointer_path = self._path("schedules/" + plan["schedule_id"] + ".pointer.json")
         journal = self._path("schedules/" + plan["schedule_id"] + ".sqlite")
         pointer = None
+        last_indexed = None
         if journal.is_file():
             with closing(sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True)) as reader:
+                reader.execute("BEGIN")
+                if reader.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='completed_ticks'").fetchone():
+                    last_indexed = reader.execute("SELECT tick_index,tick_id FROM completed_ticks ORDER BY tick_index DESC LIMIT 1").fetchone()
                 if reader.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='progress'").fetchone():
                     row = reader.execute("SELECT pointer FROM progress WHERE id=1").fetchone()
                     if row:
@@ -1755,6 +1850,8 @@ class ResearchStrategyWorkspace:
                             raise ValueError("schedule progress checksum mismatch")
         if pointer is None and pointer_path.is_file():
             pointer = loads(pointer_path.read_bytes())
+        if last_indexed and (pointer is None or last_indexed != (pointer.get("ticks_completed"), pointer.get("last_tick_id"))):
+            raise ValueError("schedule pointer differs from the committed tick index")
         if pointer is not None:
             if pointer.get("schedule_id") != plan["schedule_id"]:
                 raise ValueError("schedule pointer integrity mismatch")
@@ -1763,6 +1860,12 @@ class ResearchStrategyWorkspace:
             if (tick["schedule_id"] != plan["schedule_id"] or tick["tick_index"] != pointer["ticks_completed"]
                     or tick["next_due"] != pointer["next_due"]):
                 raise ValueError("schedule progress differs from its saved tick")
+            for field in ("factor_breached", "alpha_decayed"):
+                if tick.get("metrics", {}).get(field) is True and pointer.get(field) is not True:
+                    raise ValueError("schedule pointer dropped a committed stop")
+            for artifact in ("size_id", "cost_id"):
+                if artifact in tick and pointer.get("last_" + artifact) != tick[artifact]:
+                    raise ValueError("schedule progress differs from the committed research book")
             return {**plan, "ticks_completed": pointer["ticks_completed"],
                     "next_due": pointer["next_due"], "last_tick_id": pointer.get("last_tick_id"),
                     "last_size_id": pointer.get("last_size_id"),

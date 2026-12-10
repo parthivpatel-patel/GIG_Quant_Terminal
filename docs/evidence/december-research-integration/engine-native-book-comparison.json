@@ -1,0 +1,35 @@
+{
+  "reference_revision": "0ca4038bcab6d7f46045166d532e8629623f290b",
+  "schema_sha256": "db3c347cbd33ac4cb353d7f22efa449eecf9a5625d8cd4e8cebe4bac1ee7219f",
+  "dataset": "AUTHORED_SYNTHETIC",
+  "engine_build": "separate native CPU producer",
+  "results": [
+    {
+      "case": "empty",
+      "wire_sha256": "357946a9462c96faa39d25790b0dd6de09cd4be90ecd489fe560313cf5224bfa",
+      "available": 2,
+      "midpoint_ticks": null,
+      "microprice_ticks": null
+    },
+    {
+      "case": "one_sided",
+      "wire_sha256": "4f2c549d1bacd9090b9e827e402976c64b2cbf23a37da1779df0bc3637de7602",
+      "available": 3,
+      "midpoint_ticks": null,
+      "microprice_ticks": null
+    },
+    {
+      "case": "two_sided",
+      "wire_sha256": "2a25f89f2806a6d34f8e3d3edbf6a76d7fcfa12f09ce6f8839d4a13c6e09f408",
+      "available": 9,
+      "midpoint_ticks": "142",
+      "microprice_ticks": "1282/9"
+    },
+    {
+      "case": "add_seven_displayed_bid_lots",
+      "wire_sha256": "1a59ffa74287a1c89681d08e9a22b62a329d3900a0895d0b032c3783e0d6954f",
+      "bid_depth_change_lots": "7",
+      "microprice_change_ticks": "98/225"
+    }
+  ]
+}

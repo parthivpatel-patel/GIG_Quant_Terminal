@@ -14,6 +14,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
+from gig.microstructure.engine_book import compare_books
 from gig.service.contracts import Contract, State
 from gig.service.dataset_workspace import PersistedDatasetWorkspace
 from gig.service.quant_analytics import ANALYSES, run
@@ -187,6 +188,14 @@ def _saved_panel_betas(parent: dict[str, Any], dataset: dict[str, Any], instrume
                        "uncertainty_state": "NOT_CALIBRATED", "economically_validated": False}
 
 
+def _journal_calculation(kind, inputs):
+    if kind == "engine-book-comparison":
+        return compare_books(inputs)
+    if kind not in ANALYSES:
+        raise ValueError("unsupported calculator")
+    return run(kind, inputs)
+
+
 class CalculatorJournal:
     def __init__(self, directory: Path):
         self.path = TerminalWorkspace(directory)._path("calculator-journal")/"journal.sqlite"
@@ -201,15 +210,13 @@ class CalculatorJournal:
         return db
 
     def save(self, kind: str, inputs: dict[str, Any], *, source: dict[str, Any] | None = None) -> dict[str, Any]:
-        if kind not in ANALYSES:
-            raise ValueError("unsupported calculator")
         if not isinstance(inputs, dict):
             raise ValueError("calculator inputs must be an object")
         if source is not None and not isinstance(source, dict):
             raise ValueError("calculator source must be an object")
-        result = run(kind, inputs)
+        result = _journal_calculation(kind, inputs)
         body = {"implementation": IMPLEMENTATION, "operation": "calculator", "kind": kind, "inputs": inputs,
-                "result": result, "classification": "MODEL_ESTIMATE", "trading_approved": False,
+                "result": result, "classification": "SNAPSHOT" if kind == "engine-book-comparison" else "MODEL_ESTIMATE", "trading_approved": False,
                 "generative_state": "UNAVAILABLE", "persistence": "LOCAL_CONTENT_ADDRESSED_RECORD"}
         if source is not None:
             body["source"] = source
@@ -247,7 +254,7 @@ class CalculatorJournal:
         if dumps(body) != row[0] or hashlib.sha256(row[0].encode()).hexdigest() != identity \
                 or body.get("implementation") != IMPLEMENTATION:
             raise ValueError("calculator record integrity failed")
-        again = run(body["kind"], body["inputs"])
+        again = _journal_calculation(body["kind"], body["inputs"])
         if dumps(again) != dumps(body["result"]):
             raise ValueError("calculator replay changed")
         return {**body, "record_id": identity, "replay_state": "REPRODUCED_FROM_PINNED_INPUTS"}
@@ -261,7 +268,7 @@ class CalculatorJournalWorkspace:
     @staticmethod
     def _contract(data, *, state=State.AVAILABLE):
         return Contract.admit(state, data, source="user-supplied-research-inputs",
-                              classification="MODEL_ESTIMATE" if data else "UNAVAILABLE",
+                              classification=data.get("classification", "MODEL_ESTIMATE") if data else "UNAVAILABLE",
                               scope="workspace.calculator-journal", readiness="RESEARCH_ONLY",
                               evidence_state="RESEARCH_OUTPUT",
                               error=public_error("DATA_UNAVAILABLE") if state == State.UNAVAILABLE else None)

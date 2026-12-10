@@ -133,6 +133,32 @@ def main() -> int:
                       and benchmark["vwap"] == {"$decimal": "20.02"} and "interval_benchmark" in output)
                 first_hash = data.get("report_sha256")
 
+                status, wire = calculate("engine-book-metrics")
+                summary = page.locator("#analysis-summary").inner_text()
+                check("engine wire exact fractions and missing codes", status == 200
+                      and "99/1" in summary and "Unavailable · one-sided book (2)" in summary
+                      and wire["data"]["market_data_origin"] == "UNKNOWN")
+                check("wire inspection keeps authority disabled", wire["data"]["trading_authorized"] is False
+                      and wire["data"]["engine_authorship_verified"] is False)
+                page.locator("#analysis-summary").scroll_into_view_if_needed()
+                page.screenshot(path=str(out / "engine-book-metrics.png"))
+                def journal_action(kind, payload=None):
+                    page.locator("#analytics-kind").select_option(kind)
+                    if payload is not None:
+                        page.locator("#analytics-input").fill(json.dumps(payload))
+                    with page.expect_response(lambda r: r.url.endswith("/api/v1/workspace/calculator-journal")) as exchange:
+                        page.locator("#run-analysis").click()
+                    page.wait_for_function("!document.getElementById('run-analysis').disabled")
+                    assert exchange.value.status == 200
+                    return exchange.value.json()["data"]
+
+                saved = journal_action("workspace-engine-book-comparison")
+                summary = page.locator("#analysis-summary").inner_text()
+                check("paired book journals display changes and missing transitions",
+                      "became available" in summary and "10/1" in summary and saved["classification"] == "SNAPSHOT")
+                check("paired book journal retains disabled trading", saved["trading_approved"] is False)
+                page.locator("#analysis-summary").scroll_into_view_if_needed()
+                page.screenshot(path=str(out / "engine-book-comparison.png"))
                 status, lineage = calculate("provenance")
                 check("lineage eligibility browser calculation",
                       status == 200 and lineage["data"]["eligibility"] == "UNKNOWN", lineage.get("data", {}).get("eligibility"))
@@ -151,6 +177,11 @@ def main() -> int:
                 page.wait_for_function(ready)
                 status, again = calculate("cost-evidence")
                 check("restart then deterministic replay of cost report", status == 200 and again["data"]["report_sha256"] == first_hash)
+
+                replay = journal_action("workspace-calculator-replay", {"operation": "replay", "record_id": saved["record_id"]})
+                check("book comparison reproduces after process restart",
+                      replay["record_id"] == saved["record_id"] and replay["result"] == saved["result"]
+                      and replay["replay_state"] == "REPRODUCED_FROM_PINNED_INPUTS")
 
                 for section in SECTIONS:
                     page.locator(f'#section-nav a[href="#{section}"]').click()
