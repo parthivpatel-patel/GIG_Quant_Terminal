@@ -199,6 +199,30 @@ class FundedRiskTests(unittest.TestCase):
         request["marks"] = {"A": {"price": str(price), "as_of": stamp.isoformat()}}
         return FundedRiskWorkspace(base), request, navs
 
+    def test_equity_stress_uses_spot_without_a_volatility_assumption(self):
+        workspace, request, _ = self.historical_book()
+        for scenario in request["scenarios"]:
+            scenario["vol_shocks"] = {}
+        result = workspace.run(request).to_dict()
+        self.assertEqual(result["state"], "AVAILABLE")
+        data = result["data"]
+        position = data["rows"][0]
+        self.assertEqual(position["actual_quantity"], 10)
+        mark = float(request["marks"]["A"]["price"])
+        for scenario, observed in zip(request["scenarios"], data["scenarios"], strict=True):
+            expected = 10 * mark * scenario["spot_shocks"]["A"]
+            self.assertAlmostEqual(observed["current_model_pnl"], expected)
+            self.assertAlmostEqual(observed["worst_async_model_pnl"], expected)
+        reopened = FundedRiskWorkspace(workspace.base_dir)
+        self.assertEqual(reopened.replay({"report_id": data["report_id"]}).to_dict(), result)
+        del request["scenarios"][0]["spot_shocks"]["A"]
+        self.assertEqual(reopened.run(request).to_dict()["state"], "UNAVAILABLE")
+
+    def test_option_requires_volatility_for_each_stressed_underlying(self):
+        del self.request["scenarios"][0]["vol_shocks"]["B"]
+        self.assertEqual(self.workspace.run(self.request).to_dict()["state"], "UNAVAILABLE")
+        self.assertIsNone(self.workspace.section("risk", NOW, 60))
+
     def test_regular_funded_nav_history_has_reference_var_es_and_saved_sources(self):
         workspace, request, navs = self.historical_book()
         result = workspace.run(request).to_dict()
