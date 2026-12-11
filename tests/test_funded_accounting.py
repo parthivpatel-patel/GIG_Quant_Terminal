@@ -256,6 +256,27 @@ class FundedAccountingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "borrowed cash"):
             self.workspace.run({**settle, "observed_at": EXPIRY.isoformat(), "spot": "90", "fee": "1000"})
 
+    def test_republishing_identical_mark_updates_terminal_without_duplicating_history(self):
+        def mark(price):
+            return self.workspace.run({"operation": "mark", "now": NOW.isoformat(), "max_age_seconds": 60,
+                "marks": {"A": {"price": price, "as_of": NOW.isoformat()}}}).to_dict()["data"]["snapshot_id"]
+        first, second = mark("101"), mark("102")
+        self.assertNotEqual(first, second)
+        self.assertEqual(mark("101"), first)
+        reopened = FundedWorkspace(self.base)
+        self.assertEqual(reopened.section("portfolio", NOW, 60).to_dict()["data"]["snapshot_id"], first)
+        path = self.base/"funded-account/oms.sqlite"
+        with sqlite3.connect(path) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM funded_snapshots WHERE snapshot_id IN (?,?)", (first, second)).fetchone()[0], 2)
+            # Simulate a pre-upgrade index without any last-publication records.
+            db.execute("DROP TABLE funded_publications")
+        self.assertEqual(reopened.section("portfolio", NOW, 60).to_dict()["data"]["snapshot_id"], second)
+        with sqlite3.connect(path) as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='funded_publications'").fetchone())
+        self.assertEqual(mark("101"), first)
+        self.assertEqual(reopened.section("portfolio", NOW, 60).to_dict()["data"]["snapshot_id"], first)
+        self.assertEqual(reopened.load(second)["snapshot_id"], second)
+
     def test_repeated_same_clock_state_mark_and_dispatch_observe_new_book(self):
         before = self.state()
         self.prepare(quantity="1")

@@ -15,6 +15,7 @@ from gig.execution.scheduler import DurableTWAPScheduler
 from gig.portfolio.funded import funded_account
 from gig.service.contracts import Contract, State
 from gig.service.execution_workspace import _stamp
+from gig.service.funded_publications import latest_publications, record_publication
 from gig.service.serialization import dumps, loads, public_error
 from gig.service.workspace import TerminalWorkspace, _age, _fields
 from gig.timestamps import aware_timestamp
@@ -264,6 +265,7 @@ class FundedWorkspace:
         if oms.connection.execute("SELECT COUNT(*) FROM funded_snapshots").fetchone()[0] >= 1000 and not oms.connection.execute("SELECT 1 FROM funded_snapshots WHERE snapshot_id=?", (identity,)).fetchone():
             raise ValueError("funded snapshot retention bound exceeded")
         oms.connection.execute("INSERT OR IGNORE INTO funded_snapshots VALUES(?,?)", (identity, document["as_of"]))
+        record_publication(oms.connection, "account", document["as_of"], identity)
         if request_id:
             oms.connection.execute("INSERT INTO funded_requests VALUES(?,?)", (request_id, identity))
         oms.connection.execute("INSERT INTO funded_config VALUES('clock',?) ON CONFLICT(name) DO UPDATE SET wire=excluded.wire", (dumps(document["as_of"]),))
@@ -520,15 +522,14 @@ class FundedWorkspace:
         with sqlite3.connect(path.as_uri()+"?mode=ro", uri=True) as connection:
             if not connection.execute("SELECT 1 FROM sqlite_master WHERE name='funded_snapshots'").fetchone():
                 return None
-            rows = connection.execute("SELECT snapshot_id,as_of FROM funded_snapshots ORDER BY rowid LIMIT 1001").fetchall()
-        if len(rows) > 1000:
-            raise ValueError("funded history read bound exceeded")
-        eligible = [(aware_timestamp(stamp), n, identity) for n, (identity, stamp) in enumerate(rows) if aware_timestamp(stamp) <= cutoff]
-        if not eligible:
+            latest = latest_publications(connection, "account")
+        instant = max((t for t in latest if t <= cutoff.value), default=None)
+        if instant is None:
             return None
-        stamp, _, identity = max(eligible)
-        state = State.UNKNOWN if max_age_seconds is None else State.STALE if (cutoff-stamp).total_seconds() > max_age_seconds else State.AVAILABLE
+        identity = latest[instant]
         document = self.load(identity)
+        stamp = aware_timestamp(document["as_of"])
+        state = State.UNKNOWN if max_age_seconds is None else State.STALE if (cutoff-stamp).total_seconds() > max_age_seconds else State.AVAILABLE
         if document["account"]["funding_state"] == "ERROR" or document.get("operation_state") == "ERROR":
             state = State.ERROR
         elif document["account"]["reconciliation_state"] != "AVAILABLE":
