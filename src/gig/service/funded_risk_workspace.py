@@ -332,31 +332,57 @@ class FundedRiskWorkspace:
         day = 86400*1_000_000_000
         samples = snapshot.get("risk_nav_samples")
         if samples is None:
-            selected = {}
+            latest = {}
             entries = oms.connection.execute("SELECT snapshot_id,as_of FROM funded_snapshots ORDER BY rowid LIMIT 1001").fetchall()
             if len(entries) > 1000:
                 raise ValueError("historical funded NAV read bound exceeded")
             for identity, stamp in entries:
                 at = aware_timestamp(stamp)
-                if at > now or at.value % day != now.value % day:
-                    continue
-                source = self.book.load(identity)
+                if at <= now and at.value % day == now.value % day:
+                    latest[at.value] = identity
+            samples, rejected = [], []
+            for instant in sorted(latest)[-21:]:
+                source = self.book.load(latest[instant])
                 account = source["account"]
                 if (account["mark_state"] != "AVAILABLE" or account["funding_state"] != "AVAILABLE"
-                        or account["nav"] is None or Decimal(account["nav"]) <= 0 or account["pending_expiries"]
-                        or any(Decimal(r["quantity"]) and aware_timestamp(r["mark_asof"]) != at for r in account["rows"])):
+                        or account.get("reconciliation_state") != "AVAILABLE" or account["pending_expiries"]
+                        or account["nav"] is None or Decimal(account["nav"]) <= 0
+                        or any(Decimal(r["quantity"]) and aware_timestamp(r["mark_asof"]).value != instant for r in account["rows"])):
+                    rejected.append({"snapshot_id": source["snapshot_id"], "as_of": source["as_of"]})
                     continue
-                selected[at.value] = {"snapshot_id": identity, "as_of": stamp, "nav": account["nav"], "initial_cash": account["initial_cash"]}
-            samples = [selected[k] for k in sorted(selected)][-21:]
+                samples.append({"snapshot_id": source["snapshot_id"], "as_of": source["as_of"], "nav": account["nav"],
+                                "initial_cash": account["initial_cash"]})
             snapshot["risk_nav_samples"] = samples
+            snapshot["risk_nav_rejections"] = rejected
+        if snapshot.get("risk_nav_rejections"):
+            return {"state": "UNAVAILABLE", "var": None, "es": None, "reason": "INCOMPLETE_LATEST_DAILY_NAV",
+                    "rejected_snapshots": snapshot["risk_nav_rejections"]}
         if len(samples) < 21 or aware_timestamp(samples[-1]["as_of"]) != now:
             return {"state": "UNAVAILABLE", "var": None, "es": None, "reason": "NEED_21_CURRENT_COMPARABLE_DAILY_FUNDED_NAV_MARKS"}
         if (len({s["initial_cash"] for s in samples}) != 1
                 or any(aware_timestamp(b["as_of"]).value-aware_timestamp(a["as_of"]).value != day for a, b in zip(samples, samples[1:], strict=False))):
             return {"state": "UNAVAILABLE", "var": None, "es": None, "reason": "IRREGULAR_HISTORY_OR_DIFFERENT_CAPITAL_BASE"}
-        returns = [float(Fraction(Decimal(b["nav"])-Decimal(a["nav"]))/Fraction(Decimal(a["nav"])))
-                   for a, b in zip(samples, samples[1:], strict=False)]
+        if "risk_nav_rejections" in snapshot:
+            current = snapshot["account"]
+            if (current.get("reconciliation_state") != "AVAILABLE" or current["nav"] is None
+                    or Decimal(samples[-1]["nav"]) != Decimal(current["nav"])
+                    or Decimal(samples[-1]["initial_cash"]) != Decimal(current["initial_cash"])
+                    or any(Decimal(row["quantity"]) and aware_timestamp(row["mark_asof"]) != now for row in current["rows"])):
+                return {"state": "UNAVAILABLE", "var": None, "es": None, "reason": "CURRENT_NAV_DIFFERS_FROM_DAILY_EVIDENCE"}
+            navs = [Fraction(s["nav"]) for s in samples]
+            returns = [float((end-start)/start) for start, end in zip(navs, navs[1:], strict=False)]
+        else:
+            # Preserve the arithmetic used to identify older immutable reports.
+            returns = [float(Fraction(Decimal(b["nav"])-Decimal(a["nav"]))/Fraction(Decimal(a["nav"])))
+                       for a, b in zip(samples, samples[1:], strict=False)]
         risk = historical_loss_risk(returns, .99)
+        if "risk_nav_rejections" in snapshot:
+            worst = min(returns)
+            risk["worst_return_periods"] = [{"from_snapshot_id": samples[i]["snapshot_id"],
+                "to_snapshot_id": samples[i+1]["snapshot_id"], "from_as_of": samples[i]["as_of"],
+                "to_as_of": samples[i+1]["as_of"], "arithmetic_return": change}
+                for i, change in enumerate(returns) if change == worst]
+            risk["tail_interpretation"] = "20_DAILY_RETURNS_AT_99_PERCENT_BOTH_ESTIMATES_USE_THE_WORST_OBSERVED_RETURN"
         return {"state": "AVAILABLE", **risk, "es": risk["expected_shortfall"],
                 "period": "EXACT_24_HOUR_SIMULATED_ACCOUNT_MARKS", "source_snapshot_ids": [s["snapshot_id"] for s in samples],
                 "scope": "FUNDED_SIMULATION_NAV_RETURNS_NO_UNREPORTED_EXTERNAL_CASH_FLOWS",
@@ -529,6 +555,9 @@ class FundedRiskWorkspace:
             source = self.book.load(sample["snapshot_id"])
             if (source["as_of"], source["account"]["nav"], source["account"]["initial_cash"]) != (sample["as_of"], sample["nav"], sample["initial_cash"]):
                 raise ValueError("risk historical NAV evidence differs")
+        for rejected in body.get("account_snapshot", {}).get("risk_nav_rejections", []):
+            if self.book.load(rejected["snapshot_id"])["as_of"] != rejected["as_of"]:
+                raise ValueError("rejected daily NAV evidence differs")
         for sample in body.get("account_snapshot", {}).get("risk_drawdown_samples", []):
             source = self.book.load(sample["snapshot_id"])
             if (source["as_of"], source["account"]["nav"], source["account"]["initial_cash"]) != (sample["as_of"], sample["nav"], sample["initial_cash"]):

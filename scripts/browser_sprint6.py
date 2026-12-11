@@ -13,11 +13,59 @@ import socket
 import subprocess
 import sys
 import tempfile
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
+from browser_stage_a_regressions import isolated_server
 from browser_terminal_check import CONTRAST_JS, ROOT, wait_ready
 from playwright.sync_api import sync_playwright
+
+
+def check_daily_tail(browser, output, check, errors):
+    with isolated_server(output / "daily-tail") as url:
+        context = browser.new_context(viewport={"width": 1440, "height": 1000}, reduced_motion="reduce")
+        context.route("**/*", lambda route: route.continue_() if route.request.url.startswith(url + "/") else route.abort())
+        start = datetime(2026, 1, 1, 16, tzinfo=UTC)
+
+        def submit(operation, stamp, **values):
+            response = context.request.post(url+"/api/v1/workspace/funded-account", data={
+                "operation": operation, "now": stamp.isoformat(), **values})
+            if not response.ok or response.json()["state"] != "AVAILABLE":
+                raise AssertionError(f"Funded daily history fixture failed at {operation}")
+
+        submit("initialize", start, initial_cash="1000")
+        submit("register", start, instruments=[{"instrument_id": "SYN101", "kind": "EQUITY", "currency": "USD", "multiplier": 1}])
+        submit("reserve", start, client_id="daily-equity", instrument_id="SYN101", side="buy", quantity="1",
+               limit_price="100", price_asof=start.isoformat(), fee_budget="0")
+        submit("dispatch", start)
+        submit("event", start, event={"event_id": "daily-fill", "client_id": "daily-equity", "kind": "FILL",
+                                    "occurred_at": start.isoformat(), "quantity": "1", "price": "100", "fee": "0"})
+        for day in range(21):
+            stamp = start + timedelta(days=day)
+            marks = {"SYN101": {"price": "80" if day == 20 else "100", "as_of": stamp.isoformat()}}
+            submit("mark", stamp, marks=marks, max_age_seconds=60)
+        page = context.new_page()
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.goto(url+"/#risk", wait_until="networkidle")
+        page.wait_for_function("!document.getElementById('refresh').disabled")
+        page.locator("#analytics-kind").select_option("workspace-funded-risk")
+        payload = json.loads(page.locator("#analytics-input").input_value())
+        payload.update(now=stamp.isoformat(), marks=marks, options_run_ids=[], scenarios=[
+            {"name": "authored-equity", "spot_shocks": {"SYN101": -.1}, "vol_shocks": {}, "elapsed_days": 0}])
+        page.locator("#analytics-input").fill(json.dumps(payload))
+        with page.expect_response(lambda r: r.url.endswith("/api/v1/workspace/funded-risk")) as reply:
+            page.locator("#run-analysis").click()
+        data = reply.value.json()["data"]
+        risk = data["historical_var_es"]
+        check("20 simulated daily returns with one two-percent loss", risk["observations"] == 20
+              and risk["var"] == .02 and abs(risk["es"]-.02) < 1e-14 and not data["trading_approved"])
+        summary = page.locator("#analysis-summary")
+        summary.get_by_text("Historical 99% VaR", exact=True).wait_for()
+        check("worst simulated period and evidence limitation visible", "2026-01-20 → 2026-01-21" in summary.inner_text()
+              and "worst observed daily return" in summary.inner_text())
+        summary.screenshot(path=str(output / "funded-historical-tail.png"))
+        context.close()
 
 
 def main():
@@ -128,6 +176,9 @@ def main():
                     if not args.skip_funded_risk:
                         risk = action("funded-risk")
                         check("funded risk replays exact saved actual-position evidence", risk == action("funded-risk-replay"))
+                        check("missing daily NAV evidence is visible with its reason",
+                              "Historical VaR / ES" in page.locator("#analysis-summary").inner_text()
+                              and risk["data"]["historical_var_es"]["reason"].replace("_", " ") in page.locator("#analysis-summary").inner_text())
                         screen = action("funded-loss-screen")["data"]
                         check("loss screen binds saved report and evaluates both authored shocks",
                               screen["report_id"] == risk["data"]["report_id"] and screen["evaluated_scenarios"] == 2
@@ -243,6 +294,8 @@ def main():
                     check("all twelve sections retained plus Global Intelligence, Observatory, Market Charts and Market Flow", page.locator("#section-nav a").count() == 16 and page.locator('#section-nav a[href="#market-flow"]').count() == 1 and page.locator('#section-nav a[href="#global-intelligence"]').count() == 1 and page.locator('#section-nav a[href="#observatory"]').count() == 1 and page.locator('#section-nav a[href="#charts"]').count() == 1)
                     check("reduced-motion camera remains paused", page.locator("#orbit-toggle").get_attribute("aria-pressed") == "false")
                     check("no JavaScript exceptions", not errors, errors)
+                    if not args.skip_funded_risk:
+                        check_daily_tail(browser, output, check, errors)
                     browser.close()
             except Exception as exc:
                 check("workflow completed without interruption", False, type(exc).__name__ + ": " + str(exc))
