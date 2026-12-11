@@ -5,6 +5,7 @@ import asyncio
 import copy
 import unittest
 from decimal import Decimal
+from fractions import Fraction
 
 import httpx
 
@@ -63,6 +64,77 @@ class CostEvidenceTests(unittest.TestCase):
         self.assertEqual(sell["slippage"], Decimal("2.00"))
         self.assertIsNone(sell["market_impact"])
         self.assertEqual(sell["market_impact_state"], "UNKNOWN_NO_POST_TRADE_QUOTE")
+
+    def test_clocked_effective_and_realized_spreads_separate_from_arrival_costs(self):
+        data = request()
+        fill = data["fills"][0]
+        quote = {"instrument": fill["instrument"], "source": "authored-quote", "bid": "50", "ask": "50.04",
+                 "observed_at": "2026-09-30T14:00:04.999Z", "knowledge_at": fill["executed_at"], "max_age_ms": 1}
+        fill["execution_quote"] = quote
+        fill["post_trade"]["knowledge_at"] = fill["post_trade"]["observed_at"]
+        for side, sign in (("BUY", 1), ("SELL", -1)):
+            fill["side"] = side
+            report = cost_evidence_report(data)
+            a = report["fills"][0]["spread_attribution"]
+            self.assertEqual(a["effective_spread_per_unit"], sign*Decimal(".02"))
+            self.assertEqual(a["realized_spread_per_unit"], -sign*Decimal(".02"))
+            self.assertEqual(a["signed_midpoint_move_per_unit"], sign*Decimal(".02"))
+            self.assertEqual(a["effective_half_spread_cost_usd"], sign*Decimal("1"))
+            self.assertEqual(a["effective_spread_per_unit"], a["realized_spread_per_unit"]+2*a["signed_midpoint_move_per_unit"])
+            self.assertEqual(a["quote_age_ns"], 1_000_000)
+            self.assertEqual(a["post_horizon_ns"], 295_000_000_000)
+            self.assertFalse(a["causal_impact_established"])
+            self.assertEqual(report["version"], "executed-cost-evidence-v4")
+        quote["observed_at"] = "2026-09-30T14:00:04.998999999Z"
+        stale = cost_evidence_report(data)["fills"][0]["spread_attribution"]
+        self.assertEqual((stale["state"], stale["effective_spread_per_unit"]), ("UNAVAILABLE", None))
+        quote["observed_at"] = quote["knowledge_at"]
+        fill["post_trade"]["source"] = "other-feed"
+        mixed = cost_evidence_report(data)["fills"][0]["spread_attribution"]
+        self.assertEqual(mixed["realized_state"], "UNKNOWN_DIFFERENT_QUOTE_SOURCES")
+        self.assertIsNone(mixed["realized_spread_per_unit"])
+        self.assertEqual(mixed["same_timestamp_ordering"], "UNKNOWN")
+        del fill["post_trade"]
+        self.assertEqual(cost_evidence_report(data)["fills"][0]["spread_attribution"]["realized_state"], "UNKNOWN_NO_POST_TRADE_QUOTE")
+
+    def test_exact_rational_spread_reference_for_improvement_and_price_moves(self):
+        payload = request()
+        fill = payload["fills"][0]
+        payload["fills"] = [fill]
+        fill["execution_quote"] = {"instrument": fill["instrument"], "source": "authored-quote",
+            "bid": "49.97", "ask": "50.04", "observed_at": fill["executed_at"],
+            "knowledge_at": fill["executed_at"], "max_age_ms": 0}
+        fill["post_trade"]["knowledge_at"] = fill["post_trade"]["observed_at"]
+        mid = (Fraction(4997, 100) + Fraction(5004, 100)) / 2
+        for side, sign in (("BUY", 1), ("SELL", -1)):
+            fill["side"] = side
+            for price in ("49.97", "50.005", "50.02", "50.04"):
+                fill["price"] = price
+                for later in ("49.94", "50.005", "50.09"):
+                    fill["post_trade"]["mid"] = later
+                    attribution = cost_evidence_report(payload)["fills"][0]["spread_attribution"]
+                    with self.subTest(side=side, price=price, later=later):
+                        self.assertEqual(Fraction(attribution["effective_spread_per_unit"]), 2*sign*(Fraction(price)-mid))
+                        self.assertEqual(Fraction(attribution["realized_spread_per_unit"]), 2*sign*(Fraction(price)-Fraction(later)))
+                        self.assertEqual(Fraction(attribution["signed_midpoint_move_per_unit"]), sign*(Fraction(later)-mid))
+
+    def test_execution_quote_identity_clocks_source_and_precision_fail_closed(self):
+        data = request()
+        fill = data["fills"][1]
+        quote = {"instrument": fill["instrument"], "source": "authored-quote", "bid": "20", "ask": "20.02",
+                 "observed_at": fill["executed_at"], "knowledge_at": fill["executed_at"], "max_age_ms": 0}
+        for change in ({"instrument": "OTHER"}, {"knowledge_at": "2026-09-30T15:00:00.000000001Z"},
+                       {"observed_at": "2026-09-30T15:00:01Z"}, {"source": "offline-simulator"},
+                       {"max_age_ms": True}, {"ask": "19"}, {"bid": "1e-100"}, {"certified": True}):
+            fill["execution_quote"] = {**quote, **change}
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                cost_evidence_report(data)
+        fill["execution_quote"] = quote
+        fill["post_trade"] = {"mid": "21", "observed_at": "2026-09-30T15:05:00Z", "source": "authored-quote"}
+        with self.assertRaises(ValueError):
+            cost_evidence_report(data)
+        del fill["execution_quote"]
+        self.assertNotIn("spread_attribution", cost_evidence_report(data)["fills"][1])
 
     def test_classes_never_merge_and_simulation_is_never_promoted(self):
         report = cost_evidence_report(request())

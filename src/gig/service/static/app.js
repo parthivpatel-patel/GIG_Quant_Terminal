@@ -851,6 +851,10 @@
       { print_id: "authored-print-2", instrument: "SYN002", price: "20.02", size: "600", observed_at: "2026-09-30T14:59:59.500+00:00", knowledge_at: "2026-09-30T14:59:59.500+00:00", source: "authored-tape" } ] };
   examples.provenance = { record_id: "UCI_DOW_JONES_WEEKLY_2011", as_of: "2026-11-04T00:00:00+00:00", purpose: "point_in_time_research" };
   const fixtureTimestamp = (day) => `2026-09-${String(day).padStart(2, "0")}T20:00:00+00:00`;
+  examples["cost-evidence"].fills[0].execution_quote = {
+    instrument: "SYN001", bid: "50.00", ask: "50.04", observed_at: "2026-09-30T14:00:04.999Z",
+    knowledge_at: "2026-09-30T14:00:05Z", max_age_ms: 1, source: "authored-quote"
+  };
   examples["workspace-bars"] = { source: "authored-synthetic-workbench-v1", classification: "SYNTHETIC", corporate_action_policy: "RAW", currency: "USD", rows: Array.from({ length: 28 }, (_, index) => ["SYN001", "SYN002"].map((instrument_id, instrument) => { const close = instrument ? 50 - index * .2 : 100 + index * .5; return { instrument_id, timestamp: fixtureTimestamp(index + 1), available_at: fixtureTimestamp(index + 1), open: close - .2, high: close + 1, low: close - 1, close, volume: 1000000 }; })).flat() };
   examples["workspace-news"] = { as_of: fixtureTimestamp(28), aliases: { "SYN001": "SYN001" }, articles: [{ source: "authored-synthetic-workbench-v1", article_id: "synthetic-fixture-news-1", url: "", license: "Authored synthetic research fixture", title: "SYN001 reports profit growth", body: "This authored synthetic example mentions SYN001. Profit growth is a lexical research input, not an observed article or validated signal.", published_at: fixtureTimestamp(28), available_at: fixtureTimestamp(28), symbols: ["SYN001"] }] };
   examples["workspace-research"] = { source: "authored-synthetic-workbench-v1", classification: "SYNTHETIC", model: "ridge", min_train: 10, test_size: 5, embargo: 1, rows: Array.from({ length: 28 }, (_, index) => ({ timestamp: fixtureTimestamp(index + 1), available_at: fixtureTimestamp(index + 1), label_end: fixtureTimestamp(index + 2), features: { authored_factor: Math.sin(index / 3), lagged_feature: Math.cos(index / 4) }, target: .01 * Math.sin((index + 1) / 3) })) };
@@ -1260,7 +1264,7 @@
       "workspace-funded-risk-replay": "Replay a saved actual-account risk report by identity. Historical risk evidence does not reapprove a changed account, reset a kill switch or manufacture missing exposures.",
       "workspace-engine-book-comparison": "Save two book exports from the same run, session, instrument and depth. Compare exact metric movements as the journal advances. Missing sides have no numeric change. The saved calculation can be replayed.",
       "engine-book-metrics": "Inspect a version 1.0 book metric export from its original wire_json text. An optional expected_sha256 binds the bytes. This example is authored. Market origin, observation time and executable liquidity remain unknown.",
-      "cost-evidence": "Inspect fees, half-spread, slippage and post-trade price moves. Select one timestamped print source for an interval VWAP benchmark. Positive side-adjusted basis points mean a worse fill before fees. Volume covers only the submitted prints. ESTIMATED, SIMULATED and OBSERVED_HISTORICAL costs are never summed together; simulated fills are never promoted by matching prints; BROKER_RECONCILED is unavailable because no broker is connected.",
+      "cost-evidence": "Inspect fees, slippage and spread costs. A clocked execution quote separates the effective spread from the later realized spread and midpoint move. Select one timestamped print source for an interval VWAP benchmark. Positive side-adjusted basis points mean a worse fill before fees. Volume covers only the submitted prints. ESTIMATED, SIMULATED and OBSERVED_HISTORICAL costs are never summed together; simulated fills are never promoted by matching prints; BROKER_RECONCILED is unavailable because no broker is connected.",
       "provenance": "Evaluate a lineage record and its ancestry for archive inspection, point-in-time research or funded allocation at a cutoff. Missing publication, revision, identity, currency or availability evidence yields UNKNOWN, never ELIGIBLE.",
       "workspace-microstructure-admit": "Admit explicitly authored SYNTHETIC quote and trade-print events with separate observation, acquisition and knowledge clocks. Quotes or displayed depth are not represented as executed liquidity.",
       "workspace-microstructure-research": "Compute causal quote/print diagnostics from admitted events: best-queue OFI, trade classification, Kyle regression and volume-bucket VPIN where supported. Capacity and impact estimates remain model assumptions, not executable liquidity.",
@@ -1544,6 +1548,17 @@
     const data = result.data;
     if (!["AVAILABLE", "STALE"].includes(result.state) || !isObject(data)) return;
     const entries = [];
+    if (Array.isArray(data.fills) && data.version === "executed-cost-evidence-v4") {
+      for (const fill of data.fills.filter(f => f.spread_attribution).slice(0, 12)) {
+        const spread = fill.spread_attribution;
+        entries.push([fill.fill_id, fill.evidence_class + " · " + spread.quote_source]);
+        if (spread.state === "AVAILABLE") {
+          entries.push(["Effective spread per unit", scalarTag(spread.effective_spread_per_unit) + " USD"],
+            ["Realized spread per unit", spread.realized_state === "AVAILABLE" ? scalarTag(spread.realized_spread_per_unit) + " USD" : spread.realized_state],
+            ["Signed midpoint move per unit", spread.realized_state === "AVAILABLE" ? scalarTag(spread.signed_midpoint_move_per_unit) + " USD" : "Unknown"]);
+        } else entries.push(["Spread attribution", spread.reason.replaceAll("_", " ")]);
+      }
+    }
     if (isObject(data.historical_var_es)) {
       const tail = data.historical_var_es;
       if (tail.state === "AVAILABLE") {
@@ -1771,6 +1786,10 @@
     }));
     $("analysis-summary-title").textContent = data.operation === "calculator" ? "Saved calculation" : calculator ? "Calculation summary" : "Saved evidence summary";
     $("analysis-summary-note").textContent = data.operation === "calculator" ? "Saved from the inputs in this record and recomputed on replay. No order, allocation or trading approval is established." : calculator ? "Model estimate computed from the inputs you supplied. Nothing was saved or sent. No order, allocation or trading approval is established." : isObject(data.account) ? "SIMULATED supported-scope account. A dividend receivable is not available cash. Unknown valuation remains unknown; funding is not independently certified." : "Saved research diagnostics. Output units, missing folds and uncertainty remain explicit. No profitability, calibrated trading confidence or trading approval is established.";
+    if (data.version === "executed-cost-evidence-v4") {
+      $("analysis-summary-title").textContent = "Execution spread attribution";
+      $("analysis-summary-note").textContent = "Full spreads use the submitted quote midpoint and fill direction. The signed midpoint change describes the selected horizon. Venue coverage and causal market impact remain unknown.";
+    }
     if (data.wire_schema === "gig.metric_result") {
       $("analysis-summary-title").textContent = "Engine book metrics";
       $("analysis-summary-note").textContent = "Exact fractions and missing codes from the submitted export. Inspection is read only. Market origin and observation time remain unknown.";

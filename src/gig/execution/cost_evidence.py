@@ -182,6 +182,55 @@ def _evidence_clock(row, observed, cutoff_ns, required):
     return known.isoformat()
 
 
+def _execution_spreads(row, executed, side, price, quantity, post_mid, post_at, post_source):
+    fields = {"instrument", "bid", "ask", "source", "observed_at", "knowledge_at", "max_age_ms"}
+    quote = _fields(row["execution_quote"], fields, name="execution_quote")
+    if quote["instrument"] != row["instrument"]:
+        raise ValueError("execution quote must identify the same instrument as the fill")
+    source = _source(quote["source"], "execution_quote.source")
+    if row["evidence_class"] == OBSERVED and _source_key(source) in SIMULATOR_SOURCES:
+        raise ValueError("historical spread evidence requires a nonsimulated execution quote")
+    observed = aware_timestamp(quote["observed_at"])
+    known = _evidence_clock(quote, observed, executed.value, True)
+    maximum = quote["max_age_ms"]
+    if type(maximum) is not int or not 0 <= maximum <= 60000:
+        raise ValueError("execution quote age policy must be 0..60000 milliseconds")
+    bid = _decimal(quote["bid"], "execution quote bid", positive=True)
+    ask = _decimal(quote["ask"], "execution quote ask", positive=True)
+    if bid > ask:
+        raise ValueError("crossed execution quote")
+    age = executed.value - observed.value
+    result = {"quote_source": source, "quote_at": observed.isoformat(), "quote_known_at": known,
+              "quote_age_ns": age, "max_age_ms": maximum,
+              "same_timestamp_ordering": "UNKNOWN" if age == 0 else "QUOTE_PRECEDES_FILL", "effective_spread_per_unit": None,
+              "realized_spread_per_unit": None, "signed_midpoint_move_per_unit": None,
+              "effective_half_spread_cost_usd": None, "post_horizon_ns": None,
+              "evidence_class": row["evidence_class"], "causal_impact_established": False,
+              "basis": "FULL_SIGNED_SPREAD_USD_PER_UNIT_EXCLUDING_FEES", "quote_coverage": "CALLER_DECLARED"}
+    if age > maximum * 1_000_000:
+        return {**result, "state": "UNAVAILABLE", "reason": "EXECUTION_QUOTE_TOO_OLD"}
+    # Finite decimal arithmetic within a bounded price and size domain.
+    for value in (bid, ask, price, quantity, post_mid):
+        if value is not None and (len(value.as_tuple().digits) > 32 or value.as_tuple().exponent < -18):
+            raise ValueError("spread attribution exceeds supported decimal precision")
+    with localcontext() as ctx:
+        ctx.prec = 100
+        mid = (bid + ask) / 2
+        effective = 2 * side * (price-mid)
+        result.update(state="AVAILABLE", effective_spread_per_unit=effective,
+                      effective_half_spread_cost_usd=effective*quantity/2, execution_mid=mid)
+        if post_mid is None:
+            return {**result, "realized_state": "UNKNOWN_NO_POST_TRADE_QUOTE"}
+        if _source_key(post_source) != _source_key(source):
+            return {**result, "realized_state": "UNKNOWN_DIFFERENT_QUOTE_SOURCES"}
+        realized = 2 * side * (price-post_mid)
+        move = side * (post_mid-mid)
+        if effective != realized + 2*move:
+            raise ArithmeticError("spread attribution must reconcile")
+        return {**result, "realized_state": "AVAILABLE", "realized_spread_per_unit": realized,
+                "signed_midpoint_move_per_unit": move, "post_horizon_ns": post_at.value-executed.value}
+
+
 def _fill(row: Mapping[str, Any], as_of_ns: int, clocked: bool = False) -> dict[str, Any]:
     evidence_class = row["evidence_class"]
     if not isinstance(evidence_class, str) or evidence_class not in FILL_CLASSES:
@@ -223,6 +272,7 @@ def _fill(row: Mapping[str, Any], as_of_ns: int, clocked: bool = False) -> dict[
     post_source = None
     post_at = None
     post_known = None
+    post_mid = None
     post = row.get("post_trade")
     if post is not None:
         post = _fields(post, _POST, {"knowledge_at"}, name="post_trade")
@@ -233,8 +283,9 @@ def _fill(row: Mapping[str, Any], as_of_ns: int, clocked: bool = False) -> dict[
         post_at = aware_timestamp(post["observed_at"])
         if post_at <= executed or post_at.value > as_of_ns:
             raise ValueError("post-trade midpoint must follow execution and precede the cutoff")
-        post_known = _evidence_clock(post, post_at, as_of_ns, clocked)
-        impact = side * (_decimal(post["mid"], "post_trade_mid", positive=True) - mid) * quantity
+        post_known = _evidence_clock(post, post_at, as_of_ns, clocked or "execution_quote" in row)
+        post_mid = _decimal(post["mid"], "post_trade_mid", positive=True)
+        impact = side * (post_mid - mid) * quantity
         impact_state = ("SIMULATED_QUOTE_MOVE_NOT_CAUSAL" if simulated_arrival or simulated_post
                         else "MEASURED_PRICE_MOVE_NOT_CAUSAL")
     notional = price * quantity
@@ -252,6 +303,8 @@ def _fill(row: Mapping[str, Any], as_of_ns: int, clocked: bool = False) -> dict[
         "market_impact": impact, "market_impact_state": impact_state,
         "implementation_shortfall": shortfall,
         "shortfall_bps": shortfall / notional * 10_000,
+        **({"spread_attribution": _execution_spreads(row, executed, side, price, quantity, post_mid, post_at, post_source)}
+           if "execution_quote" in row else {}),
     }
 
 
@@ -406,7 +459,7 @@ def cost_evidence_report(payload: Mapping[str, Any]) -> dict[str, Any]:
             raise ValueError("tape benchmarks require an independent nonsimulator source")
     estimates = [_estimate(_fields(r, _ESTIMATE, name="estimate"))
                  for r in _rows(payload.get("estimates", []), "estimates")]
-    fills = [_fill(_fields(r, _FILL - {"post_trade"}, {"post_trade"}, name="fill"), as_of.value, benchmark is not None)
+    fills = [_fill(_fields(r, _FILL - {"post_trade"}, {"post_trade", "execution_quote"}, name="fill"), as_of.value, benchmark is not None)
              for r in _rows(payload.get("fills", []), "fills")]
     prints = [_print(_fields(r, _PRINT, {"knowledge_at"}, name="print"), as_of.value, benchmark is not None)
               for r in _rows(payload.get("prints", []), "prints")]
@@ -435,7 +488,8 @@ def cost_evidence_report(payload: Mapping[str, Any]) -> dict[str, Any]:
         fill.pop("arrival_ns")
     inputs_sha256 = _hash(payload)
     report = {
-        "version": "executed-cost-evidence-v3" if (benchmark is not None or any(p["knowledge_at"] for p in prints)
+        "version": "executed-cost-evidence-v4" if any("spread_attribution" in f for f in fills) else
+                   "executed-cost-evidence-v3" if (benchmark is not None or any(p["knowledge_at"] for p in prints)
                  or any("arrival_knowledge_at" in f or "post_trade_knowledge_at" in f for f in fills)) else VERSION,
         **({"benchmark_scope": "SUBMITTED_SINGLE_SOURCE_PRINTS_AS_OF_REPORT"} if benchmark is not None else {}),
         "currency": currency, "as_of": as_of.isoformat(),
