@@ -158,6 +158,12 @@ def main():
                     initialized = action("funded-initialize", "funded-account")
                     check("initial simulated cash is exact", Decimal(initialized["data"]["account"]["cash"]) == Decimal("100000"))
                     action("funded-register", "funded-account")
+                    terms = {"instrument_id": "AUTHORED-WTI-OPTION", "kind": "OPTION", "currency": "USD", "multiplier": 100,
+                             "underlying_id": "CFTC:067651:DISAGG:FUTURES_ONLY", "expiry": "2026-12-02T15:49:00Z",
+                             "strike": "100", "right": "CALL", "style": "EUROPEAN", "settlement": "CASH"}
+                    rejected = action("funded-register", "funded-account", change={"instruments": [terms]}, expect="ERROR", status=422)
+                    check("CFTC positioning series rejected as a simulated option underlying", rejected["data"] is None)
+
                     reserved = action("funded-reserve", "funded-account")
                     check("premium multiplier and fee budget are reserved before execution", Decimal(reserved["data"]["account"]["reserved_cash"]) == Decimal("602"))
                     ack = action("funded-dispatch", "funded-account")

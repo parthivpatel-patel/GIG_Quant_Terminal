@@ -209,7 +209,8 @@ class ExecutionOutbox:
         return {"state": "CANCEL_PENDING", "cancel_queued": True, "classification": "SIMULATED"}
 
     def dispatch(
-        self, adapter: OfflineExecutionAdapter, *, now: datetime, limit: int = 100
+        self, adapter: OfflineExecutionAdapter, *, now: datetime, limit: int = 100,
+        validate_submission: Callable[[dict], None] | None = None,
     ) -> dict:
         self._adapter(adapter)
         at = _time(now)
@@ -231,7 +232,10 @@ class ExecutionOutbox:
                 if current[0] != "READY":
                     continue
                 if row["kind"] == "SUBMIT":
-                    self.oms._check_submission(self.oms.order(row["client_id"]), at)
+                    order = self.oms.order(row["client_id"])
+                    self.oms._check_submission(order, at)
+                    if validate_submission is not None:
+                        validate_submission(order)
                 self.db.execute(
                     "UPDATE transport_outbox SET state='SENDING',attempts=attempts+1,updated_at=? WHERE identity=?",
                     (at.isoformat(), row["identity"]),

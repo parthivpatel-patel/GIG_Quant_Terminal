@@ -256,6 +256,51 @@ class FundedAccountingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "borrowed cash"):
             self.workspace.run({**settle, "observed_at": EXPIRY.isoformat(), "spot": "90", "fee": "1000"})
 
+    def test_reference_names_cannot_be_admitted_as_option_contracts_or_underlyings(self):
+        option = funded_instruments()[2]
+        for reserved in ("cftc:067651:DISAGG:FUTURES_ONLY", "ECB:EXR:USD:PER_EUR", "DJIA_MEMBER_LABEL:AA",
+                         "FX:EURUSD", " REFERENCE:RATE", " "):
+            for field in ("instrument_id", "underlying_id"):
+                with self.subTest(field=field, reserved=reserved), self.assertRaises(ValueError):
+                    self.workspace.run({"operation": "register", "now": NOW.isoformat(), "instruments": [
+                        {"instrument_id": "NEW-STOCK", "kind": "EQUITY", "currency": "USD", "multiplier": 1},
+                        {**option, "instrument_id": "NEW-OPTION", field: reserved}]})
+        self.assertNotIn("NEW-STOCK", self.state()["instruments"])
+        self.assertNotIn("NEW-OPTION", self.state()["instruments"])
+
+    def test_stored_reference_underlying_blocks_new_reserve_and_existing_unclaimed_submit(self):
+        # Model a queued contract on disk with terms an older registration accepted.
+        receipt = self.workspace.run(reserve_request()).to_dict()
+        terms = {**funded_instruments()[2], "underlying_id": "CFTC:067651:DISAGG:FUTURES_ONLY"}
+        with sqlite3.connect(self.base/"funded-account/oms.sqlite") as db:
+            db.execute("UPDATE funded_instruments SET wire=? WHERE instrument_id='AC'", (json.dumps(terms),))
+        reopened = FundedWorkspace(self.base)
+        self.assertEqual(reopened.load(receipt["data"]["snapshot_id"])["instruments"]["AC"]["underlying_id"], "A")
+        with self.assertRaisesRegex(ValueError, "ineligible"):
+            reopened.run(reserve_request(client="second"))
+        with self.assertRaisesRegex(ValueError, "ineligible"):
+            reopened.run({"operation": "dispatch", "now": NOW.isoformat()})
+        with sqlite3.connect(self.base/"funded-account/oms.sqlite") as db:
+            self.assertEqual(db.execute("SELECT state,attempts FROM transport_outbox").fetchall(), [("READY", 0)])
+        with sqlite3.connect(self.base/"funded-account/counterparty.sqlite") as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM remote_orders").fetchone()[0], 0)
+        cancelled = reopened.run({"operation": "cancel", "now": NOW.isoformat(), "client_id": "buy"}).to_dict()
+        self.assertEqual(cancelled["data"]["account"]["reserved_cash"], "0")
+        self.assertEqual(cancelled["data"]["orders"][0]["state"], "CANCELLED")
+
+    def test_expiry_checked_at_claim_boundary_for_reserved_unfilled_option(self):
+        expiry = NOW+timedelta(seconds=1)
+        terms = {**funded_instruments()[2], "instrument_id": "SHORT-DATED", "expiry": expiry.isoformat()}
+        self.workspace.run({"operation": "register", "now": NOW.isoformat(), "instruments": [terms]})
+        self.workspace.run(reserve_request(instrument="SHORT-DATED"))
+        with self.assertRaisesRegex(ValueError, "expired option"):
+            self.workspace.run({"operation": "dispatch", "now": expiry.isoformat()})
+        with sqlite3.connect(self.base/"funded-account/oms.sqlite") as db:
+            self.assertEqual(db.execute("SELECT state,attempts FROM transport_outbox").fetchall(), [("READY", 0)])
+        before = expiry-timedelta(microseconds=1)
+        dispatched = self.workspace.run({"operation": "dispatch", "now": before.isoformat()}).to_dict()
+        self.assertEqual(dispatched["data"]["orders"][0]["state"], "ACKNOWLEDGED")
+
     def test_republishing_identical_mark_updates_terminal_without_duplicating_history(self):
         def mark(price):
             return self.workspace.run({"operation": "mark", "now": NOW.isoformat(), "max_age_seconds": 60,

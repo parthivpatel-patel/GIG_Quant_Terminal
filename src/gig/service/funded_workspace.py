@@ -27,6 +27,22 @@ def _hash(value):
     return hashlib.sha256(dumps(value).encode()).hexdigest()
 
 
+def _funded_identity(value, field):
+    _text(value, field)
+    if value != value.strip() or not value.strip():
+        raise ValueError("canonical funded instrument identity required")
+    if value.upper().startswith(("ECB:EXR:", "FX:", "REFERENCE:", "DJIA_MEMBER_LABEL:", "CFTC:")):
+        raise ValueError("reference and positioning observations are ineligible for funded instruments")
+
+
+def _orderable_terms(terms, at):
+    _funded_identity(terms["instrument_id"], "instrument_id")
+    if terms["kind"] == "OPTION":
+        _funded_identity(terms["underlying_id"], "underlying_id")
+        if _stamp(terms["expiry"]) <= at:
+            raise ValueError("cannot submit an expired option")
+
+
 class FundedWorkspace:
     def __init__(self, base_dir: Path, *, fault_hook=None):
         self.workspace = TerminalWorkspace(base_dir)
@@ -175,18 +191,16 @@ class FundedWorkspace:
         option = {"underlying_id", "expiry", "strike", "right", "style", "settlement"}
         _fields(value, base|option, base)
         item = loads(dumps(value))
-        _text(item["instrument_id"], "instrument_id")
+        _funded_identity(item["instrument_id"], "instrument_id")
         if item["currency"] != "USD" or isinstance(item["multiplier"], bool) or not isinstance(item["multiplier"], int) or not 1 <= item["multiplier"] <= 1000000:
             raise ValueError("explicit USD currency and positive integer multiplier required")
         if item["kind"] == "EQUITY":
-            if item["instrument_id"].upper().startswith(("ECB:EXR:", "FX:", "REFERENCE:", "DJIA_MEMBER_LABEL:")):
-                raise ValueError("reference observations and unverified archive labels are not funded equity instruments")
             if set(item) != base or item["multiplier"] != 1:
                 raise ValueError("equities require unit multiplier and no option terms")
         elif item["kind"] == "OPTION":
             if set(item) != base|option or item["right"] not in {"CALL", "PUT"} or item["style"] != "EUROPEAN" or item["settlement"] != "CASH":
                 raise ValueError("only European cash-settled CALL/PUT contracts supported")
-            _text(item["underlying_id"], "underlying_id")
+            _funded_identity(item["underlying_id"], "underlying_id")
             item["expiry"] = _stamp(item["expiry"]).isoformat()
             item["strike"] = str(_decimal(item["strike"]))
         else:
@@ -330,7 +344,12 @@ class FundedWorkspace:
                 DurableTWAPScheduler(oms, outbox, create=False).ensure_not_before(at)
                 with_adapter = OfflinePaperAdapter(self._path("counterparty.sqlite"))
                 try:
-                    operation_result = outbox.dispatch(with_adapter, now=at)
+                    def validate_submission(order):
+                        row = oms.connection.execute("SELECT wire FROM funded_instruments WHERE instrument_id=?", (order["symbol"],)).fetchone()
+                        if row is None:
+                            raise ValueError("funded submission requires a registered instrument")
+                        _orderable_terms(loads(row[0]), at)
+                    operation_result = outbox.dispatch(with_adapter, now=at, validate_submission=validate_submission)
                 finally:
                     with_adapter.close()
             with oms._transaction():
@@ -410,9 +429,10 @@ class FundedWorkspace:
         if symbol not in registry:
             raise ValueError("reserve requires a registered instrument")
         terms = registry[symbol]
+        _orderable_terms(terms, at)
         quantity, price = _decimal(request["quantity"]), _decimal(request["limit_price"])
         _decimal(request["fee_budget"], positive=False)
-        if terms["kind"] == "OPTION" and (quantity != quantity.to_integral_value() or _stamp(terms["expiry"]) <= at):
+        if terms["kind"] == "OPTION" and quantity != quantity.to_integral_value():
             raise ValueError("whole live option contracts required")
         if self._snapshot(oms, at)["account"]["pending_expiries"]:
             raise ValueError("expired unsettled obligations block new orders")
