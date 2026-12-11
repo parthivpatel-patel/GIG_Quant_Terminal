@@ -183,3 +183,44 @@ def test_corrupt_original_or_normalized_data_fails_closed(tmp_path):
 def test_previous_treasury_negative_finding_unchanged():
     _, report = run_treasury()
     assert (report["hits"], report["pairs"], report["verdict"]) == (105, 228, "INCONCLUSIVE")
+
+
+def test_repeated_reads_verify_both_files_and_return_detached_documents(tmp_path):
+    import shutil
+
+    science._verify_original.cache_clear()
+    dataset = science.ECB_DATASET
+    name = science.CATALOG[dataset][0]
+    expected = science._load(dataset)
+    mutated = science._load(dataset)
+    mutated["observations"][0]["USD"] = "9999"
+    assert science._load(dataset) == expected
+    assert science._verify_original.cache_info().hits >= 2
+    for filename in (name, expected["source_file"]):
+        shutil.copyfile(science.FIXTURES / filename, tmp_path / filename)
+    with patch.object(science, "FIXTURES", tmp_path):
+        assert science._load(dataset) == expected
+        for filename in (expected["source_file"], name):
+            path = tmp_path / filename
+            original = path.read_bytes()
+            path.write_bytes(original + b" ")
+            assert science.dataset_readiness(dataset)["state"] == "ERROR"
+            path.write_bytes(original)
+            assert science._load(dataset) == expected
+        (tmp_path / expected["source_file"]).unlink()
+        assert science.dataset_readiness(dataset)["state"] == "UNAVAILABLE"
+
+
+def test_director_checks_each_dataset_once_per_status_request(tmp_path):
+    from collections import Counter
+
+    from gig.research_org import director
+    from gig.research_org.ledger import ResearchLedger
+    from gig.research_org.template_catalog import investigations
+
+    datasets = {template.dataset_id for template in investigations()}
+    with patch.object(director, "dataset_readiness", wraps=director.dataset_readiness) as checks:
+        director.status(ResearchLedger(tmp_path))
+        assert Counter(call.args[0] for call in checks.call_args_list) == dict.fromkeys(datasets, 1)
+        director.status(ResearchLedger(tmp_path))
+        assert Counter(call.args[0] for call in checks.call_args_list) == dict.fromkeys(datasets, 2)

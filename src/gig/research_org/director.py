@@ -275,7 +275,9 @@ def status(ledger: ResearchLedger) -> dict[str, Any]:
     catalog = []
     datasets: dict[str, dict[str, Any]] = {}
     for template in investigations():
-        dataset = datasets.setdefault(template.dataset_id, dataset_readiness(template.dataset_id))
+        if template.dataset_id not in datasets:
+            datasets[template.dataset_id] = dataset_readiness(template.dataset_id)
+        dataset = datasets[template.dataset_id]
         approval = approvals.get(template.objective_id, "NOT_APPROVED")
         complete = template.hypothesis_id in report_by_id
         dependency, reason = _dependency(template, reports)

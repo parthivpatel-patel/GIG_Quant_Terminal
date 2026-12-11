@@ -1,0 +1,62 @@
+{
+  "base": "47e2e7c114865b3d6ee513ff4c48405c804f94b8",
+  "runtime": "3.12.14",
+  "architecture": "x86_64",
+  "measurement": "Host wall-clock milliseconds per call. Seven groups of six calls with a warm process, empty research ledger and pinned files on local storage. Single host under concurrent test load.",
+  "before": {
+    "director_status": {
+      "median_ms": 70.43918100002126,
+      "samples_ms": [
+        70.27390200001567,
+        72.2427075000193,
+        71.36450699999841,
+        76.93980783335519,
+        69.34122816664967,
+        69.21887066668357,
+        70.43918100002126
+      ],
+      "output_sha256": "75c6cf0b135d53d955ba6c9212d4c44a1c66f5b1374fba190efab6d43bd263a0"
+    },
+    "ecb_readiness": {
+      "median_ms": 47.52992133334525,
+      "samples_ms": [
+        53.10272516665767,
+        47.88356150000558,
+        46.60190066666322,
+        55.655689500023676,
+        46.39649700000822,
+        47.52992133334525,
+        46.38614500000434
+      ],
+      "output_sha256": "6f19eb49efc250697ac058b941d0f6d3d10bd8a731a81b912bcffe39a8a76080"
+    }
+  },
+  "after": {
+    "director_status": {
+      "median_ms": 17.127919000017755,
+      "samples_ms": [
+        19.751247499963636,
+        18.35324649997953,
+        16.49971999999404,
+        16.7343201666957,
+        16.799346333338388,
+        17.430803666646472,
+        17.127919000017755
+      ],
+      "output_sha256": "75c6cf0b135d53d955ba6c9212d4c44a1c66f5b1374fba190efab6d43bd263a0"
+    },
+    "ecb_readiness": {
+      "median_ms": 2.3151593333068377,
+      "samples_ms": [
+        2.3365409999769327,
+        2.3555758333486665,
+        2.352352666700123,
+        2.298397833328636,
+        2.2788189999876827,
+        2.3151593333068377,
+        2.2843354999698327
+      ],
+      "output_sha256": "6f19eb49efc250697ac058b941d0f6d3d10bd8a731a81b912bcffe39a8a76080"
+    }
+  }
+}
