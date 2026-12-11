@@ -6,6 +6,8 @@ import sqlite3
 import tempfile
 import unittest
 from datetime import timedelta
+from decimal import localcontext
+from fractions import Fraction
 from pathlib import Path
 
 from gig.execution.oms import OfflineOMS
@@ -182,7 +184,7 @@ class FundedRiskTests(unittest.TestCase):
             self.workspace.run(bad)
         self.assertFalse((self.base/"funded-account/risk").exists())
 
-    def historical_book(self, *, irregular=False):
+    def historical_book(self, *, irregular=False, superseded_mark=False):
         base = self.base/"history"
         book = seed_funded(base, "10000")
         book.run(reserve_request("stock", "A", quantity="10", limit_price="100", fee_budget="0"))
@@ -194,6 +196,9 @@ class FundedRiskTests(unittest.TestCase):
             price = 100+index*(-1 if index % 3 == 0 else 1)
             book.run({"operation": "mark", "now": stamp.isoformat(), "max_age_seconds": 60,
                       "marks": {"A": {"price": str(price), "as_of": stamp.isoformat()}}})
+            if superseded_mark and index == 8:
+                book.run({"operation": "mark", "now": stamp.isoformat(), "max_age_seconds": 60,
+                          "marks": {"A": {"price": str(price+3), "as_of": (stamp-timedelta(seconds=30)).isoformat()}}})
             navs.append(9000+10*price)
         request = risk_request([], now=stamp.isoformat())
         request["marks"] = {"A": {"price": str(price), "as_of": stamp.isoformat()}}
@@ -235,6 +240,49 @@ class FundedRiskTests(unittest.TestCase):
         self.assertAlmostEqual(risk["es"], reference["expected_shortfall"], places=14)
         self.assertEqual(len(risk["source_snapshot_ids"]), 21)
         self.assertEqual(workspace.replay({"report_id": result["data"]["report_id"]}).to_dict(), result)
+
+    def test_ineligible_latest_mark_cannot_resurrect_superseded_same_clock_nav(self):
+        workspace, request, _ = self.historical_book(superseded_mark=True)
+        result = workspace.run(request).to_dict()
+        risk = result["data"]["historical_var_es"]
+        self.assertEqual((risk["state"], risk["var"], risk["es"]), ("UNAVAILABLE", None, None))
+        self.assertEqual(risk["reason"], "INCOMPLETE_LATEST_DAILY_NAV")
+        self.assertEqual(len(risk["rejected_snapshots"]), 1)
+        rejected = risk["rejected_snapshots"][0]
+        self.assertEqual(workspace.book.load(rejected["snapshot_id"])["as_of"], (NOW+timedelta(days=8)).isoformat())
+        report_id = result["data"]["report_id"]
+        self.assertEqual(FundedRiskWorkspace(workspace.base_dir).replay({"report_id": report_id}).to_dict(), result)
+        with sqlite3.connect(workspace.book._path("oms.sqlite")) as db:
+            db.execute("UPDATE funded_snapshots SET as_of=? WHERE snapshot_id=?", (NOW.isoformat(), rejected["snapshot_id"]))
+        with self.assertRaisesRegex(ValueError, "index"):
+            workspace.replay({"report_id": report_id})
+
+    def test_twenty_return_tail_is_bound_to_worst_observed_daily_pair(self):
+        workspace, request, navs = self.historical_book()
+        doc = workspace.run(request).to_dict()["data"]
+        original = doc["historical_var_es"]
+        changes = [Fraction(b-a, a) for a, b in zip(navs, navs[1:], strict=False)]
+        worst = min(changes)
+        index = changes.index(worst)
+        period, = original["worst_return_periods"]
+        samples = doc["account_snapshot"]["risk_nav_samples"]
+        self.assertEqual(period["from_snapshot_id"], samples[index]["snapshot_id"])
+        self.assertEqual(period["to_snapshot_id"], samples[index+1]["snapshot_id"])
+        self.assertEqual(period["arithmetic_return"], float(worst))
+        self.assertAlmostEqual(original["es"], -float(worst), places=15)
+        self.assertEqual(original["var"], -float(worst))
+        with localcontext() as context:
+            context.prec = 1
+            self.assertEqual(workspace._historical(None, doc["account_snapshot"], request), original)
+        pending = copy.deepcopy(doc["account_snapshot"])
+        pending["account"]["nav"] = "1.01"
+        unavailable = workspace._historical(None, pending, request)
+        self.assertEqual((unavailable["reason"], unavailable["es"]), ("CURRENT_NAV_DIFFERS_FROM_DAILY_EVIDENCE", None))
+        legacy = dict(doc["account_snapshot"])
+        del legacy["risk_nav_rejections"]
+        legacy_risk = workspace._historical(None, legacy, request)
+        self.assertNotIn("worst_return_periods", legacy_risk)
+        self.assertEqual(legacy_risk["var"], original["var"])
 
     def test_irregular_funded_nav_history_does_not_fabricate_daily_returns(self):
         workspace, request, _ = self.historical_book(irregular=True)

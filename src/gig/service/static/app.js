@@ -1544,6 +1544,20 @@
     const data = result.data;
     if (!["AVAILABLE", "STALE"].includes(result.state) || !isObject(data)) return;
     const entries = [];
+    if (isObject(data.historical_var_es)) {
+      const tail = data.historical_var_es;
+      if (tail.state === "AVAILABLE") {
+        const percent = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 4 });
+        entries.push(["Historical 99% VaR", percent.format(tail.var)], ["Historical expected shortfall", percent.format(tail.es)],
+          ["Daily simulated NAV returns", tail.observations]);
+        if (tail.worst_return_periods?.length) {
+          entries.push(["Tail evidence", "Both estimates use the worst observed daily return in this 20-return window."],
+            ["Worst daily periods (UTC)", tail.worst_return_periods.map(p => p.from_as_of.slice(0, 10) + " → " + p.to_as_of.slice(0, 10)).join(", ")]);
+        }
+      } else {
+        entries.push(["Historical VaR / ES", "Unavailable"], ["Daily NAV evidence", tail.reason.replaceAll("_", " ")]);
+      }
+    }
     if (data.scope === "FIXED_GREEKS_INDEPENDENT_WORKING_ORDER_FILLS") {
       const shares = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 6 });
       entries.push(["Underlyings", data.rows.length], ["Source risk state", data.source_risk_state]);
