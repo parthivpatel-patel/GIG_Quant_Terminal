@@ -5,6 +5,7 @@ from pathlib import Path
 
 from gig.financial_intelligence import documents, research
 from gig.financial_intelligence.citations import verify_citation
+from gig.financial_intelligence.pdf_text import pdf_document
 from gig.financial_intelligence.positioning import wti_document
 from gig.financial_intelligence.reference import treasury_document
 from gig.financial_intelligence.store import FinancialCorpus
@@ -78,6 +79,13 @@ class FinancialIntelligenceWorkspace:
             return self._contract({"title": "Admitted authored document; source authenticity unverified",
                 "metadata": metadata, "classification": "SYNTHETIC", "document_id": metadata["document_id"],
                 "trading_approved": False}, as_of=metadata["known_at"])
+        if operation == "admit-pdf":
+            fields = {"operation", "source_id", "title", "pdf_base64", "license"}
+            _fields(payload, fields, fields)
+            metadata = self.corpus.admit(*pdf_document({k: v for k, v in payload.items() if k != "operation"}))
+            return self._contract({"title": "Indexed authored PDF text layer", "metadata": metadata,
+                "classification": metadata["classification"], "document_id": metadata["document_id"],
+                "page_count": metadata["page_count"], "trading_approved": False}, as_of=metadata["known_at"])
         if operation == "admit-html":
             fields = {"operation", "source_id", "title", "html", "license"}
             _fields(payload, fields, fields)

@@ -21,6 +21,7 @@ classifiers = [
 dependencies = [
   "numpy>=1.26",
   "pandas>=2.1",
+  "pypdf>=6.10,<7",
   "scipy>=1.11",
   "pydantic>=2.5",
   "pydantic-settings>=2.1",

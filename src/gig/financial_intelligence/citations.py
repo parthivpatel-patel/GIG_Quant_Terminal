@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
+from gig.financial_intelligence.pdf_text import NORMALIZATION as PDF_NORMALIZATION
 from gig.financial_intelligence.positioning import NORMALIZATION as WTI_NORMALIZATION
 from gig.financial_intelligence.store import FinancialCorpus, _sha, digest
 
@@ -57,4 +58,10 @@ def verify_citation(corpus: FinancialCorpus, snapshot_id: str, passage_id: str):
                              if original["normalization"] == WTI_NORMALIZATION else
                              "Normalized XML rendering is separate from original source bytes; direct token mappings are not inferred"),
                             "This deterministic unsigned result is not an external audit, signature, freshness check or trading approval"]}
+    if original["normalization"] == PDF_NORMALIZATION:
+        if original["page_number"] != selected.get("page_number"):
+            raise ValueError("saved PDF page citation differs from the indexed page")
+        body.update(page_number=original["page_number"], citation_range="ORIGINAL_PDF_PAGE_CONTENT_STREAM",
+                    extractor=metadata["extractor"], extractor_version=metadata["extractor_version"])
+        body["limitations"][1] = "The byte range covers the original page content stream. Extracted text order, glyph appearance and table structure are unverified."
     return {**body, "verification_id": digest(body)}

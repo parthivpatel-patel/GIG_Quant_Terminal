@@ -99,6 +99,28 @@ def main():
         page.locator("#workbench").screenshot(path=str(args.evidence_dir/"wti-byte-citation.png"))
         status, _ = action("financial-verify", payload)
         check("authored citation still accessible", status == 200)
+        fixture = Path(__file__).resolve().parents[1] / "tests/fixtures/financial/authored-two-page.pdf"
+        page.locator("#analytics-kind").select_option("workspace-financial-pdf")
+        count = len(posts)
+        page.locator("#authored-pdf").set_input_files(str(fixture))
+        page.wait_for_function("JSON.parse(document.getElementById('analytics-input').value).pdf_base64.length > 0")
+        check("PDF selection stays local before submission", len(posts) == count and "selected locally" in page.locator("#pdf-status").inner_text())
+        with page.expect_response(lambda r: r.url.endswith("/api/v1/workspace/financial-intelligence")) as posted:
+            page.locator("#run-analysis").click()
+        receipt = posted.value.json()
+        check("two actual PDF pages admitted", posted.value.status == 200 and receipt["data"]["page_count"] == 2)
+        status, result = action("financial-search", {"operation": "search", "query": "authored revenue million",
+            "as_of": receipt["data"]["metadata"]["known_at"], "limit": 5})
+        pdf_row = next(row for row in result["data"]["rows"] if row["document_id"] == receipt["data"]["document_id"])
+        status, result = action("financial-verify", {"operation": "verify-citation", "snapshot_id": result["data"]["snapshot_id"],
+            "passage_id": pdf_row["passage_id"]})
+        audit = result["data"]
+        check("PDF citation binds page two to original content bytes", status == 200 and audit["page_number"] == 2
+              and fixture.read_bytes()[audit["source_start"]:audit["source_end"]].decode("ascii") == audit["source_excerpt"])
+        check("PDF page identity and text-layer scope visible", "PDF page" in page.locator("#analysis-summary").inner_text()
+              and "Original page content stream" in page.locator("#analysis-summary").inner_text())
+        page.locator("#analysis-summary").screenshot(path=str(args.evidence_dir/"authored-pdf-citation.png"))
+        action("financial-verify", payload)
         for theme in ("dark", "light"):
             page.evaluate("theme=>document.documentElement.dataset.theme=theme", arg=theme)
             if args.axe:
