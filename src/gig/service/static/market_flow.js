@@ -39,7 +39,10 @@
     const market = node("select"); market.id = "flow-positioning-market";
     [["euro-fx", "Euro FX / currency futures"], ["equity-index", "E-mini S&P 500 / equity-index futures"], ["wti", "WTI crude oil / energy futures"], ["paired", "Compare Euro FX and E-mini S&P 500"]].forEach(([value, label]) => { const option = node("option", null, label); option.value = value; market.append(option); });
     market.addEventListener("change", () => { state.positionMarket = market.value; loadPositioning(); });
-    scope.append(scopeLabel, market, node("p", "flow-note", "Distinct official contract identities. These reports describe weekly positions, not cash equities, transaction flow or options activity.")); positioning.append(scope);
+    const cutoffLabel = node("label", null, "Known through (UTC date)"); cutoffLabel.htmlFor = "flow-positioning-as-of";
+    const cutoff = node("input"); cutoff.type = "date"; cutoff.id = "flow-positioning-as-of";
+    cutoff.addEventListener("change", loadPositioning);
+    scope.append(scopeLabel, market, cutoffLabel, cutoff, node("p", "flow-note", "Distinct official contract identities. These reports describe weekly positions, not cash equities, transaction flow or options activity.")); positioning.append(scope);
     const status = node("p", "flow-note", "Loading admitted positioning evidence…"); status.id = "flow-positioning-status"; status.setAttribute("role", "status"); positioning.append(status);
     const content = node("div"); content.id = "flow-positioning-content"; positioning.append(content); root.append(positioning);
     const grid = node("div", "flow-grid");
@@ -237,20 +240,26 @@
   }
   async function loadPositioning() {
     if (state.positioningBusy) return;
-    state.positioningBusy = true; $("flow-positioning-refresh").disabled = true; $("flow-positioning-market").disabled = true;
+    const cutoff = $("flow-positioning-as-of");
+    cutoff.disabled = true; state.positioningBusy = true; $("flow-positioning-refresh").disabled = true; $("flow-positioning-market").disabled = true;
     state.positioning = null; $("flow-positioning-content").replaceChildren();
     $("flow-positioning-status").textContent = "Loading saved official positioning evidence. No provider request is made by this page.";
     try {
       const endpoint = {"euro-fx": "/api/v1/market-flow/positioning", "equity-index": "/api/v1/market-flow/equity-positioning", wti: "/api/v1/market-flow/energy-positioning", paired: "/api/v1/market-flow/paired-positioning"}[state.positionMarket];
-      const response = await fetch(endpoint, { headers: { Accept: "application/json" } });
+      const query = cutoff.value ? "?" + new URLSearchParams({ as_of: cutoff.value + "T23:59:59.999999999Z" }) : "";
+      const response = await fetch(endpoint + query, { headers: { Accept: "application/json" } });
       const payload = await response.json();
+      if (response.ok && payload.state === "UNAVAILABLE" && ["SOURCE_NOT_KNOWN_AT_CUTOFF", "PAIRED_SOURCES_POSTDATE_REQUEST"].includes(payload.provenance?.evidence_state)) {
+        $("flow-positioning-status").textContent = "UNAVAILABLE · The selected report evidence was acquired after this UTC cutoff.";
+        return;
+      }
       if (!response.ok || !["AVAILABLE", "STALE"].includes(payload.state) || !payload.data || !Array.isArray(payload.data.rows) || !payload.data.rows.length) throw new Error("unavailable");
       state.positioning = payload.data; state.positionIndex = payload.data.rows.length - 1; renderPositioning();
       $("flow-positioning-status").textContent = `${payload.data.rows.length} historical weekly observations · STALE for current use · historical publication clocks unknown`;
     } catch {
       state.positioning = null; $("flow-positioning-content").replaceChildren();
       $("flow-positioning-status").textContent = "UNAVAILABLE · Verified positioning evidence could not be loaded. No positions or trades have been fabricated.";
-    } finally { state.positioningBusy = false; $("flow-positioning-refresh").disabled = false; $("flow-positioning-market").disabled = false; if (state.visible) truth(state.payload, !state.payload); }
+    } finally { cutoff.disabled = false; state.positioningBusy = false; $("flow-positioning-refresh").disabled = false; $("flow-positioning-market").disabled = false; if (state.visible) truth(state.payload, !state.payload); }
   }
 
   async function load(evaluate = false) {

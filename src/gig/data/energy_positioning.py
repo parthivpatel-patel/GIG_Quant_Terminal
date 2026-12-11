@@ -1,12 +1,11 @@
 """Pinned disaggregated CFTC WTI futures report, validated before offline research."""
 from __future__ import annotations
 
-import hashlib
 import json
 from pathlib import Path
 from typing import Any
 
-from gig.data.cftc_positions import MAX_BYTES, WTI, normalize_rows
+from gig.data.cftc_positions import MAX_BYTES, WTI, normalize_rows, pinned_bytes
 
 FIXTURE = Path(__file__).parents[1] / "research_org/fixtures/observed_cftc_wti_2023.json"
 PROVENANCE = FIXTURE.with_suffix(".metadata.json")
@@ -15,14 +14,8 @@ METADATA_SHA256 = "3a34e63d719750a45088d705a52b343c9eca8dd805cb951d44bbf3678a2ee
 
 
 def load_energy_positions() -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    with FIXTURE.open("rb") as stream:
-        raw = stream.read(MAX_BYTES + 1)
-    with PROVENANCE.open("rb") as stream:
-        metadata = stream.read(20001)
-    if (len(raw) > MAX_BYTES or len(metadata) > 20000 or hashlib.sha256(raw).hexdigest() != RAW_SHA256
-            or hashlib.sha256(metadata).hexdigest() != METADATA_SHA256):
-        raise ValueError("WTI positioning evidence hash mismatch")
-    source = json.loads(metadata)
+    raw = pinned_bytes(FIXTURE, MAX_BYTES, RAW_SHA256)
+    source = json.loads(pinned_bytes(PROVENANCE, 20000, METADATA_SHA256))
     if (source["dataset_id"] != "72hh-3qpy" or source["contract_market_code"] != WTI.code
             or source["raw_sha256"] != RAW_SHA256 or source["point_in_time_backtest_eligible"] is not False):
         raise ValueError("WTI source identity mismatch")

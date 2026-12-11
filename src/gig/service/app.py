@@ -305,18 +305,20 @@ def create_app(cloud_limit: int = 220, cloud_ttl: float = 90.0, *, state_dir: Pa
         return market_flow_contract()
 
     @app.get("/api/v1/market-flow/positioning", response_model=EnvelopeSchema)
-    def market_positioning(report_through: str | None = Query(None, max_length=10)) -> Any:
+    def market_positioning(report_through: str | None = Query(None, max_length=10),
+                           as_of: str | None = Query(None, max_length=64)) -> Any:
         from gig.service.positioning import positioning_contract
         try:
-            return positioning_contract(report_through=report_through)
+            return positioning_contract(report_through=report_through, as_of=as_of)
         except (ValueError, TypeError, OverflowError):
             return failure("INVALID_REQUEST", 422)
 
     @app.get("/api/v1/market-flow/equity-positioning", response_model=EnvelopeSchema)
-    def equity_market_positioning(report_through: str | None = Query(None, max_length=10)) -> Any:
+    def equity_market_positioning(report_through: str | None = Query(None, max_length=10),
+                                  as_of: str | None = Query(None, max_length=64)) -> Any:
         from gig.service.equity_positioning import equity_positioning_contract
         try:
-            return equity_positioning_contract(report_through=report_through)
+            return equity_positioning_contract(report_through=report_through, as_of=as_of)
         except (ValueError, TypeError, OverflowError):
             return failure("INVALID_REQUEST", 422)
 

@@ -30,6 +30,8 @@ SOURCE_URL = "https://publicreporting.cftc.gov/resource/gpe5-46if.json?" + urlli
 FIXTURE = Path(__file__).parents[1] / "research_org/fixtures/observed_cftc_2023.json"
 PROVENANCE = FIXTURE.with_name("observed_cftc_2023.metadata.json")
 MAX_BYTES = 500_000
+EURO_RAW_SHA256 = "2ab38909fcc2a860f0faac85132d3c2faacbab28adf9d19726513b9253208f23"
+EURO_METADATA_SHA256 = "263d3cea94748014d8203a3f091add5a95a1ebe3a3c71efd7fc7242b595f21a4"
 
 
 @dataclass(frozen=True)
@@ -169,12 +171,19 @@ def analyze(rows: list[dict[str, Any]], report_through: str | None = None, *,
     return result
 
 
+def pinned_bytes(path: Path, maximum: int, expected_sha256: str) -> bytes:
+    """Read a bounded committed artifact, including its independently pinned receipt."""
+    with path.open("rb") as stream:
+        data = stream.read(maximum + 1)
+    if len(data) > maximum or hashlib.sha256(data).hexdigest() != expected_sha256:
+        raise ValueError("CFTC source or receipt differs from its reviewed bytes")
+    return data
+
+
 def load_positions() -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    raw = FIXTURE.read_bytes()
-    if len(raw) > MAX_BYTES:
-        raise ValueError("CFTC source exceeds bound")
-    meta = json.loads(PROVENANCE.read_text())
-    if hashlib.sha256(raw).hexdigest() != meta["raw_sha256"]:
+    raw = pinned_bytes(FIXTURE, MAX_BYTES, EURO_RAW_SHA256)
+    meta = json.loads(pinned_bytes(PROVENANCE, 20000, EURO_METADATA_SHA256))
+    if meta["raw_sha256"] != EURO_RAW_SHA256:
         raise ValueError("CFTC source hash mismatch")
     if (meta.get("dataset_id") != DATASET_ID or meta.get("source_url") != SOURCE_URL
             or meta.get("license_url") != POLICY_URL or meta.get("contract_market_code") != CONTRACT_CODE

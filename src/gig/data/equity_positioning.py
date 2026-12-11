@@ -22,6 +22,7 @@ from gig.data.cftc_positions import (
     SP500_EMINI,
     _CFTCRedirect,
     normalize_rows,
+    pinned_bytes,
 )
 from gig.timestamps import aware_timestamp
 
@@ -45,11 +46,8 @@ def _complete(raw: bytes) -> list[dict[str, Any]]:
 
 
 def load_equity_positions() -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    raw, provenance = FIXTURE.read_bytes(), PROVENANCE.read_bytes()
-    if (len(provenance) > 20000 or hashlib.sha256(raw).hexdigest() != RAW_SHA256
-            or hashlib.sha256(provenance).hexdigest() != PROVENANCE_SHA256):
-        raise ValueError("equity positioning evidence hash mismatch")
-    meta = json.loads(provenance)
+    raw = pinned_bytes(FIXTURE, MAX_BYTES, RAW_SHA256)
+    meta = json.loads(pinned_bytes(PROVENANCE, 20000, PROVENANCE_SHA256))
     if (meta["dataset_id"] != DATASET_ID or meta["source_url"] != SOURCE_URL
             or meta["license_url"] != POLICY_URL or meta["metadata_url"] != METADATA_URL
             or meta["information_url"] != INFO_URL or meta["contract_market_code"] != SP500_EMINI.code

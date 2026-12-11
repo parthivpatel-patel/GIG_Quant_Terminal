@@ -194,6 +194,17 @@ def main() -> int:
         page.locator("#flow-positioning-cursor").press("End")
         page.locator("#flow-positioning-panel").screenshot(path=str(args.evidence_dir / "wti-positioning.png"))
         screenshots.append("wti-positioning.png")
+        with page.expect_response(lambda r: "/energy-positioning?as_of=" in r.url):
+            page.locator("#flow-positioning-as-of").fill("2023-12-31")
+        page.wait_for_function("!GIGMarketFlow.state().positioningAvailable && document.getElementById('flow-positioning-status').textContent.includes('after this UTC cutoff')")
+        check("early knowledge date clears observed WTI rows", page.locator("#flow-positioning-chart").count() == 0)
+        page.locator("#flow-positioning-market").select_option("equity-index")
+        page.wait_for_function("!document.getElementById('flow-positioning-market').disabled")
+        check("market changes retain the selected knowledge cutoff",
+              page.locator("#flow-positioning-as-of").input_value() == "2023-12-31" and page.locator("#flow-positioning-chart").count() == 0)
+        page.locator("#flow-positioning-as-of").fill("")
+        page.wait_for_function("GIGMarketFlow.state().positioningReports === 52")
+        check("clearing the date restores the pinned equity report", "13874A" in page.locator(".flow-positioning-identity").inner_text())
         page.locator("#flow-positioning-market").select_option("paired")
         page.wait_for_selector("#flow-paired-date")
         check("same-date net shares retain both official identifiers", "13874AF" in page.locator("#flow-paired-inspector").inner_text()
