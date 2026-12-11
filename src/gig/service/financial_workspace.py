@@ -5,6 +5,7 @@ from pathlib import Path
 
 from gig.financial_intelligence import documents, research
 from gig.financial_intelligence.citations import verify_citation
+from gig.financial_intelligence.positioning import wti_document
 from gig.financial_intelligence.reference import treasury_document
 from gig.financial_intelligence.store import FinancialCorpus
 from gig.research_org.director import approved_objective
@@ -63,10 +64,11 @@ class FinancialIntelligenceWorkspace:
         if not isinstance(payload, dict) or not isinstance(payload.get("operation"), str):
             raise ValueError("explicit financial operation required")
         operation = payload["operation"]
-        if operation == "ingest-reference":
+        if operation in {"ingest-reference", "ingest-wti-reference"}:
             _fields(payload, {"operation"}, {"operation"})
-            metadata = self.corpus.admit(*treasury_document())
-            return self._contract({"title": "Admitted permitted Treasury document", "metadata": metadata,
+            wti = operation == "ingest-wti-reference"
+            metadata = self.corpus.admit(*(wti_document() if wti else treasury_document()))
+            return self._contract({"title": "Admitted CFTC WTI positioning" if wti else "Admitted permitted Treasury document", "metadata": metadata,
                 "classification": metadata["classification"], "document_id": metadata["document_id"],
                 "monitoring_state": "NOT_RUNNING", "trading_approved": False}, as_of=metadata["known_at"])
         if operation == "admit-authored":

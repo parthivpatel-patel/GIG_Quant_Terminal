@@ -7,8 +7,6 @@ backtest and cannot be a positive market claim.
 
 from __future__ import annotations
 
-import hashlib
-import json
 import math
 from decimal import Decimal
 from pathlib import Path
@@ -17,6 +15,7 @@ from typing import Any
 import numpy as np
 
 from gig.data.ingestion import parse_treasury
+from gig.data.treasury_reference import read_reference
 from gig.research.experiment import config_hash
 
 HYPOTHESIS_ID = "treasury-10y-lagged-sign-2023"
@@ -27,11 +26,10 @@ PLACEBO_SEED = 31
 
 
 def _load() -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    raw = FIXTURE.read_bytes()
-    meta = json.loads(PROVENANCE.read_text(encoding="utf-8"))
-    digest = hashlib.sha256(raw).hexdigest()
-    if digest != meta["sha256"]:
-        raise RuntimeError("treasury fixture hash mismatch")
+    try:
+        raw, meta = read_reference(FIXTURE, PROVENANCE)
+    except ValueError as exc:
+        raise RuntimeError("treasury fixture hash mismatch") from exc
     rows = parse_treasury(raw, meta["retrieved_at"])
     series = [row for row in rows if row["tenor"] == "BC_10YEAR"]
     if len(series) < 30:

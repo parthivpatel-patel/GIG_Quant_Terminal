@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from gig.artifacts import read_pinned_bytes
+
 PROVIDER = "CFTC"
 DATASET_ID = "gpe5-46if"
 CONTRACT_CODE = "099741"
@@ -30,6 +32,8 @@ SOURCE_URL = "https://publicreporting.cftc.gov/resource/gpe5-46if.json?" + urlli
 FIXTURE = Path(__file__).parents[1] / "research_org/fixtures/observed_cftc_2023.json"
 PROVENANCE = FIXTURE.with_name("observed_cftc_2023.metadata.json")
 MAX_BYTES = 500_000
+EURO_RAW_SHA256 = "2ab38909fcc2a860f0faac85132d3c2faacbab28adf9d19726513b9253208f23"
+EURO_METADATA_SHA256 = "263d3cea94748014d8203a3f091add5a95a1ebe3a3c71efd7fc7242b595f21a4"
 
 
 @dataclass(frozen=True)
@@ -39,12 +43,15 @@ class ContractIdentity:
     market: str
     units: str
     commodity_code: str
+    exchange_code: str = "CME"
 
 
 EURO_FX = ContractIdentity(CONTRACT_CODE, MARKET, UNITS, "099")
 SP500_EMINI = ContractIdentity("13874A", "E-MINI S&P 500 - CHICAGO MERCANTILE EXCHANGE",
                               "($50 X S&P 500 INDEX)", "138")
-SUPPORTED_IDENTITIES = (EURO_FX, SP500_EMINI)
+WTI = ContractIdentity("067651", "WTI-PHYSICAL - NEW YORK MERCANTILE EXCHANGE",
+                       "(CONTRACTS OF 1,000 BARRELS)", "067", "NYME")
+SUPPORTED_IDENTITIES = (EURO_FX, SP500_EMINI, WTI)
 
 CATEGORIES = (
     ("dealer", "dealer_positions_long_all", "dealer_positions_short_all", "dealer_positions_spread_all"),
@@ -52,6 +59,13 @@ CATEGORIES = (
     ("leveraged_money", "lev_money_positions_long", "lev_money_positions_short", "lev_money_positions_spread"),
     ("other_reportable", "other_rept_positions_long", "other_rept_positions_short", "other_rept_positions_spread"),
     ("nonreportable", "nonrept_positions_long_all", "nonrept_positions_short_all", None),
+)
+
+WTI_CATEGORIES = (
+    ("producer_merchant", "prod_merc_positions_long", "prod_merc_positions_short", None),
+    ("swap_dealer", "swap_positions_long_all", "swap__positions_short_all", "swap__positions_spread_all"),
+    ("managed_money", "m_money_positions_long_all", "m_money_positions_short_all", "m_money_positions_spread"),
+    *CATEGORIES[-2:],
 )
 
 
@@ -94,7 +108,7 @@ def normalize_rows(rows: Any, *, identity: ContractIdentity = EURO_FX) -> list[d
         report_identity = raw.get("id")
         if (raw.get("cftc_contract_market_code") != identity.code or raw.get("market_and_exchange_names") != identity.market
                 or raw.get("contract_units") != identity.units or raw.get("futonly_or_combined") != "FutOnly"
-                or not isinstance(raw.get("cftc_market_code"), str) or raw["cftc_market_code"].strip() != "CME"
+                or not isinstance(raw.get("cftc_market_code"), str) or raw["cftc_market_code"].strip() != identity.exchange_code
                 or not isinstance(raw.get("cftc_commodity_code"), str) or raw["cftc_commodity_code"].strip() != identity.commodity_code
                 or report_identity != observed.strftime("%y%m%d") + identity.code + "F"):
             raise ValueError("unsupported or inconsistent official contract identity")
@@ -104,7 +118,8 @@ def normalize_rows(rows: Any, *, identity: ContractIdentity = EURO_FX) -> list[d
         identities.add(report_identity)
         oi = _integer(raw.get("open_interest_all"))
         categories: list[dict[str, Any]] = []
-        for category, long_key, short_key, spread_key in CATEGORIES:
+        columns = WTI_CATEGORIES if identity == WTI else CATEGORIES
+        for category, long_key, short_key, spread_key in columns:
             long, short = _integer(raw.get(long_key)), _integer(raw.get(short_key))
             spread = _integer(raw.get(spread_key)) if spread_key else None
             if long > oi or short > oi or (spread is not None and spread > oi):
@@ -122,14 +137,16 @@ def normalize_rows(rows: Any, *, identity: ContractIdentity = EURO_FX) -> list[d
     return sorted(result, key=lambda row: row["report_date"])
 
 
-def analyze(rows: list[dict[str, Any]], report_through: str | None = None) -> list[dict[str, Any]]:
+def analyze(rows: list[dict[str, Any]], report_through: str | None = None, *,
+            identity: ContractIdentity = EURO_FX) -> list[dict[str, Any]]:
     """Derived descriptive metrics use strictly earlier report observations.
 
     No publication-vintage eligibility is implied by sorting observation dates.
     A cutoff selects a retrospective sample, not a knowledge-time reconstruction.
     """
     cutoff = canonical_date(report_through) if report_through is not None else None
-    prior: dict[str, list[int]] = {category[0]: [] for category in CATEGORIES}
+    columns = WTI_CATEGORIES if identity == WTI else CATEGORIES
+    prior: dict[str, list[int]] = {category[0]: [] for category in columns}
     result: list[dict[str, Any]] = []
     previous_date = None
     for row in rows:
@@ -157,11 +174,9 @@ def analyze(rows: list[dict[str, Any]], report_through: str | None = None) -> li
 
 
 def load_positions() -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    raw = FIXTURE.read_bytes()
-    if len(raw) > MAX_BYTES:
-        raise ValueError("CFTC source exceeds bound")
-    meta = json.loads(PROVENANCE.read_text())
-    if hashlib.sha256(raw).hexdigest() != meta["raw_sha256"]:
+    raw = read_pinned_bytes(FIXTURE, MAX_BYTES, EURO_RAW_SHA256)
+    meta = json.loads(read_pinned_bytes(PROVENANCE, 20000, EURO_METADATA_SHA256))
+    if meta["raw_sha256"] != EURO_RAW_SHA256:
         raise ValueError("CFTC source hash mismatch")
     if (meta.get("dataset_id") != DATASET_ID or meta.get("source_url") != SOURCE_URL
             or meta.get("license_url") != POLICY_URL or meta.get("contract_market_code") != CONTRACT_CODE

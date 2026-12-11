@@ -11,6 +11,7 @@ import argparse
 import json
 from pathlib import Path
 
+from gig.research_org.energy_experiment import run_energy_direction
 from gig.research_org.equity_experiments import run_equity_range, run_equity_volume
 from gig.research_org.experiment import run_seeded
 from gig.research_org.futures_experiment import run_futures
@@ -23,6 +24,7 @@ from gig.research_org.treasury_experiment import run_treasury
 from gig.research_org.treasury_followup import run_followup
 
 _COMPUTE = {
+    "cftc-wti-managed-direction-2023-v1": run_energy_direction,
     "cftc-emini-asset-manager-long-share-2023-v1": run_positioning,
     "uci-equity-weekly-range-persistence-2011-v1": run_equity_range,
     "uci-equity-weekly-volume-persistence-2011-v1": run_equity_volume,

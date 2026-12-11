@@ -14,11 +14,13 @@ import json
 import math
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
+from gig.artifacts import read_pinned_bytes
 from gig.research.experiment import config_hash
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -78,9 +80,10 @@ def _load(dataset_id: str) -> dict[str, Any]:
     if dataset_id not in CATALOG:
         raise ValueError("unknown approved reference dataset")
     filename, expected, columns = CATALOG[dataset_id]
-    raw = (FIXTURES / filename).read_bytes()
-    if len(raw) > 300000 or hashlib.sha256(raw).hexdigest() != expected:
-        raise ValueError("reference fixture hash mismatch")
+    try:
+        raw = read_pinned_bytes(FIXTURES / filename, 300_000, expected)
+    except ValueError as exc:
+        raise ValueError("reference fixture hash mismatch") from exc
     document = json.loads(raw)
     if (document["dataset_id"] != dataset_id or document["classification"] != "HISTORICAL"
             or document["source_authenticity"] != "OFFICIAL_HTTPS_FETCH"
@@ -94,9 +97,18 @@ def _load(dataset_id: str) -> dict[str, Any]:
     expected_source = "observed_ecb_2023_source.json" if dataset_id == ECB_DATASET else "observed_boc_2023_source.json"
     if source_name != expected_source:
         raise ValueError("reference source path mismatch")
-    source = (FIXTURES / source_name).read_bytes()
-    if len(source) > 5000000 or hashlib.sha256(source).hexdigest() != document["source_sha256"]:
-        raise ValueError("reference original source hash mismatch")
+    try:
+        source = read_pinned_bytes(FIXTURES / source_name, 5_000_000, document["source_sha256"])
+    except ValueError as exc:
+        raise ValueError("reference original source hash mismatch") from exc
+    _verify_original(dataset_id, columns, raw, source)
+    return document
+
+
+@lru_cache(maxsize=2)
+def _verify_original(dataset_id: str, columns: tuple[str, ...], raw: bytes, source: bytes) -> None:
+    """Reuse successful normalization only for identical immutable source and fixture bytes."""
+    document = json.loads(raw)
     original = json.loads(source)
     if dataset_id == ECB_DATASET:
         decoded = base64.b64decode(original["data"], validate=True)
@@ -113,7 +125,6 @@ def _load(dataset_id: str) -> dict[str, Any]:
     if reference != document["observations"]:
         raise ValueError("normalized observations differ from official source")
     _validate(document["observations"], columns)
-    return document
 
 
 def dataset_readiness(dataset_id: str) -> dict[str, Any]:

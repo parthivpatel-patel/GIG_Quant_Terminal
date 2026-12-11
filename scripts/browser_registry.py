@@ -52,8 +52,8 @@ def main() -> int:
         page = context.new_page()
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto(url + "/#command-center", wait_until="networkidle")
-        page.wait_for_function("document.querySelectorAll('.research-agenda-choice').length === 6")
-        check("six registered investigation choices render in the Command Center", page.locator(".research-agenda-choice").count() == 6)
+        page.wait_for_function("document.querySelectorAll('.research-agenda-choice').length === 7")
+        check("seven registered investigation choices render in the Command Center", page.locator(".research-agenda-choice").count() == 7)
         check("all sixteen existing navigation sections remain", page.locator("#section-nav a").count() == 16)
         page.locator(f'[data-objective-id="{EQUITY[0]}"]').focus()
         page.locator(f'[data-objective-id="{EQUITY[0]}"]').press("Enter")
@@ -70,7 +70,7 @@ def main() -> int:
         page.locator("#research-dossier").screenshot(path=str(args.evidence_dir / "command-center.png"))
         screenshots.extend(["command-center-workspace.png", "command-center.png"])
         page.get_by_role("button", name="01 Director & Laboratory").click()
-        page.wait_for_function("GIGObservatory.state()?.director?.template_count === 6")
+        page.wait_for_function("GIGObservatory.state()?.director?.template_count === 7")
         check("Research Observatory receives the same investigation context", page.locator("#director-objective-select").input_value() == EQUITY[0])
         check("focusing an investigation does not approve or compute", page.evaluate("GIGObservatory.state().run_count === 0 && GIGObservatory.state().director.objectives.every(r=>r.status === 'NOT_APPROVED')"))
         for objective in EQUITY:
@@ -140,6 +140,21 @@ def main() -> int:
         check("the saved CFTC study retains its run and evidence hash after reload",
               len(restored) == 1 and restored[0]["run_id"] == saved["run_id"]
               and restored[0]["report"]["result_hash"] == study["result_hash"])
+        energy_id = "cftc-wti-managed-direction-v1"
+        energy_hypothesis = "cftc-wti-managed-direction-2023-v1"
+        page.locator("#director-objective-select").select_option(energy_id)
+        page.locator("#director-approve").click()
+        page.wait_for_function("(id) => GIGObservatory.state().director.objectives.find(r => r.objective_id === id)?.status === 'APPROVED'", arg=energy_id)
+        page.locator("#scheduler-resume").click()
+        page.wait_for_function("GIGObservatory.state().run_count === 7 && GIGObservatory.state().scheduler_state.desired === 'PAUSED'", timeout=45000)
+        energy = next(run["report"] for run in page.evaluate("GIGObservatory.state().runs") if run["hypothesis_id"] == energy_hypothesis)
+        check("approved WTI study preserves its negative Brier comparison", energy["verdict"] == "NEGATIVE"
+              and energy["metrics"]["validation_weeks"] == 36 and energy["total_return"] is None)
+        page.locator("#observatory-filter").fill(energy_hypothesis)
+        page.locator("#observatory-history button").click()
+        check("Laboratory displays observed WTI Brier scores", energy["metrics"]["score_name"] in page.locator("#observatory-finding").inner_text())
+        page.locator(".observatory-laboratory").screenshot(path=str(args.evidence_dir / "wti-direction-study.png"))
+        screenshots.append("wti-direction-study.png")
         page.locator('#section-nav a[href="#market-flow"]').click()
         page.wait_for_selector("#flow-positioning-cursor")
         page.locator("#flow-positioning-market").select_option("equity-index")
@@ -165,6 +180,31 @@ def main() -> int:
         page.locator("#flow-positioning-refresh").click()
         page.wait_for_function("GIGMarketFlow.state().positioningReports === 52")
         check("positioning recovers by reloading verified saved evidence", page.locator("#flow-positioning-chart path").count() == 2)
+        page.locator("#flow-positioning-market").select_option("wti")
+        page.wait_for_function("document.querySelector('.flow-positioning-identity')?.textContent.includes('067651')")
+        check("WTI shows the disaggregated report with two distinct series",
+              page.locator("#flow-positioning-chart path").count() == 2 and "Managed money" in page.locator(".flow-positioning-legend").inner_text()
+              and "Swap dealers" in page.locator("#flow-positioning-inspector table").inner_text())
+        check("WTI latest managed money equals the original report",
+              "107,403" in page.locator("#flow-positioning-inspector table").inner_text()
+              and page.locator("#flow-positioning-date").get_attribute("data-report-date") == "2023-12-26")
+        page.locator("#flow-positioning-cursor").focus()
+        page.locator("#flow-positioning-cursor").press("Home")
+        check("WTI first week has unknown prior percentile", "insufficient history" in page.locator("#flow-positioning-inspector table").inner_text())
+        page.locator("#flow-positioning-cursor").press("End")
+        page.locator("#flow-positioning-panel").screenshot(path=str(args.evidence_dir / "wti-positioning.png"))
+        screenshots.append("wti-positioning.png")
+        with page.expect_response(lambda r: "/energy-positioning?as_of=" in r.url):
+            page.locator("#flow-positioning-as-of").fill("2023-12-31")
+        page.wait_for_function("!GIGMarketFlow.state().positioningAvailable && document.getElementById('flow-positioning-status').textContent.includes('after this UTC cutoff')")
+        check("early knowledge date clears observed WTI rows", page.locator("#flow-positioning-chart").count() == 0)
+        page.locator("#flow-positioning-market").select_option("equity-index")
+        page.wait_for_function("!document.getElementById('flow-positioning-market').disabled")
+        check("market changes retain the selected knowledge cutoff",
+              page.locator("#flow-positioning-as-of").input_value() == "2023-12-31" and page.locator("#flow-positioning-chart").count() == 0)
+        page.locator("#flow-positioning-as-of").fill("")
+        page.wait_for_function("GIGMarketFlow.state().positioningReports === 52")
+        check("clearing the date restores the pinned equity report", "13874A" in page.locator(".flow-positioning-identity").inner_text())
         page.locator("#flow-positioning-market").select_option("paired")
         page.wait_for_selector("#flow-paired-date")
         check("same-date net shares retain both official identifiers", "13874AF" in page.locator("#flow-paired-inspector").inner_text()
@@ -218,7 +258,7 @@ def main() -> int:
         page.unroute("**/api/v1/research-org/status")
         page.evaluate("GIGResearchDesk.reload()")
         page.wait_for_selector(".research-agenda-choice")
-        check("research memory recovers without automatic approval", page.locator(".research-agenda-choice").count() == 6)
+        check("research memory recovers without automatic approval", page.locator(".research-agenda-choice").count() == 7)
         actual = page.request.get(url + "/api/v1/research-org/status").json()
         hostile = "<img src=x onerror=window.GIGResearchInjection=true>"
         actual["data"]["director"]["objectives"][0]["question"] = hostile

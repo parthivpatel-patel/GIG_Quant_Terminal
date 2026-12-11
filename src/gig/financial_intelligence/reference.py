@@ -1,28 +1,20 @@
 """Normalize the already-permitted Treasury archive with original byte citations."""
 from __future__ import annotations
 
-import hashlib
-import json
 import re
 from importlib.resources import files
 
+from gig.data import treasury_reference
 from gig.data.ingestion import parse_treasury
 
-METADATA_SHA256 = "61c4de1c76a561b61da0fa26a47b5fb5b205ee77e7f1819c8b77e9d7a4ed4042"
-SHA256 = "99f80b80cfeff0a93e339735d72672080d9209073b5fe814c1252e88d1428227"
+METADATA_SHA256 = treasury_reference.METADATA_SHA256
+SHA256 = treasury_reference.SHA256
 
 
 def treasury_document():
     package = files("gig.research_org").joinpath("fixtures")
-    raw = package.joinpath("treasury_par_yield_2023.xml").read_bytes()
-    metadata_raw = package.joinpath("treasury_par_yield_2023.json").read_bytes()
-    if hashlib.sha256(metadata_raw).hexdigest() != METADATA_SHA256:
-        raise ValueError("Treasury reference permission/provenance integrity failed")
-    metadata = json.loads(metadata_raw)
-    if hashlib.sha256(raw).hexdigest() != SHA256 or metadata["sha256"] != SHA256:
-        raise ValueError("Treasury reference source integrity failed")
-    if metadata["license"] != "http://creativecommons.org/publicdomain/zero/1.0/":
-        raise ValueError("Treasury permission metadata changed")
+    raw, metadata = treasury_reference.read_reference(package.joinpath("treasury_par_yield_2023.xml"),
+                                   package.joinpath("treasury_par_yield_2023.json"))
     # Reuse the canonical admitted-source parser for numeric/date validation.
     rows = parse_treasury(raw, metadata["retrieved_at"])
     by_date = {}

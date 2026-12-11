@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 
+from gig.data.treasury_reference import read_reference
+from gig.research_org import energy_experiment as energy
 from gig.research_org import positioning_experiment as positioning
 from gig.research_org.treasury_experiment import FIXTURE, PROVENANCE
 from gig.research_org.treasury_experiment import HYPOTHESIS_ID as TREASURY_PARENT
@@ -90,7 +92,12 @@ _POSITIONING = ResearchTemplate(
     positioning.METHOD, 1, 70, 8, family="futures-positioning", estimated_cost_units=2,
     module="gig.research_org.positioning_experiment")
 
-REGISTRY = build_registry((*TEMPLATES, *_EQUITY, _POSITIONING))
+_ENERGY = ResearchTemplate(
+    energy.OBJECTIVE, energy.HYPOTHESIS, energy.DATASET, "job-wti-managed-direction-v1", "wti_direction",
+    energy.QUESTION, energy.METHOD, 1, 70, 9, family="energy-positioning", estimated_cost_units=2,
+    module="gig.research_org.energy_experiment")
+
+REGISTRY = build_registry((*TEMPLATES, *_EQUITY, _POSITIONING, _ENERGY))
 
 
 def investigations() -> tuple[ResearchTemplate, ...]:
@@ -108,9 +115,9 @@ def dataset_readiness(dataset_id: str) -> dict[str, Any]:
     """Detached, bounded local provenance/schema/hash validation, never an experiment."""
     if dataset_id == TEMPLATES[0].dataset_id:
         try:
-            meta = json.loads(PROVENANCE.read_text(encoding="utf-8"))
-            digest = hashlib.sha256(FIXTURE.read_bytes()).hexdigest()
-            if meta["dataset_id"] != dataset_id or digest != meta["sha256"]:
+            _, meta = read_reference(FIXTURE, PROVENANCE)
+            digest = meta["sha256"]
+            if meta["dataset_id"] != dataset_id:
                 raise ValueError("source identity")
             return {"dataset_id": dataset_id, "state": "AVAILABLE", "reason": "Pinned official Treasury source hash verified.",
                     "sha256": digest, "provider": "U.S. Treasury", "source_url": meta["source_url"],
@@ -121,6 +128,16 @@ def dataset_readiness(dataset_id: str) -> dict[str, Any]:
     if dataset_id == "uci-dow-jones-weekly-2011":
         from gig.research_org.equity_experiments import dataset_readiness as equity_readiness
         return equity_readiness()
+    if dataset_id == _ENERGY.dataset_id:
+        from gig.data.energy_positioning import load_energy_positions
+        try:
+            source, rows = load_energy_positions()
+        except (OSError, ValueError, TypeError, KeyError):
+            return {"dataset_id": dataset_id, "state": "UNAVAILABLE", "reason": "WTI source evidence failed admission.", "sha256": None}
+        return {"dataset_id": dataset_id, "state": "AVAILABLE", "reason": "Verified official disaggregated WTI positioning.",
+                "sha256": source["raw_sha256"], "observation_count": len(rows), "point_in_time_backtest_eligible": False,
+                "publication_time": "UNKNOWN", "revision_knowledge_time": "UNKNOWN",
+                **{k: source[k] for k in ("provider", "attribution", "source_url", "license_url", "acquired_at")}}
     if dataset_id == _POSITIONING.dataset_id:
         from gig.data.equity_positioning import dataset_readiness as positioning_readiness
         return positioning_readiness()

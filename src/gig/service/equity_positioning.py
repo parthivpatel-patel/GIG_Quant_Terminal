@@ -6,17 +6,22 @@ from typing import Any
 from gig.data.cftc_positions import CATEGORIES, SP500_EMINI, analyze, canonical_date
 from gig.data.equity_positioning import load_equity_positions
 from gig.service.contracts import Contract, State
+from gig.timestamps import aware_timestamp
 
 
-def equity_positioning_contract(report_through: str | None = None) -> Contract:
+def equity_positioning_contract(report_through: str | None = None, as_of: str | None = None) -> Contract:
     if report_through is not None:
         canonical_date(report_through)
+    cutoff = aware_timestamp(as_of) if as_of is not None else None
     try:
         source, observations = load_equity_positions()
     except (OSError, ValueError, KeyError, TypeError):
         return Contract.admit(State.UNAVAILABLE, None, source="CFTC", classification="UNAVAILABLE",
                               scope="market-flow-equity-positioning", evidence_state="DATASET_UNAVAILABLE_OR_REJECTED",
                               readiness="RESEARCH_ONLY")
+    if cutoff is not None and cutoff < aware_timestamp(source["acquired_at"]):
+        return Contract.admit(State.UNAVAILABLE, None, classification="UNAVAILABLE", source="CFTC",
+                              scope="market-flow-equity-positioning", evidence_state="SOURCE_NOT_KNOWN_AT_CUTOFF", readiness="RESEARCH_ONLY")
     rows = analyze(observations, report_through)
     if not rows:
         return Contract.admit(State.UNAVAILABLE, None, source="CFTC", classification="UNAVAILABLE",

@@ -1,9 +1,22 @@
 """Atomic immutable artifact admission. Digests establish integrity, not origin."""
 from __future__ import annotations
 
+import hashlib
 import os
 import tempfile
+from importlib.resources.abc import Traversable
 from pathlib import Path
+
+
+def read_pinned_bytes(path: Traversable, maximum: int, expected_sha256: str) -> bytes:
+    """Read a bounded package resource and verify its reviewed content digest."""
+    if type(maximum) is not int or maximum < 0:
+        raise ValueError("nonnegative byte limit required")
+    with path.open("rb") as stream:
+        data = stream.read(maximum + 1)
+    if not isinstance(data, bytes) or len(data) > maximum or hashlib.sha256(data).hexdigest() != expected_sha256:
+        raise ValueError("source or receipt differs from its reviewed bytes")
+    return data
 
 
 def write_immutable(path: str | Path, payload: bytes) -> Path:
