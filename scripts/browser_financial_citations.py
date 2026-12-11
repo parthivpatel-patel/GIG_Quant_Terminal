@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 from pathlib import Path
@@ -120,6 +121,19 @@ def main():
         check("PDF page identity and text-layer scope visible", "PDF page" in page.locator("#analysis-summary").inner_text()
               and "Original page content stream" in page.locator("#analysis-summary").inner_text())
         page.locator("#analysis-summary").screenshot(path=str(args.evidence_dir/"authored-pdf-citation.png"))
+        compressed = fixture.with_name("authored-compressed.pdf")
+        status, receipt = action("financial-pdf", {"operation": "admit-pdf", "source_id": "authored-compressed",
+            "license": "GIG-AUTHORED", "title": "Compressed authored income report", "pdf_base64": base64.b64encode(compressed.read_bytes()).decode()})
+        status, result = action("financial-search", {"operation": "search", "query": "operating income trial",
+            "as_of": receipt["data"]["metadata"]["known_at"], "limit": 1})
+        status, result = action("financial-verify", {"operation": "verify-citation", "snapshot_id": result["data"]["snapshot_id"],
+            "passage_id": result["data"]["rows"][0]["passage_id"]})
+        proof = result["data"]
+        check("compressed page audit verifies original encoded bytes", status == 200 and proof["source_excerpt_encoding"] == "BASE64"
+              and base64.b64decode(proof["source_excerpt"]) == compressed.read_bytes()[proof["source_start"]:proof["source_end"]])
+        check("encoded source labeled separately from text layer", "Original stream bytes (base64)" in page.locator("#analysis-summary").inner_text()
+              and "Operating income USD 18 million" in proof["normalized_passage"])
+        page.locator("#analysis-summary").screenshot(path=str(args.evidence_dir/"compressed-pdf-citation.png"))
         action("financial-verify", payload)
         for theme in ("dark", "light"):
             page.evaluate("theme=>document.documentElement.dataset.theme=theme", arg=theme)

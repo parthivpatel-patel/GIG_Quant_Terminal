@@ -1,6 +1,7 @@
 """Atomic immutable document revisions, point-in-time retrieval and cited replay."""
 from __future__ import annotations
 
+import base64
 import hashlib
 import re
 import sqlite3
@@ -159,7 +160,8 @@ class FinancialCorpus:
             p = loads(wire)
             if ordinal != len(passages) or digest(p) != descriptor["passage_hashes"][ordinal]:
                 raise ValueError("financial passage integrity failed")
-            excerpt = raw[p["source_start"]:p["source_end"]].decode("utf-8")
+            cited = raw[p["source_start"]:p["source_end"]]
+            excerpt = base64.b64encode(cited).decode("ascii") if p.get("source_excerpt_encoding") == "BASE64" else cited.decode("utf-8")
             if descriptor["normalization"] == "EXACT_UTF8_LINES" and excerpt != p["text"]:
                 raise ValueError("authored citation text differs from original bytes")
             if descriptor["normalization"] == ingest.NORMALIZATION and ingest.renormalize(excerpt.encode("utf-8")) != p["text"]:

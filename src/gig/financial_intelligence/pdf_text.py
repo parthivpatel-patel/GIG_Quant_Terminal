@@ -36,7 +36,7 @@ def pdf_document(payload):
                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=6, check=False,
                                  env={"LC_ALL": "C.UTF-8"}, close_fds=True)
         if process.returncode or len(process.stdout) > 256*1024:
-            raise ValueError("PDF requires supported unencrypted, uncompressed text pages")
+            raise ValueError("PDF requires supported unencrypted text pages")
         result = json.loads(process.stdout)
     except subprocess.TimeoutExpired:
         raise ValueError("PDF reader exceeded its resource budget") from None

@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from pypdf import PdfReader, PdfWriter
+from pypdf.generic import NameObject
 
 from gig.financial_intelligence.citations import verify_citation
 from gig.financial_intelligence.pdf_text import pdf_document
@@ -63,13 +64,16 @@ class FinancialPDFTests(unittest.TestCase):
         self.assertIsNone(proof["publication_time"])
         self.assertEqual(reopened.replay(saved["snapshot_id"]), saved)
 
-    def test_blank_compressed_encrypted_and_partial_documents_fail_before_admission(self):
-        for kind in ("blank", "compressed", "encrypted"):
+    def test_blank_unrecognized_filter_encrypted_and_partial_documents_fail_before_admission(self):
+        for kind in ("blank", "unsupported-filter", "oversize-page", "encrypted"):
             writer = PdfWriter()
             writer.add_page(PdfReader(io.BytesIO(self.raw)).pages[0])
             if kind == "blank":
                 writer.add_blank_page(width=612, height=792)
-            elif kind == "compressed":
+            elif kind == "unsupported-filter":
+                writer.pages[0]["/Contents"][NameObject("/Filter")] = NameObject("/RunLengthDecode")
+            elif kind == "oversize-page":
+                writer.pages[0]["/Contents"].set_data(b"q Q "*2100)
                 writer.pages[0].compress_content_streams()
             else:
                 writer.encrypt("authored-fixture")
@@ -82,6 +86,33 @@ class FinancialPDFTests(unittest.TestCase):
             with self.subTest(fields=tuple(extra)), self.assertRaises(ValueError):
                 self.workspace.run({"operation": "admit-pdf", **payload(self.raw), **extra})
         self.assertFalse(self.workspace.corpus.path.exists())
+
+    def test_flate_and_ascii85_original_compressed_bytes_match_independent_ranges(self):
+        writer = PdfWriter()
+        writer.add_page(PdfReader(io.BytesIO(self.raw)).pages[1])
+        writer.pages[0].compress_content_streams()
+        buffer = io.BytesIO()
+        writer.write(buffer)
+        fixtures = ((buffer.getvalue(), ["/FlateDecode"], "revenue"),
+                    (FIXTURE.with_name("authored-compressed.pdf").read_bytes(), ["/ASCII85Decode", "/FlateDecode"], "operating"))
+        for index, (raw, filters, query) in enumerate(fixtures):
+            corpus = FinancialIntelligenceWorkspace(self.root / str(index)).corpus
+            corpus.clock = lambda: KNOWN
+            metadata = corpus.admit(*pdf_document(payload(raw)))
+            search = corpus.search(query, KNOWN)
+            selected, = search["rows"]
+            audit = verify_citation(corpus, search["snapshot_id"], selected["passage_id"])
+            original = raw[audit["source_start"]:audit["source_end"]]
+            self.assertEqual(base64.b64decode(audit["source_excerpt"], validate=True), original)
+            self.assertEqual(audit["source_excerpt_encoding"], "BASE64")
+            self.assertEqual(audit["content_filters"], filters)
+            self.assertEqual(audit["quoted_bytes_sha256"], hashlib.sha256(original).hexdigest())
+            self.assertEqual(audit["quoted_byte_length"], len(original))
+            self.assertFalse(audit["direct_text_byte_match"])
+            self.assertEqual(audit["page_number"], 1)
+            self.assertEqual(metadata["raw_sha256"], hashlib.sha256(raw).hexdigest())
+            reopened = FinancialIntelligenceWorkspace(self.root / str(index)).corpus
+            self.assertEqual(verify_citation(reopened, search["snapshot_id"], selected["passage_id"]), audit)
 
     def test_bounded_parallel_reads_and_timeout_recovery(self):
         with ThreadPoolExecutor(max_workers=2) as pool:
