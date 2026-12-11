@@ -1757,14 +1757,19 @@
       }
       if (data.operation === "statements") {
         entries.push(["Statement state", data.statement_state], ["Periods", data.periods.join(", ") || "None recognized"], ["Value kind", "Parsed cited mentions · not verified issuer facts"]);
-        entries.push(["Cited line items", data.facts.slice(0, 24).map(fact => `${fact.item} ${fact.period}: ${fact.decimal_value} ${fact.unit} (quoted ${fact.quoted})`).join("\n") || "No recognized statement rows"]);
+        entries.push(["Cited line items", data.facts.slice(0, 24).map(fact => `${fact.item} ${fact.period}: ${fact.decimal_value} ${fact.unit} (quoted ${fact.quoted})${fact.selection_state ? " · conflicting source rows" : ""}`).join("\n") || "No recognized statement rows"]);
         if (data.derived.length) entries.push(["Derived arithmetic", data.derived.slice(0, 24).map(row => `${row.metric} ${row.period}: ${row.value ?? "UNAVAILABLE"}`).join("\n")]);
         if (data.consistency_checks.length) entries.push(["Accounting identity checks", data.consistency_checks.map(row => `${row.check} ${row.period}: ${row.state} (difference ${row.difference})`).join("\n")]);
-        if (data.conflicts.length) entries.push(["Conflicting repeated rows", data.conflicts.map(row => `${row.item} ${row.period}: ${row.first} vs ${row.later}`).join("\n")]);
+        if (data.conflicts.length) {
+          entries.push(["Conflicting repeated rows", data.conflicts.map(row => `${row.item} ${row.period}: ${row.first} ${row.first_unit || ""} vs ${row.later} ${row.later_unit || ""}`).join("\n")]);
+          entries.push(["Calculation policy", data.statement_policy ? "Arithmetic using conflicting rows is withheld." : "Archived calculation used the first reported row."]);
+        }
       }
       if (data.operation === "digest") {
         entries.push(["Digest", "Extractive cited passages · not generated"], ["Documents matched", `${data.documents_matched} of ${data.documents_visible}`], ["Statement disagreements", data.statement_disagreements]);
         entries.push(["Cited passages by document", data.sections.map(section => `${section.title}\n${section.rows.map(row => `  ${row.text} [${row.passage_id.slice(0, 12)}]`).join("\n")}`).join("\n") || "No matching passage"]);
+        const unresolved = data.statement_comparison.filter(row => row.state === "UNKNOWN_CONFLICTING_SOURCE");
+        if (unresolved.length) entries.push(["Agreement unknown", unresolved.map(row => `${row.item} ${row.period} · conflicting rows within a source`).join("\n")]);
         const differ = data.statement_comparison.filter(row => row.state === "DIFFER");
         if (differ.length) entries.push(["Values that differ across documents", differ.map(row => `${row.item} ${row.period}: ${row.reports.map(report => report.decimal_value).join(" vs ")}`).join("\n")]);
       }
@@ -1787,6 +1792,8 @@
       if (data.operation === "compare") {
         entries.push(["Comparison", "Text differences with citations · not an interpretation"], ["Unchanged passages", data.unchanged_passages], ["Added / removed", `${data.counts.ADDED} / ${data.counts.REMOVED}`], ["Reworded / number-only", `${data.counts.REWORDED} / ${data.counts.NUMERIC_ONLY}`]);
         entries.push(["Changes", data.changes.slice(0, 24).map(row => row.base && row.revised ? `${row.kind}\n  − ${row.base.text}\n  + ${row.revised.text}` : row.base ? `REMOVED\n  − ${row.base.text}` : `ADDED\n  + ${row.revised.text}`).join("\n") || "The documents have identical passages"]);
+        if (data.statement_conflicts?.base.length || data.statement_conflicts?.revised.length)
+          entries.push(["Excluded from numerical comparison", [...data.statement_conflicts.base, ...data.statement_conflicts.revised].map(row => `${row.item} ${row.period} · conflicting source rows`).join("\n")]);
         entries.push(["Statement values that differ", data.statement_value_changes.map(row => `${row.item} ${row.period}: ${row.base} → ${row.revised} (difference ${row.difference})`).join("\n") || "None among recognized rows"]);
       }
       if (data.operation === "watch") entries.push(["Monitoring", "Explicit checks only · nothing runs in the background"], ["Baseline query", data.query], ["Baseline passages", data.baseline_passage_ids.length]);

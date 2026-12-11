@@ -19,6 +19,7 @@ from gig.service.serialization import dumps, loads
 from gig.timestamps import aware_timestamp
 
 IMPLEMENTATION = "gig.financial-research-automation.v1"
+STATEMENT_POLICY = "CITED_UNAMBIGUOUS_INPUTS_V2"
 MAX_QUESTIONS, MAX_PERIODS, MAX_ROWS = 8, 8, 512
 ITEMS = {
     "revenue": ("revenue", "revenues", "total revenue", "total revenues", "net sales", "net revenue", "net revenues"),
@@ -90,7 +91,7 @@ def _ratio(numerator: Decimal, denominator: Decimal) -> str | None:
         return _text((numerator/denominator).quantize(Decimal("0.000001")))
 
 
-def statements(corpus: FinancialCorpus, document_id: str) -> dict[str, Any]:
+def statements(corpus: FinancialCorpus, document_id: str, *, _legacy=False) -> dict[str, Any]:
     """Line items by period for one immutable document, with derived ratios and consistency checks."""
     document = corpus.document(document_id)
     periods: list[dict[str, Any]] = []
@@ -134,14 +135,23 @@ def statements(corpus: FinancialCorpus, document_id: str) -> dict[str, Any]:
                                                          "raw_sha256", "source_url")}}
             key = (item, period["label"])
             if key in seen:
-                if seen[key]["decimal_value"] != fact["decimal_value"]:
-                    conflicts.append({"item": item, "period": period["label"], "first": seen[key]["decimal_value"],
-                                      "later": fact["decimal_value"], "later_passage_id": passage["passage_id"]})
+                initial_fact = seen[key]
+                differs = (initial_fact["decimal_value"] != fact["decimal_value"] if _legacy else
+                           Decimal(initial_fact["decimal_value"]) != scaled or initial_fact["unit"] != fact["unit"])
+                if differs:
+                    conflict = {"item": item, "period": period["label"], "first": initial_fact["decimal_value"],
+                                "later": fact["decimal_value"], "later_passage_id": passage["passage_id"]}
+                    if not _legacy:
+                        initial_fact["selection_state"] = "CONFLICTING_MENTIONS"
+                        conflict.update(first_passage_id=initial_fact["citation"]["passage_id"],
+                                        first_unit=initial_fact["unit"], later_unit=fact["unit"])
+                    conflicts.append(conflict)
                 continue
             seen[key] = fact
             facts.append(fact)
             order[period["label"]], kinds[period["label"]] = period["order"], period["kind"]
-    values = {key: Decimal(fact["decimal_value"]) for key, fact in seen.items()}
+    values = {key: Decimal(fact["decimal_value"]) for key, fact in seen.items()
+              if fact.get("selection_state") != "CONFLICTING_MENTIONS"}
     labels = sorted(order, key=lambda label: order[label])
     derived, checks = [], []
     for label in labels:
@@ -181,6 +191,10 @@ def statements(corpus: FinancialCorpus, document_id: str) -> dict[str, Any]:
             "recognized_items": sorted({fact["item"] for fact in facts}), "supported_items": sorted(ITEMS),
             "xbrl_state": "UNAVAILABLE", "issuer_identity_state": "UNKNOWN", "content_truth_state": "UNKNOWN",
             "generative_state": "UNAVAILABLE", "trading_approved": False, "limitations": LIMITS}
+    if not _legacy:
+        body["statement_policy"] = STATEMENT_POLICY
+        if conflicts:
+            body["statement_state"] = "PARTIAL_CONFLICTING_MENTIONS"
     return {**body, "record_id": digest(body)}
 
 
@@ -195,12 +209,15 @@ def _passages(corpus: FinancialCorpus, ids: list[str], at):
 
 
 def multi_document_digest(corpus: FinancialCorpus, query: str, as_of: str, *, per_document: int = 2,
-                          expand: bool = False, document_ids: list[str] | None = None) -> dict[str, Any] | None:
+                          expand: bool = False, document_ids: list[str] | None = None,
+                          _legacy=False) -> dict[str, Any] | None:
     """Top cited passages per visible document plus cross-document statement agreement."""
     at = aware_timestamp(as_of)
     if type(per_document) is not int or not 1 <= per_document <= 5:
         raise ValueError("digest requires one to five passages per document")
     ids = corpus._visible_ids(at) if document_ids is None else [_sha(i) for i in document_ids]
+    if not _legacy and len(ids) != len(set(ids)):
+        raise ValueError("distinct documents required for independent comparisons")
     rank_candidates([], query, expand=expand)
     if not ids:
         return None
@@ -217,13 +234,15 @@ def multi_document_digest(corpus: FinancialCorpus, query: str, as_of: str, *, pe
             sections.append({"document_id": metadata["document_id"], "title": metadata["title"],
                              "source_url": metadata["source_url"], "known_at": metadata["known_at"],
                              "classification": metadata["classification"], "rows": rows})
-        for fact in statements(corpus, metadata["document_id"])["facts"]:
+        for fact in statements(corpus, metadata["document_id"], _legacy=_legacy)["facts"]:
             reported.setdefault((fact["item"], fact["period"]), []).append(
                 {"document_id": metadata["document_id"], "decimal_value": fact["decimal_value"], "unit": fact["unit"],
-                 "passage_id": fact["citation"]["passage_id"]})
+                 "passage_id": fact["citation"]["passage_id"],
+                 **({"selection_state": fact["selection_state"]} if "selection_state" in fact else {})})
     sections.sort(key=lambda s: (-s["rows"][0]["score"], s["document_id"]))
     comparison = [{"item": item, "period": period, "reports": reports,
-                   "state": "SINGLE_DOCUMENT" if len(reports) == 1 else
+                   "state": "UNKNOWN_CONFLICTING_SOURCE" if any("selection_state" in r for r in reports) else
+                            "SINGLE_DOCUMENT" if len(reports) == 1 else
                             "AGREE" if len({(r["decimal_value"], r["unit"]) for r in reports}) == 1 else "DIFFER"}
                   for (item, period), reports in sorted(reported.items())]
     body = {"implementation": IMPLEMENTATION, "operation": "digest", "query": query, "as_of": at.isoformat(),
@@ -236,6 +255,8 @@ def multi_document_digest(corpus: FinancialCorpus, query: str, as_of: str, *, pe
             "content_truth_state": "UNKNOWN", "trading_approved": False,
             "classification": "SYNTHETIC" if any(d["metadata"]["classification"] == "SYNTHETIC" for d in documents) else "HISTORICAL",
             "limitations": LIMITS}
+    if not _legacy:
+        body["statement_policy"] = STATEMENT_POLICY
     return {**body, "record_id": digest(body)}
 
 
@@ -396,6 +417,7 @@ def investigate(
             "classification": "SYNTHETIC" if any(corpus.document(i)["metadata"]["classification"] == "SYNTHETIC"
                                                  for i in corpus._visible_ids(at)) else "HISTORICAL",
             "limitations": LIMITS}
+    body["statement_policy"] = STATEMENT_POLICY
     if director_binding is not None:
         body["director_binding"] = dict(director_binding)
     return {**body, "record_id": digest(body)}
@@ -489,9 +511,10 @@ def replay(corpus: FinancialCorpus, record_id: str) -> dict[str, Any]:
     """Recompute a saved record from its pinned inputs; any difference is an integrity failure."""
     saved = load(corpus, record_id)
     operation = saved["operation"]
+    legacy = "statement_policy" not in saved
     again: dict[str, Any] | None
     if operation == "statements":
-        again = statements(corpus, saved["document_id"])
+        again = statements(corpus, saved["document_id"], _legacy=legacy)
     elif operation == "xbrl-instance":
         from gig.financial_intelligence.xbrl import instance
 
@@ -507,7 +530,7 @@ def replay(corpus: FinancialCorpus, record_id: str) -> dict[str, Any]:
         again = compare_instances(corpus, saved["base_record_id"], saved["comparison_record_id"])
     elif operation == "digest":
         again = multi_document_digest(corpus, saved["query"], saved["as_of"], per_document=saved["per_document"],
-                                      expand=saved["expand"], document_ids=saved["corpus_document_ids"])
+                                      expand=saved["expand"], document_ids=saved["corpus_document_ids"], _legacy=legacy)
     elif operation == "watch":
         again = _watch_record(saved["query"], saved["settings"], corpus.replay(saved["baseline_snapshot_id"]))
     elif operation == "watch-check":
@@ -526,7 +549,7 @@ def replay(corpus: FinancialCorpus, record_id: str) -> dict[str, Any]:
             if snapshot["query"] != finding["question"] or _investigation_finding(finding["question"], snapshot) != finding:
                 raise ValueError("financial research replay changed")
         for reviewed in saved["documents_reviewed"]:
-            if statements(corpus, reviewed["document_id"])["record_id"] != reviewed["statement_record_id"]:
+            if statements(corpus, reviewed["document_id"], _legacy=legacy)["record_id"] != reviewed["statement_record_id"]:
                 raise ValueError("financial research replay changed")
         # Replay only pinned snapshots; a later corpus admission must not resubmit
         # live searches or save new records. Approval is a historical reference.
@@ -539,7 +562,7 @@ def replay(corpus: FinancialCorpus, record_id: str) -> dict[str, Any]:
         if operation == "transcript":
             again = documents.transcript(corpus, saved["document_id"], profile=saved["financial_mentions"]["profile"])
         elif operation == "compare":
-            again = documents.compare(corpus, saved["base_document_id"], saved["revised_document_id"])
+            again = documents.compare(corpus, saved["base_document_id"], saved["revised_document_id"], _legacy=legacy)
         elif operation == "entity-graph":
             again = documents.entity_graph(corpus, saved["document_ids"], profile=saved["nlp_profile"])
         else:
