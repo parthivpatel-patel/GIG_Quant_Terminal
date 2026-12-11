@@ -21,8 +21,9 @@ def test_registered_datasets_and_positioning_are_offline_read_only(tmp_path):
                 assert director['state'] == 'AVAILABLE'
                 objectives = director['data']['objectives']
                 assert [row['objective_id'] for row in objectives[:3]] == list(OBJECTIVES)
-                assert len(objectives) == 6
-                assert len({row['dataset_id'] for row in objectives}) == 5
+                assert len(objectives) == 7
+                assert objectives[-1]["objective_id"] == "cftc-wti-managed-direction-v1"
+                assert len({row['dataset_id'] for row in objectives}) == 6
                 assert all(row['dataset_state'] == 'AVAILABLE' for row in objectives)
                 assert director['data']['memory'] == []
                 positions = (await client.get('/api/v1/market-flow/positioning')).json()
