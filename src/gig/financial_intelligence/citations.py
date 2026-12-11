@@ -5,6 +5,7 @@ import base64
 import hashlib
 from pathlib import Path
 
+from gig.financial_intelligence.ocr import NORMALIZATION as OCR_NORMALIZATION
 from gig.financial_intelligence.pdf_text import NORMALIZATION as PDF_NORMALIZATION
 from gig.financial_intelligence.positioning import NORMALIZATION as WTI_NORMALIZATION
 from gig.financial_intelligence.store import FinancialCorpus, _sha, digest
@@ -71,4 +72,11 @@ def verify_citation(corpus: FinancialCorpus, snapshot_id: str, passage_id: str):
         if encoding == "BASE64":
             body.update(source_excerpt_encoding=encoding, content_filters=original["content_filters"])
         body["limitations"][1] = "The byte range covers the original page content stream. Extracted text order, glyph appearance and table structure are unverified."
+    if original["normalization"] == OCR_NORMALIZATION:
+        if original["ocr_lines"] != selected.get("ocr_lines"):
+            raise ValueError("saved OCR line evidence differs from its original admission")
+        body.update(citation_range="COMPLETE_ORIGINAL_PNG", source_excerpt_encoding="BASE64", ocr_lines=original["ocr_lines"],
+                    extractor=metadata["extractor"], traineddata_sha256=metadata["traineddata_sha256"],
+                    width_px=metadata["width_px"], height_px=metadata["height_px"], ocr_verified_by_human=False)
+        body["limitations"][1] = "The original image is verified. OCR text, pixel boxes and engine scores are machine estimates. Numbers and table structure require independent review."
     return {**body, "verification_id": digest(body)}

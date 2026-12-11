@@ -9,6 +9,7 @@ passes broker credentials, or claims ARM64 hardware verification.
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -180,7 +181,7 @@ print(json.dumps({'native_parity':'PASS','comparisons':int(a.size),'max_abs_erro
 """
 
 
-def runtime_recovery(tag: str, evidence: Path) -> dict[str, Any]:
+def runtime_recovery(tag: str, evidence: Path, *, verify_ocr: bool = False) -> dict[str, Any]:
     suffix = uuid.uuid4().hex
     volume = "gig-bounded-state-" + suffix
     names = ["gig-bounded-write-" + suffix, "gig-bounded-read-" + suffix, "gig-bounded-reopen-" + suffix]
@@ -262,6 +263,17 @@ def runtime_recovery(tag: str, evidence: Path) -> dict[str, Any]:
         before = {name: request(names[0], "/api/v1/terminal/" + name + query)
                   for name in ("execution", "portfolio", "risk")}
         assert all(value["state"] == "AVAILABLE" for value in before.values())
+        financial = "/api/v1/workspace/financial-intelligence"
+        audit = None
+        if verify_ocr:
+            scan = (ROOT / "tests/fixtures/financial/authored-revenue-scan.png").read_bytes()
+            receipt = request(names[0], financial, {"operation": "admit-scan", "source_id": "hosted-scan", "title": "Authored fixture",
+                "license": "GIG-AUTHORED", "png_base64": base64.b64encode(scan).decode("ascii")})
+            saved = request(names[0], financial, {"operation": "search", "query": "revenue", "as_of": receipt["data"]["metadata"]["known_at"]})
+            audit = {"operation": "verify-citation", "snapshot_id": saved["data"]["snapshot_id"], "passage_id": saved["data"]["rows"][0]["passage_id"]}
+            proof = request(names[0], financial, audit)
+            assert proof["data"]["source_bytes_sha256"] == hashlib.sha256(scan).hexdigest()
+            assert "Revenue USD 72 million" in proof["data"]["normalized_passage"]
         # The trade and kill-switch acknowledgements are durable before SIGKILL.
         docker("kill", "--signal", "KILL", names[0])
         assert docker("wait", names[0]) == "137"
@@ -276,6 +288,8 @@ def runtime_recovery(tag: str, evidence: Path) -> dict[str, Any]:
         start(names[2])
         reopened = {name: request(names[2], "/api/v1/terminal/" + name + query) for name in before}
         assert reopened == after
+        if audit is not None:
+            assert request(names[2], financial, audit) == proof
         assert after["risk"]["data"]["metrics"]["kill_switch"]
         assert not after["risk"]["data"]["metrics"]["broker_connected"]
         assert after["execution"]["data"]["schedules"][0]["children"][0]["state"] == "ADMITTED"
@@ -285,6 +299,7 @@ def runtime_recovery(tag: str, evidence: Path) -> dict[str, Any]:
                   "memory_bytes": host["Memory"], "nano_cpus": host["NanoCpus"],
                   "pids_limit": host["PidsLimit"], "ungraceful_exit_code": 137,
                   "sigkill_recovery_verified": True, "graceful_recovery_verified": True,
+                  "offline_ocr_citation_reopened": audit is not None,
                   "persistent_volume": volume, "volume_retained": True,
                   "content_hashes_before_after": {key: value["content_sha256"] for key, value in after.items()},
                   "twap_pending_and_admitted_children_persisted": True,
@@ -337,7 +352,7 @@ def main() -> int:
             report["image_id"] = docker("image", "inspect", tag, "--format", '{{.Id}}')
             report["image_tag"] = tag
             try:
-                report["runtime"] = runtime_recovery(report["image_id"], evidence)
+                report["runtime"] = runtime_recovery(report["image_id"], evidence, verify_ocr=True)
             except (RuntimeError, subprocess.CalledProcessError, AssertionError, ValueError) as exc:
                 report["state"] = "RUNTIME_FAILED"
                 report["runtime_error_type"] = type(exc).__name__

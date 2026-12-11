@@ -5,6 +5,7 @@ from pathlib import Path
 
 from gig.financial_intelligence import documents, research
 from gig.financial_intelligence.citations import verify_citation
+from gig.financial_intelligence.ocr import ocr_document
 from gig.financial_intelligence.pdf_text import pdf_document
 from gig.financial_intelligence.positioning import wti_document
 from gig.financial_intelligence.reference import treasury_document
@@ -79,6 +80,17 @@ class FinancialIntelligenceWorkspace:
             return self._contract({"title": "Admitted authored document; source authenticity unverified",
                 "metadata": metadata, "classification": "SYNTHETIC", "document_id": metadata["document_id"],
                 "trading_approved": False}, as_of=metadata["known_at"])
+        if operation == "admit-scan":
+            fields = {"operation", "source_id", "title", "png_base64", "license"}
+            _fields(payload, fields, fields)
+            try:
+                document = ocr_document({k: v for k, v in payload.items() if k != "operation"})
+            except FileNotFoundError:
+                return self._contract(None, state=State.UNAVAILABLE)
+            metadata = self.corpus.admit(*document)
+            return self._contract({"title": "Indexed authored scan OCR", "metadata": metadata,
+                "classification": metadata["classification"], "document_id": metadata["document_id"],
+                "ocr_verified_by_human": False, "trading_approved": False}, as_of=metadata["known_at"])
         if operation == "admit-pdf":
             fields = {"operation", "source_id", "title", "pdf_base64", "license"}
             _fields(payload, fields, fields)

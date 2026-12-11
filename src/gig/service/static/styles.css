@@ -203,3 +203,5 @@ main[data-workspace="charts"] .engine-control{display:none}
 
 /* Preserve complete textual states on mobile while keeping numeric figures intact. */
 @media(max-width:420px){.metric-value.text-value{overflow-wrap:anywhere;word-break:normal}}
+
+.scan-inspector{margin:0 0 1rem}.scan-inspector select{display:block;max-width:100%;margin:.4rem 0 .75rem}.scan-inspector canvas{display:block;max-width:100%;height:auto;border:1px solid var(--border)}.scan-inspector figcaption{margin-top:.4rem}

@@ -20,7 +20,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 GIG_BROKER_CONNECTIVITY_ENABLED
 RUN --mount=type=bind,from=build,source=/wheels,target=/wheels,readonly \
     --mount=type=bind,source=configs,target=/source-configs,readonly \
     --mount=type=secret,id=proxy_ca \
-    apt-get update && apt-get install -y --no-install-recommends libstdc++6 libgomp1 \
+    apt-get update && apt-get install -y --no-install-recommends libstdc++6 libgomp1 tesseract-ocr tesseract-ocr-eng \
     && rm -rf /var/lib/apt/lists/* \
     && pip install --no-cache-dir --no-index --find-links=/wheels "gig[web,research,calendar]" \
     && groupadd --system --gid 10001 gig && useradd --system --uid 10001 --gid gig gig \

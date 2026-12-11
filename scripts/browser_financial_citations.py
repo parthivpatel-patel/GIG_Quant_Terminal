@@ -134,7 +134,27 @@ def main():
         check("encoded source labeled separately from text layer", "Original stream bytes (base64)" in page.locator("#analysis-summary").inner_text()
               and "Operating income USD 18 million" in proof["normalized_passage"])
         page.locator("#analysis-summary").screenshot(path=str(args.evidence_dir/"compressed-pdf-citation.png"))
+        scan = fixture.with_name("authored-revenue-scan.png")
+        page.locator("#analytics-kind").select_option("workspace-financial-ocr")
+        page.locator("#authored-pdf").set_input_files(str(scan))
+        page.wait_for_function("JSON.parse(document.getElementById('analytics-input').value).png_base64.length > 0")
+        with page.expect_response(lambda r: r.url.endswith("/api/v1/workspace/financial-intelligence")) as posted:
+            page.locator("#run-analysis").click()
+        receipt = posted.value.json()
+        check("authored financial scan indexed by offline English OCR", posted.value.status == 200 and not receipt["data"]["ocr_verified_by_human"])
+        status, found = action("financial-search", {"operation": "search", "query": "financial research fixture", "limit": 10,
+            "as_of": receipt["data"]["metadata"]["known_at"]})
+        hit = next(r for r in found["data"]["rows"] if r["document_id"] == receipt["data"]["document_id"])
+        status, result = action("financial-verify", {"operation": "verify-citation", "snapshot_id": found["data"]["snapshot_id"], "passage_id": hit["passage_id"]})
+        check("saved OCR result binds original raster and model weights", status == 200 and result["data"]["source_bytes_sha256"] == hashlib.sha256(scan.read_bytes()).hexdigest()
+              and result["data"]["traineddata_sha256"] == receipt["data"]["metadata"]["traineddata_sha256"])
+        page.locator("#scan-inspector").wait_for(state="visible")
+        page.locator("#scan-line").select_option(label="Revenue USD 72 million")
+        check("keyboard-accessible selection inspects original pixels and OCR text", "Revenue USD 72 million" in page.locator("#scan-caption").inner_text()
+              and page.locator("#scan-raster").evaluate("c=>c.width===850 && c.height===160"))
+        page.locator("#scan-inspector").screenshot(path=str(args.evidence_dir/"ocr-line-inspection.png"))
         action("financial-verify", payload)
+        check("original raster clears on another saved citation", not page.locator("#scan-inspector").is_visible())
         for theme in ("dark", "light"):
             page.evaluate("theme=>document.documentElement.dataset.theme=theme", arg=theme)
             if args.axe:
