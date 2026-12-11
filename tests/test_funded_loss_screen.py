@@ -1,0 +1,70 @@
+"""Read-only loss targeting over verified scenario P&L from the simulated USD book."""
+from __future__ import annotations
+
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+from gig.execution.oms import OfflineOMS
+from gig.service.funded_risk_workspace import FundedRiskWorkspace
+from test_funded_accounting import NOW, funded_fill, reserve_request, seed_funded
+from test_funded_risk import risk_request
+
+
+class FundedLossScreenTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.base = Path(temporary.name)
+        self.book = seed_funded(self.base, "10000")
+        self.risk = FundedRiskWorkspace(self.base)
+        self.book.run(reserve_request("held", "A", quantity="5", limit_price="100", fee_budget="0"))
+        self.book.run({"operation": "dispatch", "now": NOW.isoformat()})
+        funded_fill(self.book, "held", "held-fill", quantity="5", price="100", fee="0")
+        self.book.run(reserve_request("working", "A", quantity="2", limit_price="102", fee_budget="1"))
+        self.request = risk_request([])
+        self.request["marks"] = {"A": {"price": "100", "as_of": NOW.isoformat()}}
+        self.book.run({"operation": "mark", "now": NOW.isoformat(), "marks": self.request["marks"], "max_age_seconds": 60})
+
+    def save(self):
+        return self.risk.run(self.request).to_dict()["provenance"]["model_identity"]
+
+    def test_working_and_held_boundaries_replay_after_restart(self):
+        report_id = self.save()
+        for target, held, working in ((50, 1, 1), (51, 0, 1), (75, 0, 1), (76, 0, 0)):
+            query = {"report_id": report_id, "loss_target_usd": target}
+            with self.subTest(target=target):
+                reply = self.risk.screen_losses(query).to_dict()
+                self.assertEqual(reply, FundedRiskWorkspace(self.base).screen_losses(query).to_dict())
+                data = reply["data"]
+                self.assertEqual((data["current_matches"], data["working_matches"]), (held, working))
+                down, up = data["scenarios"]
+                self.assertEqual((down["name"], down["current_loss_usd"], down["worst_working_loss_usd"]), ("down", 50, 75))
+                self.assertEqual(down["spot_shocks"], self.request["scenarios"][0]["spot_shocks"])
+                self.assertEqual(up["current_loss_usd"], 0)
+                self.assertIsNone(data["breach_probability"])
+                self.assertEqual(reply["provenance"]["source_identity"], report_id)
+
+    def test_breached_risk_report_remains_readable_and_kill_stays_engaged(self):
+        self.request["limits"]["max_scenario_loss"] = 49
+        report_id = self.save()
+        data = self.risk.screen_losses({"report_id": report_id, "loss_target_usd": 51}).to_dict()["data"]
+        self.assertEqual(data["source_risk_state"], "ERROR")
+        self.assertFalse(data["trading_approved"])
+        with OfflineOMS(self.base / "funded-account/oms.sqlite") as oms:
+            self.assertTrue(oms.kill_switch)
+            self.assertEqual(oms.connection.execute("SELECT count(*) FROM funded_risk_reports").fetchone()[0], 1)
+
+    def test_invalid_target_missing_or_tampered_evidence(self):
+        report_id = self.save()
+        for invalid in (0, -1, True, "2", float("nan"), 1e16):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.risk.screen_losses({"report_id": report_id, "loss_target_usd": invalid})
+        unknown = self.risk.screen_losses({"report_id": "0"*64, "loss_target_usd": 1}).to_dict()
+        self.assertEqual(unknown["state"], "UNAVAILABLE")
+        self.assertIsNone(unknown["data"])
+        with sqlite3.connect(self.base / "funded-account/oms.sqlite") as db:
+            db.execute("UPDATE funded_risk_reports SET as_of='2001-01-01T00:00:00Z'")
+        with self.assertRaisesRegex(ValueError, "index"):
+            self.risk.screen_losses({"report_id": report_id, "loss_target_usd": 1})

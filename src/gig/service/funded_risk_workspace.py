@@ -223,12 +223,14 @@ class FundedRiskWorkspace:
                 values = black_scholes(**option)
             changes = {}
             for scenario in request["scenarios"]:
-                if underlying not in scenario["spot_shocks"] or underlying not in scenario["vol_shocks"]:
-                    raise RiskUnavailable("every modeled underlying needs explicit stress coordinates")
+                if underlying not in scenario["spot_shocks"]:
+                    raise RiskUnavailable("every modeled underlying needs an explicit spot shock")
                 shock = scenario["spot_shocks"][underlying]
                 if option is None:
                     change = price*shock
                 else:
+                    if underlying not in scenario["vol_shocks"]:
+                        raise RiskUnavailable("option stress requires an explicit volatility shock")
                     changed = {**option, "spot": spot*(1+shock), "vol": option["vol"]+scenario["vol_shocks"][underlying],
                                "ttm": option["ttm"]-scenario["elapsed_days"]/365}
                     if changed["ttm"] <= 0 or changed["vol"] <= 0:
@@ -541,6 +543,86 @@ class FundedRiskWorkspace:
             return self._contract(self.load(payload["report_id"]))
         except FileNotFoundError:
             return self._missing()
+
+    def screen_losses(self, payload):
+        """Find authored scenarios reaching a USD loss target in a verified saved report."""
+        keys = {"report_id", "loss_target_usd"}
+        _fields(payload, keys, keys)
+        target = _number(payload["loss_target_usd"], positive=True)
+        if target > 1e15:
+            raise ValueError("loss target exceeds the supported USD range")
+        provenance = {"scope": "workspace.funded-loss-screen", "source": "funded-scoped-risk"}
+        try:
+            report = self.load(payload["report_id"])
+        except FileNotFoundError:
+            report = None
+        if report is None or not report.get("scenarios") or "account_snapshot" not in report:
+            return Contract.admit(State.UNAVAILABLE, None, classification="UNAVAILABLE",
+                                  error=public_error("DATA_UNAVAILABLE"), **provenance)
+        assumptions = {s["name"]: s for s in report["request"]["scenarios"]}
+        rows = []
+        for scenario in report["scenarios"]:
+            current = max(0., -scenario["current_model_pnl"])
+            working = max(0., -scenario["worst_async_model_pnl"])
+            rows.append({**assumptions[scenario["name"]], "current_loss_usd": current,
+                         "worst_working_loss_usd": working, "current_reaches_target": current >= target,
+                         "worst_working_reaches_target": working >= target})
+        rows.sort(key=lambda row: (-row["worst_working_loss_usd"], row["name"]))
+        data = {"title": "Funded scenario loss screen", "report_id": report["report_id"],
+                "as_of": report["as_of"], "source_risk_state": report["state"], "loss_target_usd": target,
+                "evaluated_scenarios": len(rows), "current_matches": sum(r["current_reaches_target"] for r in rows),
+                "working_matches": sum(r["worst_working_reaches_target"] for r in rows), "scenarios": rows,
+                "scope": "SAVED_DISCRETE_SCENARIOS_ONLY", "breach_probability": None, "trading_approved": False}
+        return Contract.admit(State.AVAILABLE, data, classification="MODEL_ESTIMATE", as_of=report["as_of"],
+                              source_identity=report["report_id"], model_version="funded-loss-screen-v1",
+                              model_identity=_hash(data), evidence_state="REPLAYED_SIMULATED_ACCOUNT_SCENARIOS",
+                              readiness="RESEARCH_ONLY", **provenance)
+
+    def delta_bands(self, payload):
+        """Signed share-equivalent delta ranges at the saved spot and model Greeks."""
+        _fields(payload, {"report_id"}, {"report_id"})
+        provenance = {"source": "funded-scoped-risk", "scope": "workspace.funded-delta-bands"}
+        try:
+            report = self.load(payload["report_id"])
+        except FileNotFoundError:
+            report = None
+        if report is None or "account_snapshot" not in report:
+            return Contract.admit(State.UNAVAILABLE, None, classification="UNAVAILABLE",
+                                  error=public_error("DATA_UNAVAILABLE"), **provenance)
+        snapshot = report["account_snapshot"]
+        units = {}
+        held = {}
+        for row in report["rows"]:
+            symbol, underlying = row["instrument_id"], row["underlying_id"]
+            spot = Fraction(report["request"]["marks"][underlying]["price"])
+            unit = Fraction(str(row["delta_notional"])) / spot
+            units[symbol] = (underlying, unit)
+            quantity = Fraction(snapshot["account"]["effective_positions"].get(symbol, "0"))
+            held[underlying] = held.get(underlying, Fraction()) + quantity * unit
+        lower, upper = held.copy(), held.copy()
+        for order in snapshot["orders"]:
+            if order["state"] in TERMINAL:
+                continue
+            underlying, unit = units[order["symbol"]]
+            remaining = Fraction(order["quantity"]) - Fraction(order["filled"])
+            effect = remaining * unit * (1 if order["side"] == "buy" else -1)
+            lower[underlying] += min(0, effect)
+            upper[underlying] += max(0, effect)
+        rows = []
+        for underlying in sorted(held):
+            low, high = lower[underlying], upper[underlying]
+            rows.append({"underlying_id": underlying, "held_delta_shares": float(held[underlying]),
+                         "min_delta_shares": float(low), "max_delta_shares": float(high),
+                         "theoretical_offset_shares": float(-(low + high) / 2),
+                         "worst_residual_after_offset_shares": float((high - low) / 2)})
+        data = {"title": "Funded delta exposure by underlying", "report_id": report["report_id"],
+                "as_of": report["as_of"], "source_risk_state": report["state"], "rows": rows,
+                "scope": "FIXED_GREEKS_INDEPENDENT_WORKING_ORDER_FILLS", "units": "UNDERLYING_SHARES",
+                "funding_assessed_for_offset": False, "trading_approved": False}
+        return Contract.admit(State.AVAILABLE, data, classification="MODEL_ESTIMATE", as_of=report["as_of"],
+                              source_identity=report["report_id"], model_identity=_hash(data),
+                              model_version="funded-delta-bands-v1", evidence_state="REPLAYED_SIMULATED_ACCOUNT",
+                              readiness="RESEARCH_ONLY", **provenance)
 
     def section(self, section, as_of, max_age_seconds):
         if section not in {"risk", "portfolio", "options", "execution"}:

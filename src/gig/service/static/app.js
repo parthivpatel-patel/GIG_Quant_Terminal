@@ -113,7 +113,7 @@
   const isBoundedKind = (kind) => kind.startsWith("workspace-research-family-");
   for (const [key] of boundedFamilies) workspaceActions[boundedKind(key)] = "research-model";
   workspaceActions["workspace-options-overlay-replay"] = "options-overlay-replay";
-  Object.assign(workspaceActions, { "workspace-economic-research": "economic-research", "workspace-economic-replay": "economic-replay", "workspace-microstructure-admit": "microstructure-admit", "workspace-microstructure-research": "microstructure-research", "workspace-microstructure-replay": "microstructure-replay", "workspace-funded-risk": "funded-risk", "workspace-funded-risk-replay": "funded-risk-replay" });
+  Object.assign(workspaceActions, { "workspace-economic-research": "economic-research", "workspace-economic-replay": "economic-replay", "workspace-microstructure-admit": "microstructure-admit", "workspace-microstructure-research": "microstructure-research", "workspace-microstructure-replay": "microstructure-replay", "workspace-funded-risk": "funded-risk", "workspace-funded-risk-replay": "funded-risk-replay", "workspace-funded-loss-screen": "funded-loss-screen", "workspace-funded-delta-bands": "funded-delta-bands" });
   for (const operation of ["initialize", "register", "reserve", "dispatch", "fill", "cancel", "mark", "settle", "state", "replay", "period"]) workspaceActions["workspace-funded-" + operation] = "funded-account";
   Object.assign(workspaceActions, { "workspace-lifecycle-configure": "funded-lifecycle", "workspace-lifecycle-split": "funded-lifecycle", "workspace-lifecycle-dividend": "funded-lifecycle", "workspace-lifecycle-apply": "funded-lifecycle", "workspace-lifecycle-state": "funded-lifecycle", "workspace-lifecycle-replay": "funded-lifecycle", "workspace-statement-admit": "statement-admit", "workspace-statement-reconcile": "statement-reconcile", "workspace-statement-replay": "statement-replay", "workspace-observed-fetch": "observed-reference", "workspace-observed-admit": "observed-reference", "workspace-observed-research": "observed-reference", "workspace-observed-replay": "observed-reference" });
   workspaceActions["workspace-observed-evaluate"] = "observed-reference";
@@ -1035,6 +1035,8 @@
   examples["workspace-microstructure-research"] = { source: "authored-sprint6-events", classification: "SYNTHETIC", feed: "AUTHORED_PRINT_AND_QUOTE_FIXTURE", instrument_id: "SYN101", start: microStamp(0), end: microStamp(11500), as_of: microStamp(11500), max_quote_age_ns: 5000000000, lag_ns: 0, bucket_volume: 5, window_buckets: 2, participation_rate: .1, proposed_quantity: 1 };
   examples["workspace-microstructure-replay"] = { report_id: "0".repeat(64) };
   examples["workspace-funded-risk"] = { now: fundedNow, max_age_seconds: 3600, options_run_ids: ["0".repeat(64)], marks: JSON.parse(JSON.stringify(examples["workspace-funded-mark"].marks)), limits: { max_gross_notional: 100000, max_name_notional: 50000, max_abs_delta_notional: 100000, max_abs_gamma_dollar: 1000000, max_abs_vega_per_point: 100000, max_abs_theta_per_day: 100000, max_scenario_loss: 50000, min_available_cash: 0 }, scenarios: [ { name: "authored-spot-down", spot_shocks: { SYN101: -.1 }, vol_shocks: { SYN101: .02 }, elapsed_days: 0 }, { name: "authored-spot-up", spot_shocks: { SYN101: .1 }, vol_shocks: { SYN101: 0 }, elapsed_days: 0 } ] };
+  examples["workspace-funded-delta-bands"] = { report_id: "0".repeat(64) };
+  examples["workspace-funded-loss-screen"] = { report_id: "0".repeat(64), loss_target_usd: 100 };
   examples["workspace-funded-risk-replay"] = { report_id: "0".repeat(64) };
   examples["workspace-funded-factor-risk"] = { ...JSON.parse(JSON.stringify(examples["workspace-funded-risk"])), metadata: { SYN101: { sector: "Authored synthetic sector", factors: { market: 1 } } }, metadata_source_identity: "AUTHORED_NOT_OBSERVED_FACTOR_METADATA", metadata_available_at: fundedNow };
   Object.assign(examples["workspace-funded-factor-risk"].limits, { max_sector_gross_notional: 100000, max_abs_factor_exposure: { market: 100000 } });
@@ -1198,7 +1200,7 @@
     }
     if (kind === "workspace-funded-replay" && workflowReferences.funded_snapshot_id) example.snapshot_id = workflowReferences.funded_snapshot_id;
     if (["workspace-funded-risk", "workspace-funded-factor-risk"].includes(kind) && workflowReferences.options_run_id) example.options_run_ids = [workflowReferences.options_run_id];
-    if (kind === "workspace-funded-risk-replay" && workflowReferences.funded_risk_id) example.report_id = workflowReferences.funded_risk_id;
+    if (["workspace-funded-risk-replay", "workspace-funded-loss-screen", "workspace-funded-delta-bands"].includes(kind) && workflowReferences.funded_risk_id) example.report_id = workflowReferences.funded_risk_id;
     if (kind === "workspace-research-prepare" && workflowReferences.allocation_id) example.allocation_id = workflowReferences.allocation_id;
     if (kind === "workspace-offline-fill" && workflowReferences.prepared_client_ids.length) example.client_id = workflowReferences.prepared_client_ids[0];
     $("analytics-input").value = JSON.stringify(example, null, 2);
@@ -1252,6 +1254,8 @@
       "workspace-economic-research": "Evaluate saved admitted out-of-sample research under explicit cost, slippage, capacity and multiple-trial assumptions. Bootstrap/statistical diagnostics do not establish validated profitability, alpha or production suitability.",
       "workspace-economic-replay": "Replay the saved economic research report and its source/model identities. No missing or delisted security outcome is replaced with zero.",
       "workspace-funded-risk": "Evaluate the actual SIMULATED cash-account positions and outstanding reservations using saved option models, fresh exact marks and explicit risk budgets. Hypothetical positions in research runs are ignored. Missing executed-print liquidity remains UNKNOWN; declared model assumptions do not certify economic value.",
+      "workspace-funded-delta-bands": "Inspect signed share-equivalent exposure as working orders fill. The theoretical offset minimizes the worst absolute delta at the saved spot and Greeks.",
+      "workspace-funded-loss-screen": "Find saved scenarios reaching a USD loss target for held positions and outstanding orders. The screen covers only the shocks in the selected report.",
       "workspace-funded-risk-replay": "Replay a saved actual-account risk report by identity. Historical risk evidence does not reapprove a changed account, reset a kill switch or manufacture missing exposures.",
       "workspace-engine-book-comparison": "Save two book exports from the same run, session, instrument and depth. Compare exact metric movements as the journal advances. Missing sides have no numeric change. The saved calculation can be replayed.",
       "engine-book-metrics": "Inspect a version 1.0 book metric export from its original wire_json text. An optional expected_sha256 binds the bytes. This example is authored. Market origin, observation time and executable liquidity remain unknown.",
@@ -1538,6 +1542,23 @@
     const data = result.data;
     if (!["AVAILABLE", "STALE"].includes(result.state) || !isObject(data)) return;
     const entries = [];
+    if (data.scope === "FIXED_GREEKS_INDEPENDENT_WORKING_ORDER_FILLS") {
+      const shares = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 6 });
+      entries.push(["Underlyings", data.rows.length], ["Source risk state", data.source_risk_state]);
+      for (const row of data.rows) {
+        entries.push([row.underlying_id, `Held ${shares.format(row.held_delta_shares)} · Working range ${shares.format(row.min_delta_shares)} to ${shares.format(row.max_delta_shares)} shares`],
+          [`${row.underlying_id} theoretical offset`, `${shares.format(row.theoretical_offset_shares)} shares · Worst residual ${shares.format(row.worst_residual_after_offset_shares)}`]);
+      }
+    }
+    if (data.scope === "SAVED_DISCRETE_SCENARIOS_ONLY") {
+      const dollars = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" });
+      entries.push(["Loss target", dollars.format(data.loss_target_usd)], ["Saved scenarios", data.evaluated_scenarios],
+        ["Held positions reaching target", data.current_matches], ["Including working orders", data.working_matches],
+        ["Source risk state", data.source_risk_state]);
+      for (const row of data.scenarios) {
+        entries.push([row.name, `Held loss ${dollars.format(row.current_loss_usd)} · With working orders ${dollars.format(row.worst_working_loss_usd)}`]);
+      }
+    }
     if (data.recovery_status && data.schedule_id) {
       entries.push(["Schedule state", data.schedule_state.replaceAll("_", " ")], ["Recovery state", data.recovery_status.replaceAll("_", " ")], ["Committed ticks", data.committed_ticks],
         ["Tick budget", data.tick_budget], ["Latest committed tick", data.last_committed_tick_id || "None"],
@@ -1745,6 +1766,14 @@
     if (bookChange) {
       $("analysis-summary-title").textContent = "Saved book comparison";
       $("analysis-summary-note").textContent = "Exact changes in producer units. Order follows the submitted journal prefixes. Elapsed market time and intervening events remain unknown.";
+    }
+    if (data.scope === "SAVED_DISCRETE_SCENARIOS_ONLY") {
+      $("analysis-summary-title").textContent = "Funded scenario loss screen";
+      $("analysis-summary-note").textContent = "The threshold includes equality. Only saved shocks are evaluated. Loss probability and losses outside those scenarios remain unknown.";
+    }
+    if (data.scope === "FIXED_GREEKS_INDEPENDENT_WORKING_ORDER_FILLS") {
+      $("analysis-summary-title").textContent = "Funded delta exposure by underlying";
+      $("analysis-summary-note").textContent = "Model sensitivity at saved prices and Greeks. The offset assumes fractional shares. Funding, borrow, fees and executable liquidity are unassessed.";
     }
     $("analysis-summary").classList.remove("hidden");
     $("analysis-summary-values").querySelectorAll("dd").forEach(value => {
