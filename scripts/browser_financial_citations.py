@@ -154,7 +154,8 @@ def main():
               and page.locator("#scan-raster").evaluate("c=>c.width===850 && c.height===160"))
         page.locator("#scan-inspector").screenshot(path=str(args.evidence_dir/"ocr-line-inspection.png"))
         action("financial-verify", payload)
-        check("original raster clears on another saved citation", not page.locator("#scan-inspector").is_visible())
+        check("original raster clears on another saved citation", not page.locator("#scan-inspector").is_visible()
+              and page.locator("#scan-raster").count() == 0)
         for theme in ("dark", "light"):
             page.evaluate("theme=>document.documentElement.dataset.theme=theme", arg=theme)
             if args.axe:

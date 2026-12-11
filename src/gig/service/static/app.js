@@ -1565,7 +1565,8 @@
   function drawScanLine() {
     const line = scanLines[Number($("scan-line").value)];
     if (!scanBitmap || !line) return;
-    const canvas = $("scan-raster"), ctx = canvas.getContext("2d");
+    const canvas = $("scan-raster-host").querySelector("canvas");
+    const ctx = canvas.getContext("2d");
     ctx.drawImage(scanBitmap, 0, 0);
     ctx.strokeStyle = "#005cac";
     ctx.lineWidth = 3;
@@ -1579,6 +1580,7 @@
     if (scanBitmap) scanBitmap.close();
     scanBitmap = null;
     scanLines = [];
+    $("scan-raster-host").replaceChildren();
     if (data?.citation_range !== "COMPLETE_ORIGINAL_PNG") return;
     try {
       const bytes = Uint8Array.from(atob(data.source_excerpt), c => c.charCodeAt(0));
@@ -1589,7 +1591,11 @@
       }
       scanBitmap = bitmap;
       scanLines = data.ocr_lines;
-      const canvas = $("scan-raster"), selector = $("scan-line");
+      const canvas = document.createElement("canvas"), selector = $("scan-line");
+      canvas.id = "scan-raster";
+      canvas.setAttribute("role", "img");
+      canvas.setAttribute("aria-label", "Original authored scan with selected OCR line outlined");
+      $("scan-raster-host").replaceChildren(canvas);
       canvas.width = bitmap.width;
       canvas.height = bitmap.height;
       selector.replaceChildren(...scanLines.map((line, i) => {

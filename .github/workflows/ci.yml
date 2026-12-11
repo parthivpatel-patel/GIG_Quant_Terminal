@@ -38,8 +38,9 @@ jobs:
       - name: Local English OCR runtime
         run: |
           if [ ! -x /usr/bin/tesseract ] || [ ! -r /usr/share/tesseract-ocr/5/tessdata/eng.traineddata ]; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng
+            sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+            sudo apt-get "${sources[@]}" update
+            sudo apt-get "${sources[@]}" install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng
           fi
       - name: Install
         run: |
@@ -160,8 +161,9 @@ jobs:
       - name: Local English OCR runtime
         run: |
           if [ ! -x /usr/bin/tesseract ] || [ ! -r /usr/share/tesseract-ocr/5/tessdata/eng.traineddata ]; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng
+            sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+            sudo apt-get "${sources[@]}" update
+            sudo apt-get "${sources[@]}" install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng
           fi
       - name: Chromium read-only original-byte financial citation audit
         run: python scripts/browser_financial_citations.py --evidence-dir /tmp/ci-browser-citations --axe /tmp/axe/package/axe.min.js
