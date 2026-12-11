@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 
+from gig.data.treasury_reference import read_reference
 from gig.research_org import energy_experiment as energy
 from gig.research_org import positioning_experiment as positioning
 from gig.research_org.treasury_experiment import FIXTURE, PROVENANCE
@@ -114,9 +115,9 @@ def dataset_readiness(dataset_id: str) -> dict[str, Any]:
     """Detached, bounded local provenance/schema/hash validation, never an experiment."""
     if dataset_id == TEMPLATES[0].dataset_id:
         try:
-            meta = json.loads(PROVENANCE.read_text(encoding="utf-8"))
-            digest = hashlib.sha256(FIXTURE.read_bytes()).hexdigest()
-            if meta["dataset_id"] != dataset_id or digest != meta["sha256"]:
+            _, meta = read_reference(FIXTURE, PROVENANCE)
+            digest = meta["sha256"]
+            if meta["dataset_id"] != dataset_id:
                 raise ValueError("source identity")
             return {"dataset_id": dataset_id, "state": "AVAILABLE", "reason": "Pinned official Treasury source hash verified.",
                     "sha256": digest, "provider": "U.S. Treasury", "source_url": meta["source_url"],

@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from gig.artifacts import read_pinned_bytes
+
 PROVIDER = "CFTC"
 DATASET_ID = "gpe5-46if"
 CONTRACT_CODE = "099741"
@@ -171,18 +173,9 @@ def analyze(rows: list[dict[str, Any]], report_through: str | None = None, *,
     return result
 
 
-def pinned_bytes(path: Path, maximum: int, expected_sha256: str) -> bytes:
-    """Read a bounded committed artifact, including its independently pinned receipt."""
-    with path.open("rb") as stream:
-        data = stream.read(maximum + 1)
-    if len(data) > maximum or hashlib.sha256(data).hexdigest() != expected_sha256:
-        raise ValueError("CFTC source or receipt differs from its reviewed bytes")
-    return data
-
-
 def load_positions() -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    raw = pinned_bytes(FIXTURE, MAX_BYTES, EURO_RAW_SHA256)
-    meta = json.loads(pinned_bytes(PROVENANCE, 20000, EURO_METADATA_SHA256))
+    raw = read_pinned_bytes(FIXTURE, MAX_BYTES, EURO_RAW_SHA256)
+    meta = json.loads(read_pinned_bytes(PROVENANCE, 20000, EURO_METADATA_SHA256))
     if meta["raw_sha256"] != EURO_RAW_SHA256:
         raise ValueError("CFTC source hash mismatch")
     if (meta.get("dataset_id") != DATASET_ID or meta.get("source_url") != SOURCE_URL

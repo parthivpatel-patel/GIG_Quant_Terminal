@@ -14,6 +14,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
+from gig.artifacts import read_pinned_bytes
 from gig.data.cftc_positions import (
     INFO_URL,
     MAX_BYTES,
@@ -22,7 +23,6 @@ from gig.data.cftc_positions import (
     SP500_EMINI,
     _CFTCRedirect,
     normalize_rows,
-    pinned_bytes,
 )
 from gig.timestamps import aware_timestamp
 
@@ -46,8 +46,8 @@ def _complete(raw: bytes) -> list[dict[str, Any]]:
 
 
 def load_equity_positions() -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    raw = pinned_bytes(FIXTURE, MAX_BYTES, RAW_SHA256)
-    meta = json.loads(pinned_bytes(PROVENANCE, 20000, PROVENANCE_SHA256))
+    raw = read_pinned_bytes(FIXTURE, MAX_BYTES, RAW_SHA256)
+    meta = json.loads(read_pinned_bytes(PROVENANCE, 20000, PROVENANCE_SHA256))
     if (meta["dataset_id"] != DATASET_ID or meta["source_url"] != SOURCE_URL
             or meta["license_url"] != POLICY_URL or meta["metadata_url"] != METADATA_URL
             or meta["information_url"] != INFO_URL or meta["contract_market_code"] != SP500_EMINI.code

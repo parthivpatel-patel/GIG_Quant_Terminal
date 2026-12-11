@@ -10,6 +10,7 @@ from unittest.mock import patch
 import pandas as pd
 import pytest
 
+from gig.artifacts import read_pinned_bytes
 from gig.data import cftc_positions as fx
 from gig.data.energy_positioning import load_energy_positions
 from gig.data.equity_positioning import load_equity_positions
@@ -53,9 +54,26 @@ def test_changed_euro_fx_clock_or_mutually_consistent_modified_files_are_withhel
 
 
 def test_reader_limits_bytes_before_parsing():
+    with pytest.raises(ValueError, match="limit"):
+        read_pinned_bytes(Path("unused"), -2, "0"*64)
+
     class Bounded(io.BytesIO):
         def read(self, size=-1):
             assert size == 17
             return super().read(size)
     with patch.object(Path, "open", return_value=Bounded(b"x"*100)), pytest.raises(ValueError):
-        fx.pinned_bytes(Path("unused"), 16, "0"*64)
+        read_pinned_bytes(Path("unused"), 16, "0"*64)
+
+
+def test_treasury_clock_change_is_rejected_by_admission_and_experiment(tmp_path):
+    from gig.research_org import template_catalog, treasury_experiment
+
+    receipt = tmp_path / "receipt.json"
+    meta = json.loads(treasury_experiment.PROVENANCE.read_bytes())
+    meta["retrieved_at"] = "2023-01-03T00:00:00Z"
+    receipt.write_text(json.dumps(meta))
+    with patch.object(template_catalog, "PROVENANCE", receipt):
+        ready = template_catalog.dataset_readiness(meta["dataset_id"])
+        assert ready["state"] == "ERROR" and ready["sha256"] is None
+    with patch.object(treasury_experiment, "PROVENANCE", receipt), pytest.raises(RuntimeError, match="hash mismatch"):
+        treasury_experiment.run_treasury()
