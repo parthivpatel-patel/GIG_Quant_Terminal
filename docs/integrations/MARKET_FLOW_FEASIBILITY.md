@@ -88,3 +88,7 @@ observations were manufactured. The existing authored options model remains
 separate, and all brokerage execution remains disabled.
 
 The paired positioning view uses the two pinned CFTC futures-only extracts. It matches observation dates and divides each category’s net contracts by that market’s own open interest. The 13-week change correlation requires at least eight paired consecutive-week changes. The optional knowledge cutoff must cover acquisition of both extracts. In the December 26, 2023 report, leveraged funds’ net shares were −0.60% in Euro FX and −16.47% in E-mini S&P 500. Their 13 paired weekly changes had a correlation of 0.340. These figures describe historical positions. [CFTC source and access terms](CFTC_POSITIONING.md)
+
+### WTI futures positioning
+
+Market Flow includes 52 official weekly NYMEX WTI reports for 2023 from the CFTC Disaggregated Futures Only series, contract 067651. Both sides of each report reconcile to open interest. On December 26 managed money was net long 107,403 contracts, up 20,075 from the prior report, against open interest of 1,554,682. These are aggregate contract counts. The extract supplies neither trade prices nor physical inventories. The saved response records its acquisition time and the CFTC public-domain policy. Original release and revision times remain unknown. [CFTC dataset](https://publicreporting.cftc.gov/api/views/72hh-3qpy.json) · [CFTC reuse policy](https://www.cftc.gov/WebPolicy/index.htm)

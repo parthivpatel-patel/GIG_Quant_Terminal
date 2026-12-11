@@ -1,0 +1,38 @@
+{
+  "provider": "CFTC",
+  "dataset_id": "72hh-3qpy",
+  "dataset_name": "Disaggregated - Futures Only",
+  "contract_market_code": "067651",
+  "source_url": "https://publicreporting.cftc.gov/resource/72hh-3qpy.json?%24where=cftc_contract_market_code+%3D+%27067651%27+AND+report_date_as_yyyy_mm_dd+between+%272023-01-01T00%3A00%3A00%27+and+%272023-12-31T23%3A59%3A59%27&%24order=report_date_as_yyyy_mm_dd+ASC&%24limit=100",
+  "raw_sha256": "654e02cbed82a6077bdea93af36d05c7d99324e99b135bdaf5fc722d49ab676c",
+  "raw_bytes": 357021,
+  "acquired_at": "2026-12-11T00:36:02.854655+00:00",
+  "response": {
+    "url": "https://publicreporting.cftc.gov/resource/72hh-3qpy.json?%24where=cftc_contract_market_code+%3D+%27067651%27+AND+report_date_as_yyyy_mm_dd+between+%272023-01-01T00%3A00%3A00%27+and+%272023-12-31T23%3A59%3A59%27&%24order=report_date_as_yyyy_mm_dd+ASC&%24limit=100",
+    "http_status": 200,
+    "acquired_at": "2026-12-11T00:36:02.854655+00:00",
+    "sha256": "654e02cbed82a6077bdea93af36d05c7d99324e99b135bdaf5fc722d49ab676c",
+    "bytes": 357021
+  },
+  "metadata_evidence": {
+    "url": "https://publicreporting.cftc.gov/api/views/72hh-3qpy.json",
+    "http_status": 200,
+    "acquired_at": "2026-12-11T00:36:06.801621+00:00",
+    "sha256": "854ab3d9fbb7486eec5b181fd06948c4a2b54e6bb5055df3c75311d254b1fa60",
+    "bytes": 329597
+  },
+  "license_evidence": {
+    "url": "https://www.cftc.gov/WebPolicy/index.htm",
+    "http_status": 200,
+    "acquired_at": "2026-12-11T00:36:07.238569+00:00",
+    "sha256": "9de13580c7ec8b5b2b571188f2a339bb6894ae8c9529823c028003d02fb04355",
+    "bytes": 46776,
+    "quote": "Government information at the CFTC website is in the public domain. Public domain information may be freely distributed and copied, but it is requested that in any subsequent use the CFTC be given appropriate acknowledgement."
+  },
+  "license_url": "https://www.cftc.gov/WebPolicy/index.htm",
+  "attribution": "U.S. Commodity Futures Trading Commission, Disaggregated Commitments of Traders, Futures Only. GIG calculated net positions, shares and historical percentiles.",
+  "access": "ZERO_COST_PUBLIC_HTTPS_NO_CREDENTIALS",
+  "publication_time": "UNKNOWN",
+  "historical_knowledge": "UNKNOWN_NO_PUBLICATION_OR_REVISION_VINTAGES",
+  "point_in_time_backtest_eligible": false
+}

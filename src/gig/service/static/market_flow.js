@@ -37,7 +37,7 @@
     const scope = node("div", "flow-market-scope");
     const scopeLabel = node("label", null, "Official reported market"); scopeLabel.htmlFor = "flow-positioning-market";
     const market = node("select"); market.id = "flow-positioning-market";
-    [["euro-fx", "Euro FX / currency futures"], ["equity-index", "E-mini S&P 500 / equity-index futures"], ["paired", "Compare Euro FX and E-mini S&P 500"]].forEach(([value, label]) => { const option = node("option", null, label); option.value = value; market.append(option); });
+    [["euro-fx", "Euro FX / currency futures"], ["equity-index", "E-mini S&P 500 / equity-index futures"], ["wti", "WTI crude oil / energy futures"], ["paired", "Compare Euro FX and E-mini S&P 500"]].forEach(([value, label]) => { const option = node("option", null, label); option.value = value; market.append(option); });
     market.addEventListener("change", () => { state.positionMarket = market.value; loadPositioning(); });
     scope.append(scopeLabel, market, node("p", "flow-note", "Distinct official contract identities. These reports describe weekly positions, not cash equities, transaction flow or options activity.")); positioning.append(scope);
     const status = node("p", "flow-note", "Loading admitted positioning evidence…"); status.id = "flow-positioning-status"; status.setAttribute("role", "status"); positioning.append(status);
@@ -144,14 +144,19 @@
   }
 
 
-  const CATEGORY_NAMES = { dealer: "Dealer / intermediary", asset_manager: "Asset manager / institutional", leveraged_money: "Leveraged funds", other_reportable: "Other reportable", nonreportable: "Nonreportable" };
+  const CATEGORY_NAMES = { producer_merchant: "Producers / merchants", managed_money: "Managed money", swap_dealer: "Swap dealers", dealer: "Dealer / intermediary", asset_manager: "Asset manager / institutional", leveraged_money: "Leveraged funds", other_reportable: "Other reportable", nonreportable: "Nonreportable" };
   const category = (row, id) => (row.categories || []).find((item) => item.id === id);
   const percent = (value) => typeof value === "number" && Number.isFinite(value) ? `${(value * 100).toFixed(1)}%` : "UNKNOWN";
+  function positioningSeries(data) {
+    return data.instrument?.asset_class === "ENERGY_FUTURES"
+      ? [["producer_merchant", "Producer / merchant", "var(--accent)"], ["managed_money", "Managed money", "#e1b66a"]]
+      : [["asset_manager", "Asset manager", "var(--accent)"], ["leveraged_money", "Leveraged fund", "#e1b66a"]];
+  }
   function drawPositioning() {
     const data = state.positioning;
     if (!data) return;
     const rows = data.rows, svg = $("flow-positioning-chart"); svg.replaceChildren();
-    const series = [["asset_manager", "Asset managers", "var(--accent)"], ["leveraged_money", "Leveraged funds", "#e1b66a"]];
+    const series = positioningSeries(data);
     const values = rows.flatMap((row) => series.map(([id]) => category(row, id)?.net)).filter(Number.isFinite);
     if (!values.length) return;
     const low = Math.min(0, ...values), high = Math.max(0, ...values), span = high - low || 1;
@@ -216,8 +221,8 @@
     const source = data.source || {}, instrument = data.instrument || {};
     const banner = node("div", "flow-positioning-identity");
     banner.append(node("strong", null, instrument.market_name || "CFTC reported instrument"), node("span", null, `Contract ${instrument.contract_market_code || "UNKNOWN"} / ${instrument.contract_units || "UNKNOWN units"}`), node("span", "flow-stale-tag", `${data.classification || "HISTORICAL"} · ${data.freshness?.state || "UNKNOWN"} for current use`)); content.append(banner);
-    const legend = node("div", "flow-positioning-legend"); legend.append(node("span", "asset", "Asset manager net contracts"), node("span", "leveraged", "Leveraged fund net contracts")); content.append(legend);
-    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"); svg.id = "flow-positioning-chart"; svg.setAttribute("viewBox", "0 0 850 275"); svg.setAttribute("role", "img"); svg.setAttribute("aria-label", "Historical weekly CFTC net positions for asset managers and leveraged funds; exact selected report values are available in the table below."); content.append(svg);
+    const legend = node("div", "flow-positioning-legend"); positioningSeries(data).forEach(([, label], i) => legend.append(node("span", i === 0 ? "asset" : "leveraged", label + " net contracts"))); content.append(legend);
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"); svg.id = "flow-positioning-chart"; svg.setAttribute("viewBox", "0 0 850 275"); svg.setAttribute("role", "img"); svg.setAttribute("aria-label", `Historical weekly CFTC net positions for ${positioningSeries(data).map(([, label]) => label).join(" and ")}. Exact values appear in the table below.`); content.append(svg);
     const cursorLabel = node("label", "flow-positioning-range-label", "Inspect a reported week"); cursorLabel.htmlFor = "flow-positioning-cursor";
     const cursor = node("input"); cursor.id = "flow-positioning-cursor"; cursor.type = "range"; cursor.min = "0"; cursor.max = String(data.rows.length - 1); cursor.step = "1";
     cursor.addEventListener("input", () => { state.positionIndex = Number(cursor.value); drawPositioning(); });
@@ -236,7 +241,7 @@
     state.positioning = null; $("flow-positioning-content").replaceChildren();
     $("flow-positioning-status").textContent = "Loading saved official positioning evidence. No provider request is made by this page.";
     try {
-      const endpoint = {"euro-fx": "/api/v1/market-flow/positioning", "equity-index": "/api/v1/market-flow/equity-positioning", paired: "/api/v1/market-flow/paired-positioning"}[state.positionMarket];
+      const endpoint = {"euro-fx": "/api/v1/market-flow/positioning", "equity-index": "/api/v1/market-flow/equity-positioning", wti: "/api/v1/market-flow/energy-positioning", paired: "/api/v1/market-flow/paired-positioning"}[state.positionMarket];
       const response = await fetch(endpoint, { headers: { Accept: "application/json" } });
       const payload = await response.json();
       if (!response.ok || !["AVAILABLE", "STALE"].includes(payload.state) || !payload.data || !Array.isArray(payload.data.rows) || !payload.data.rows.length) throw new Error("unavailable");
