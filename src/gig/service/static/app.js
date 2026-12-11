@@ -1025,7 +1025,7 @@
   examples["workspace-funded-mark"] = { operation: "mark", now: fundedNow, marks: { SYN101: { price: "110", as_of: fundedNow }, [fundedOption]: { price: "2.924497", as_of: fundedNow } }, max_age_seconds: 3600 };
   examples["workspace-funded-settle"] = { operation: "settle", now: "2026-12-02T15:49:00Z", settlement_id: "authored-funded-expiry-1", instrument_id: fundedOption, spot: "100", observed_at: "2026-12-02T15:49:00Z", available_at: "2026-12-02T15:49:00Z", fee: "0" };
   examples["workspace-funded-state"] = { operation: "state", now: fundedNow };
-  examples["workspace-funded-period"] = { operation: "period-attribution", now: fundedNow, opening_snapshot_id: "0".repeat(64), closing_snapshot_id: "0".repeat(64) };
+  examples["workspace-funded-period"] = { operation: "period-attribution", group_by: "UNDERLYING", now: fundedNow, opening_snapshot_id: "0".repeat(64), closing_snapshot_id: "0".repeat(64) };
   examples["workspace-funded-replay"] = { operation: "replay", now: fundedNow, snapshot_id: "0".repeat(64) };
   examples["workspace-economic-research"] = { kind: "CPU", run_ids: ["0".repeat(64)], now: pipelineStamp(79), annualization: 98280, cost_bps_grid: [0, 10], slippage_bps_grid: [0, 5], notional: 10000, participation_limit: .1, declared_trials: 4, bootstrap_repetitions: 100, block_size: 5, seed: 17 };
   examples["workspace-economic-replay"] = { report_id: "0".repeat(64) };
@@ -1632,6 +1632,12 @@
         ["Period P&L (USD)", data.nav_change], ["Cash movement", data.cash_change],
         ["Position market value movement", data.market_value_change], ["Dividend receivable movement", data.dividend_receivable_change],
         ["Dividend income", data.dividend_income_change], ["Reserved cash movement", data.reserved_cash_change]);
+      for (const group of (data.underlying_contributions || []).slice(0, 64)) {
+        entries.push([group.underlying_id + " net P&L (USD)", group.net_pnl_change],
+          [group.underlying_id + " attribution", "Instruments " + group.instruments.join(", ") +
+            " · realized " + group.realized_gross_change + " · unrealized " + group.unrealized_change +
+            " · dividend income " + group.dividend_income_change + " · fees " + group.fees_incurred]);
+      }
       for (const row of data.rows.slice(0, 16)) entries.push([row.instrument_id,
         "Realized " + row.realized_gross_change + " · unrealized " + row.unrealized_change + " · fees " + row.fees_incurred]);
     }

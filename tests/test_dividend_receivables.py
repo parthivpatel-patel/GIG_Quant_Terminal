@@ -110,6 +110,27 @@ class DividendReceivableTests(unittest.TestCase):
                          (Decimal("899.8"), Decimal(0), Decimal(0)))
         self.assertEqual(self.book.load(original["snapshot_id"])["account"]["dividend_income"], "10")
 
+    def test_underlying_contributions_attribute_accrual_payment_and_cancellation_once(self):
+        before = self.book.run({"operation": "state", "now": NOW.isoformat()}).to_dict()["data"]
+        accrued = self.mark("9", EX)
+        self.mark("9", PAY)
+        self.apply(self.identity, PAY)
+        paid = self.mark("9", PAY)
+        later = PAY+timedelta(seconds=1)
+        correction = self.admit(action(revision=2, amount="0", known=later, status="CANCELLED"), later)
+        self.apply(correction, later)
+        cancelled = self.mark("9", later)
+        for start, end, expected in ((before, accrued, 10), (accrued, paid, 0), (paid, cancelled, -10), (before, cancelled, 0)):
+            report = FundedWorkspace(self.base).run({"operation": "period-attribution", "group_by": "UNDERLYING",
+                "opening_snapshot_id": start["snapshot_id"], "closing_snapshot_id": end["snapshot_id"], "now": end["as_of"]}).to_dict()["data"]
+            group, = report["underlying_contributions"]
+            self.assertEqual(group["underlying_id"], "A")
+            self.assertEqual(Decimal(group["dividend_income_change"]), expected)
+            self.assertEqual(Decimal(group["net_pnl_change"]), Decimal(report["nav_change"]))
+            expected_ids = [e["event_id"] for e in end["lifecycle_events"][len(start.get("lifecycle_events", [])):]
+                            if e["kind"] in {"CASH_DIVIDEND", "DIVIDEND_ACCRUAL"}]
+            self.assertEqual(group["dividend_event_ids"], expected_ids)
+
     def test_paid_cancellation_claws_back_cash_once_without_negative_receivables(self):
         self.mark("9", EX)
         self.mark("9", PAY)

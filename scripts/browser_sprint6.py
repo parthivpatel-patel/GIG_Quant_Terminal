@@ -216,6 +216,10 @@ def main():
                           and period["data"]["closing_snapshot_id"] == settled["data"]["snapshot_id"]
                           and Decimal(period["data"]["nav_change"]) == Decimal("1415.1006")
                           and "Period P&L (USD)" in page.locator("#analysis-summary").inner_text())
+                    group, = period["data"]["underlying_contributions"]
+                    check("cash-settled option P&L belongs to its simulated underlying",
+                          group["underlying_id"] == "SYN101" and Decimal(group["net_pnl_change"]) == Decimal(period["data"]["nav_change"])
+                          and "SYN101 net P&L (USD)" in page.locator("#analysis-summary").inner_text())
                     page.locator("#analysis-summary").screenshot(path=str(output / "funded-period.png"))
                     replay = action("funded-replay", "funded-account", change={"now": "2026-12-02T15:49:00Z"})
                     check("funded immutable replay preserves complete lifecycle snapshot", settled == replay)

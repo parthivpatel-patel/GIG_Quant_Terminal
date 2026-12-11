@@ -12,7 +12,7 @@ from gig.execution.offline_adapter import OfflinePaperAdapter
 from gig.execution.oms import TERMINAL, WORKING, OfflineOMS, _decimal, _exact, _text
 from gig.execution.outbox import ExecutionOutbox, event_value
 from gig.execution.scheduler import DurableTWAPScheduler
-from gig.portfolio.funded import funded_account
+from gig.portfolio.funded import funded_account, underlying_pnl
 from gig.service.contracts import Contract, State
 from gig.service.execution_workspace import _stamp
 from gig.service.funded_publications import latest_publications, record_publication
@@ -208,7 +208,7 @@ class FundedWorkspace:
         return item
 
     @_exact
-    def period_attribution(self, opening_id: str, closing_id: str, cutoff) -> Contract:
+    def period_attribution(self, opening_id: str, closing_id: str, cutoff, *, by_underlying=False) -> Contract:
         try:
             opening, closing = self.load(opening_id), self.load(closing_id)
         except FileNotFoundError:
@@ -266,6 +266,11 @@ class FundedWorkspace:
                 "dividend_income_change": str(change("dividend_income")), "reserved_cash_change": str(change("reserved_cash")),
                 "rows": rows, "currency": "USD", "classification": "SIMULATED", "trading_approved": False,
                 "fully_funded_certified": False, "external_counterparty_reconciliation": "UNKNOWN"}
+        if by_underlying:
+            events = closing.get("lifecycle_events", [])[len(opening.get("lifecycle_events", [])):]
+            body.update(schema_version="funded-period-underlying-attribution-v1", group_by="UNDERLYING",
+                        underlying_contributions=underlying_pnl(rows, closing["instruments"], events,
+                            nav_change=nav_delta, dividend_change=change("dividend_income")))
         identity = _hash(body)
         return Contract.admit(State.AVAILABLE, {**body, "period_id": identity, "title": "Simulated USD period attribution"},
                               source="funded-offline-account", classification="SYNTHETIC", as_of=end.isoformat(),
@@ -305,9 +310,13 @@ class FundedWorkspace:
         fields = {"operation", "now"}|allowed[operation]
         if operation == "event":
             fields = fields | {"settlement_at"}
-        _fields(request, fields, fields-({"settlement_at"} if operation == "event" else set()))
         if operation == "period-attribution":
-            return self.period_attribution(request["opening_snapshot_id"], request["closing_snapshot_id"], at)
+            _fields(request, fields | {"group_by"}, fields)
+            if "group_by" in request and request["group_by"] != "UNDERLYING":
+                raise ValueError("unsupported attribution grouping")
+            return self.period_attribution(request["opening_snapshot_id"], request["closing_snapshot_id"], at,
+                                           by_underlying="group_by" in request)
+        _fields(request, fields, fields-({"settlement_at"} if operation == "event" else set()))
         if operation == "replay":
             try:
                 document = self.load(request["snapshot_id"])

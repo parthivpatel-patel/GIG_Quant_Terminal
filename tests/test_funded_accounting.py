@@ -256,6 +256,32 @@ class FundedAccountingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "borrowed cash"):
             self.workspace.run({**settle, "observed_at": EXPIRY.isoformat(), "spot": "90", "fee": "1000"})
 
+    def test_period_groups_stock_and_option_pnl_on_multiple_underlyings(self):
+        opening = self.state()
+        for symbol, quantity, price, fee in (("A", "4", "10", "0.1"), ("AC", "1", "2", "0.2"), ("B", "2", "20", "0.3")):
+            self.workspace.run(reserve_request(symbol, symbol, quantity=quantity, limit_price=price, fee_budget=fee))
+            self.workspace.run({"operation": "dispatch", "now": NOW.isoformat()})
+            funded_fill(self.workspace, symbol, "fill-"+symbol, quantity, price, fee)
+        later = (NOW+timedelta(seconds=1)).isoformat()
+        marks = {symbol: {"price": price, "as_of": later} for symbol, price in (("A","11"), ("AC","2.5"), ("B","19"))}
+        closing = self.workspace.run({"operation": "mark", "now": later, "marks": marks, "max_age_seconds": 60}).to_dict()["data"]
+        request = {"operation": "period-attribution", "now": later, "opening_snapshot_id": opening["snapshot_id"],
+                   "closing_snapshot_id": closing["snapshot_id"]}
+        legacy = self.workspace.run(request).to_dict()["data"]
+        self.assertNotIn("underlying_contributions", legacy)
+        report = self.workspace.run({**request, "group_by": "UNDERLYING"}).to_dict()["data"]
+        group_a, group_b = report["underlying_contributions"]
+        self.assertEqual((group_a["underlying_id"], group_a["instruments"]), ("A", ["A", "AC"]))
+        self.assertEqual((Decimal(group_a["unrealized_change"]), Decimal(group_a["fees_incurred"]), Decimal(group_a["net_pnl_change"])),
+                         (Decimal("54"), Decimal("0.3"), Decimal("53.7")))
+        self.assertEqual((group_b["underlying_id"], Decimal(group_b["net_pnl_change"])), ("B", Decimal("-2.3")))
+        self.assertEqual(Decimal(report["nav_change"]), Decimal("51.4"))
+        self.assertNotEqual(legacy["period_id"], report["period_id"])
+        reopened = FundedWorkspace(self.base)
+        self.assertEqual(reopened.run({**request, "group_by": "UNDERLYING"}).to_dict()["data"], report)
+        with self.assertRaises(ValueError):
+            reopened.run({**request, "group_by": None})
+
     def test_reference_names_cannot_be_admitted_as_option_contracts_or_underlyings(self):
         option = funded_instruments()[2]
         for reserved in ("cftc:067651:DISAGG:FUTURES_ONLY", "ECB:EXR:USD:PER_EUR", "DJIA_MEMBER_LABEL:AA",
