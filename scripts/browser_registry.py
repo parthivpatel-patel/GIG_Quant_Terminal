@@ -169,13 +169,13 @@ def main() -> int:
         page.wait_for_function("document.querySelector('.flow-positioning-identity')?.textContent.includes('067651')")
         check("WTI shows the disaggregated report with two distinct series",
               page.locator("#flow-positioning-chart path").count() == 2 and "Managed money" in page.locator(".flow-positioning-legend").inner_text()
-              and "Swap dealers" in page.locator("#flow-positioning-table").inner_text())
+              and "Swap dealers" in page.locator("#flow-positioning-inspector table").inner_text())
         check("WTI latest managed money equals the original report",
-              "107,403" in page.locator("#flow-positioning-table").inner_text()
+              "107,403" in page.locator("#flow-positioning-inspector table").inner_text()
               and page.locator("#flow-positioning-date").get_attribute("data-report-date") == "2023-12-26")
         page.locator("#flow-positioning-cursor").focus()
         page.locator("#flow-positioning-cursor").press("Home")
-        check("WTI first week has unknown prior percentile", "insufficient history" in page.locator("#flow-positioning-table").inner_text())
+        check("WTI first week has unknown prior percentile", "insufficient history" in page.locator("#flow-positioning-inspector table").inner_text())
         page.locator("#flow-positioning-cursor").press("End")
         page.locator("#flow-positioning-panel").screenshot(path=str(args.evidence_dir / "wti-positioning.png"))
         screenshots.append("wti-positioning.png")

@@ -80,3 +80,19 @@ def test_new_equity_research_http_approval_restart_and_saved_replay(tmp_path):
             saved = (await client.get('/api/v1/research-org/status')).json()['data']
             assert {r['hypothesis_id']: r['report']['result_hash'] for r in saved['runs'] if r['hypothesis_id'].startswith('uci-equity')} == hashes
     asyncio.run(run())
+
+
+def test_wti_http_serves_only_reports_known_by_the_selected_clock(tmp_path):
+    async def run():
+        app = create_app(state_dir=tmp_path / "state")
+        with patch("urllib.request.OpenerDirector.open", side_effect=AssertionError("unexpected network")):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
+                url = "/api/v1/market-flow/energy-positioning"
+                current = (await client.get(url, params={"report_through": "2023-01-03"})).json()
+                assert current["state"] == "AVAILABLE" and len(current["data"]["rows"]) == 1
+                assert current["data"]["instrument"]["contract_market_code"] == "067651"
+                old = (await client.get(url, params={"as_of": "2023-12-31T23:59:59Z"})).json()
+                assert old["state"] == "UNAVAILABLE" and old["data"] is None
+                bad = await client.get(url, params={"report_through": "2023-02-30"})
+                assert bad.status_code == 422 and bad.json()["error"]["code"] == "INVALID_REQUEST"
+    asyncio.run(run())
