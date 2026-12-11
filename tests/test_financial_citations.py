@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -13,6 +14,7 @@ from unittest.mock import patch
 import httpx
 
 from gig.financial_intelligence.citations import verify_citation
+from gig.financial_intelligence.positioning import wti_document
 from gig.financial_intelligence.reference import treasury_document
 from gig.financial_intelligence.store import FinancialCorpus, digest
 from gig.service.app import create_app
@@ -119,6 +121,22 @@ class CitationTests(unittest.TestCase):
         self.assertEqual(proof["source_license"], "CC0-1.0")
         self.assertEqual(proof["publication_state"], "UNKNOWN")
 
+    def test_wti_source_ranges_cover_exactly_the_52_original_records(self):
+        raw, metadata, passages = wti_document()
+        originals = json.loads(raw)
+        self.assertEqual(len(passages), 52)
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), metadata["raw_sha256"])
+        for passage, original in zip(passages, originals, strict=True):
+            quoted = raw[passage["source_start"]:passage["source_end"]]
+            self.assertEqual(json.loads(quoted), original)
+            self.assertIn(original["id"], passage["text"])
+            self.assertEqual(original["report_date_as_yyyy_mm_dd"][:10], passage["observation_date"])
+            net = int(original["m_money_positions_long_all"]) - int(original["m_money_positions_short_all"])
+            self.assertIn(f"GIG calculated net {net} contracts.", passage["text"])
+        with self.assertRaisesRegex(ValueError, "precede verified source acquisition"):
+            self.corpus.admit(raw, metadata, passages)
+        self.assertFalse(self.corpus.path.exists())
+
     def test_concurrent_readers_return_identical_proofs_without_new_snapshots(self):
         result = self.saved()
         payload = result["snapshot_id"], result["rows"][0]["passage_id"]
@@ -162,3 +180,27 @@ class CitationHTTPTests(unittest.IsolatedAsyncioTestCase):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(state_dir=root)), base_url="http://test") as client:
                 self.assertEqual((await client.post(endpoint, json=payload)).json(), response.json())
                 self.assertFalse((root/"execution-engine").exists())
+
+
+    async def test_wti_fixed_source_query_binding_and_service_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            endpoint = "/api/v1/workspace/financial-intelligence"
+            request = {"operation": "ingest-wti-reference"}
+            lookup = {"operation": "search", "query": "231226067651F", "limit": 1}
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(state_dir=root)), base_url="http://test") as client:
+                self.assertEqual((await client.post(endpoint, json={**request, "source_url": "https://example.invalid"})).status_code, 422)
+                admitted = (await client.post(endpoint, json=request)).json()["data"]["metadata"]
+                self.assertEqual((await client.post(endpoint, json=request)).json()["data"]["metadata"], admitted)
+                old = await client.post(endpoint, json={**lookup, "as_of": "2023-12-26T23:59:59Z"})
+                self.assertEqual(old.json()["state"], "UNAVAILABLE")
+                saved = (await client.post(endpoint, json={**lookup, "as_of": admitted["known_at"]})).json()["data"]
+                audit = {"operation": "verify-citation", "snapshot_id": saved["snapshot_id"], "passage_id": saved["rows"][0]["passage_id"]}
+                proof = (await client.post(endpoint, json=audit)).json()["data"]
+                self.assertEqual(json.loads(proof["source_excerpt"])["id"], "231226067651F")
+                self.assertIn("GIG calculated net 107403 contracts.", proof["normalized_passage"])
+                self.assertEqual(proof["publication_state"], "UNKNOWN")
+                self.assertFalse(proof["direct_text_byte_match"])
+                self.assertFalse(proof["trading_approved"])
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(state_dir=root)), base_url="http://test") as client:
+                self.assertEqual((await client.post(endpoint, json=audit)).json()["data"], proof)

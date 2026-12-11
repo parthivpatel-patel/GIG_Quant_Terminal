@@ -82,6 +82,23 @@ def main():
         page.wait_for_function("!document.getElementById('refresh').disabled")
         status, again = action("financial-verify", payload)
         check("explicit identities survive page reload", status == 200 and again == verified)
+        status, wti = action("financial-wti", {"operation": "ingest-wti-reference"})
+        check("official historical WTI document explicitly admitted", status == 200 and wti["data"]["classification"] == "HISTORICAL")
+        cutoff = wti["data"]["metadata"]["known_at"]
+        status, found = action("financial-search", {"operation": "search", "query": "231226067651F", "as_of": cutoff, "limit": 1})
+        check("saved query selects the December 26 record", status == 200 and len(found["data"]["rows"]) == 1)
+        status, audit = action("financial-verify", {"operation": "verify-citation", "snapshot_id": found["data"]["snapshot_id"],
+                                                   "passage_id": found["data"]["rows"][0]["passage_id"]})
+        record = audit["data"]
+        original = json.loads(record["source_excerpt"])
+        check("original WTI long and short declarations", status == 200 and original["id"] == "231226067651F"
+              and int(original["m_money_positions_long_all"]) == 204638 and int(original["m_money_positions_short_all"]) == 97235)
+        check("normalized net distinguished from original bytes", "GIG calculated net 107403 contracts." in record["normalized_passage"]
+              and not record["direct_text_byte_match"] and record["publication_state"] == "UNKNOWN")
+        check("reported contract identity visible", "231226067651F" in page.locator("#analysis-summary").inner_text())
+        page.locator("#workbench").screenshot(path=str(args.evidence_dir/"wti-byte-citation.png"))
+        status, _ = action("financial-verify", payload)
+        check("authored citation still accessible", status == 200)
         for theme in ("dark", "light"):
             page.evaluate("theme=>document.documentElement.dataset.theme=theme", arg=theme)
             if args.axe:
@@ -103,7 +120,7 @@ def main():
     report = {"checks": checks, "passed": sum(c["passed"] for c in checks), "failed": sum(not c["passed"] for c in checks),
               "chromium_version": version, "axe": axe, "javascript_errors": errors,
               "external_requests": external, "other_posts": other_posts,
-              "classification": "AUTHORED_SYNTHETIC_BYTE_PROVENANCE_ONLY", "formal_accessibility_certified": False}
+              "classification": "AUTHORED_AND_CFTC_HISTORICAL_BYTE_PROVENANCE", "formal_accessibility_certified": False}
     (args.evidence_dir/"report.json").write_text(json.dumps(report, indent=2)+"\n")
     print(json.dumps({k: v for k, v in report.items() if k != "axe"}, indent=2))
     return int(report["failed"] != 0)

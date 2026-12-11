@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
+from gig.financial_intelligence.positioning import NORMALIZATION as WTI_NORMALIZATION
 from gig.financial_intelligence.store import FinancialCorpus, _sha, digest
 
 IMPLEMENTATION = "gig.financial-citation-verification.v1"
@@ -52,6 +53,8 @@ def verify_citation(corpus: FinancialCorpus, snapshot_id: str, passage_id: str):
             "confidence_state": "UNAVAILABLE", "trading_approved": False,
             "certified": False, "new_state_written": False,
             "limitations": ["Hashes verify local byte integrity and query binding, not source authenticity, rights or financial truth",
-                            "Normalized XML rendering is separate from original source bytes; direct token mappings are not inferred",
+                            ("GIG renders reported counts and derived net positions. The original JSON object supplies the cited evidence."
+                             if original["normalization"] == WTI_NORMALIZATION else
+                             "Normalized XML rendering is separate from original source bytes; direct token mappings are not inferred"),
                             "This deterministic unsigned result is not an external audit, signature, freshness check or trading approval"]}
     return {**body, "verification_id": digest(body)}
