@@ -6,7 +6,6 @@ from gig.data.energy_positioning import load_energy_positions
 from gig.service.contracts import Contract, State
 from gig.timestamps import aware_timestamp
 
-
 SOURCE = "CFTC disaggregated futures only"
 SCOPE = "market-flow-energy-positioning"
 
