@@ -569,10 +569,37 @@ class FundedRiskWorkspace:
         except FileNotFoundError:
             return self._missing()
 
+    def _reverse_stress(self, report, spec, target):
+        """Reprice along one registered joint shock, including the unshocked book."""
+        _fields(spec, {"scenario", "steps"}, {"scenario", "steps"})
+        steps = spec["steps"]
+        if type(steps) is not int or not 2 <= steps <= 24:
+            raise ValueError("two to twenty-four reverse stress intervals required")
+        base = next((row for row in report["request"]["scenarios"] if row["name"] == spec["scenario"]), None)
+        if base is None:
+            raise ValueError("reverse stress requires an existing saved scenario")
+        scenarios = []
+        for index in range(steps + 1):
+            weight = index / steps
+            scenarios.append({"name": str(index), "elapsed_days": base["elapsed_days"]*weight,
+                              "spot_shocks": {k: v*weight for k, v in base["spot_shocks"].items()},
+                              "vol_shocks": {k: v*weight for k, v in base["vol_shocks"].items()}})
+        request = {**report["request"], "scenarios": scenarios}
+        values = self._evaluate(None, request, snapshot_override=report["account_snapshot"])["scenarios"]
+        points = [{"fraction": i / steps, "current_loss_usd": max(0., -v["current_model_pnl"]),
+                   "working_loss_usd": max(0., -v["worst_async_model_pnl"])} for i, v in enumerate(values)]
+        # Nonlinear option losses need not increase along a joint spot/volatility path.
+        # Scan every point so a recovery at the endpoint cannot hide an earlier hit.
+        return {"scenario": base["name"], "intervals": steps, "points": points,
+                "first_held_fraction": next((p["fraction"] for p in points if p["current_loss_usd"] >= target), None),
+                "first_working_fraction": next((p["fraction"] for p in points if p["working_loss_usd"] >= target), None),
+                "method": "FULL_REPRICING_PROPORTIONAL_SPOT_VOL_TIME_GRID",
+                "between_grid_points": "UNKNOWN", "breach_probability": None}
+
     def screen_losses(self, payload):
         """Find authored scenarios reaching a USD loss target in a verified saved report."""
         keys = {"report_id", "loss_target_usd"}
-        _fields(payload, keys, keys)
+        _fields(payload, keys | {"reverse_stress"}, keys)
         target = _number(payload["loss_target_usd"], positive=True)
         if target > 1e15:
             raise ValueError("loss target exceeds the supported USD range")
@@ -598,8 +625,13 @@ class FundedRiskWorkspace:
                 "evaluated_scenarios": len(rows), "current_matches": sum(r["current_reaches_target"] for r in rows),
                 "working_matches": sum(r["worst_working_reaches_target"] for r in rows), "scenarios": rows,
                 "scope": "SAVED_DISCRETE_SCENARIOS_ONLY", "breach_probability": None, "trading_approved": False}
+        version = "funded-loss-screen-v1"
+        if "reverse_stress" in payload:
+            data["reverse_stress"] = self._reverse_stress(report, payload["reverse_stress"], target)
+            data["scope"] = "SAVED_SCENARIOS_AND_MODELED_REPRICING_GRID"
+            version = "funded-loss-screen-v2"
         return Contract.admit(State.AVAILABLE, data, classification="MODEL_ESTIMATE", as_of=report["as_of"],
-                              source_identity=report["report_id"], model_version="funded-loss-screen-v1",
+                              source_identity=report["report_id"], model_version=version,
                               model_identity=_hash(data), evidence_state="REPLAYED_SIMULATED_ACCOUNT_SCENARIOS",
                               readiness="RESEARCH_ONLY", **provenance)
 
