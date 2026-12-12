@@ -116,3 +116,53 @@ def test_cost_gate_rejects_coerced_or_unstressed_costs(tmp_path, bad):
     request["model_budget"]["one_way_cost_bps"] = bad
     with pytest.raises(ValueError):
         SignalWorkspace(tmp_path).run(request)
+
+
+def test_single_lucky_date_cannot_clear_window_stress():
+    runs, data, request = example()
+    request["model_budget"].update(one_way_cost_bps=[0, 5])
+    # Of eight held-out cross sections, only one covers the five bps cost.
+    # The full average still beats both flat and equal votes.
+    for row in data["rows"][-30:-9]:
+        row["label_vintages"][0]["target"] /= 20
+    original = score_runs(runs, data, request)["model_budget"]["heldout"]
+    assert original["state"] == "PASS"
+    request["model_budget"]["omit_dates"] = 2
+    result = score_runs(runs, data, request)
+    held = result["model_budget"]["heldout"]
+    assert held["reason"] == "SENSITIVE_TO_HELDOUT_WINDOW"
+    assert held["frozen_votes"] == original["frozen_votes"]
+    assert held["round_trips"] == original["round_trips"]
+    assert not result["usable_for_portfolio"] and not result["rows"]
+    report = held["stability"]
+    assert report["failed_windows"] == 1 and len(report["windows"]) == 7
+    last = report["windows"][-1]
+    assert last["omit_through"] == held["rows"][-1]["timestamp"]
+    assert last["weakest_cost"]["frozen_net"] == pytest.approx(.0005 - .0005 * 2.0005)
+    assert last["mean_ic"] == pytest.approx(1) and not last["passes"]
+    assert report["windows"][0]["passes"]
+
+
+def test_all_contiguous_removals_are_matched_and_keep_missing_evidence_unknown():
+    runs, data, request = example()
+    request["model_budget"].update(one_way_cost_bps=[0, 5], omit_dates=1)
+    result = score_runs(runs, data, request)
+    held = result["model_budget"]["heldout"]
+    assert held["state"] == "PASS" and held["stability"]["failed_windows"] == 0
+    assert [r["omit_from"] for r in held["stability"]["windows"]] == [r["timestamp"] for r in held["rows"]]
+    data["rows"][-7]["label_vintages"][0]["knowledge_at"] = request["now"]
+    missing = score_runs(runs, data, request)["model_budget"]["heldout"]
+    assert missing["stability"] == {"state": "UNKNOWN", "omit_dates": 1, "windows": []}
+
+
+@pytest.mark.parametrize("bad", [0, 3, 2.0, True, "1"])
+def test_omit_policy_bounded_before_loading_models(tmp_path, bad):
+    _, _, request = example()
+    request["run_ids"] = ["1"*64, "2"*64]
+    request["model_budget"].update(omit_dates=bad, one_way_cost_bps=[5])
+    with pytest.raises(ValueError, match="omit_dates"):
+        SignalWorkspace(tmp_path).run(request)
+    request["model_budget"].pop("one_way_cost_bps")
+    request["model_budget"]["omit_dates"] = 1
+    with pytest.raises(ValueError, match="omit_dates"):
+        SignalWorkspace(tmp_path).run(request)

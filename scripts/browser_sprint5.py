@@ -285,6 +285,9 @@ def main():
                     check("round-trip stress has no fabricated returns when held-out breadth is missing",
                           comparison["round_trips"]["state"] == "UNKNOWN" and not comparison["round_trips"]["scenarios"]
                           and "Round-trip stress" in page.locator("#analysis-summary").inner_text())
+                    check("missing breadth leaves omission sensitivity unknown",
+                          comparison["stability"]["state"] == "UNKNOWN" and not comparison["stability"]["windows"]
+                          and "Window sensitivity" in page.locator("#analysis-summary").inner_text())
                     page.locator("#analysis-summary").screenshot(path=str(output / "heldout-votes.png"))
                     check("saved challenge replays exactly", action("signals-replay")["data"] == challenge)
                     pinned = action("ensemble-schedule", "research-strategy")["data"]

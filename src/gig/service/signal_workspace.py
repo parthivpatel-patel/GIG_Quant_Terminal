@@ -346,13 +346,13 @@ def score_runs(runs, dataset, request):
         if trial_report is not None:
             report["multiple_testing"] = trial_report
         if "validation_dates" in budget:
-            prior_policy = {key: value for key, value in budget.items() if key not in {"validation_dates", "one_way_cost_bps"}}
+            prior_policy = {key: value for key, value in budget.items() if key not in {"validation_dates", "one_way_cost_bps", "omit_dates"}}
 
             def freeze(stamp):
                 return score_runs(runs, dataset, {**request, "model_budget": prior_policy, "now": stamp})
 
             validation = heldout_votes(runs, labels, cutoff, budget["validation_dates"], freeze,
-                                       round_trip_bps=budget.get("one_way_cost_bps"))
+                                       round_trip_bps=budget.get("one_way_cost_bps"), omit_dates=budget.get("omit_dates"))
             report["heldout"] = validation
             if validation["state"] != "PASS":
                 weights = [0.] * len(weights)
@@ -480,7 +480,7 @@ class SignalWorkspace:
             "min_ic_observations": integer(fields.get("min_ic_observations", 5), 2, 200, "min_ic_observations")}
         if "model_budget" in fields:
             keys = {"min_active_models", "max_model_weight_bps"}
-            policy = _fields(fields["model_budget"], keys | {"multiple_testing", "overlap", "validation_dates", "one_way_cost_bps"}, keys)
+            policy = _fields(fields["model_budget"], keys | {"multiple_testing", "overlap", "validation_dates", "one_way_cost_bps", "omit_dates"}, keys)
             request["model_budget"] = {
                 "min_active_models": integer(policy["min_active_models"], 2, 8, "min_active_models"),
                 "max_model_weight_bps": integer(policy["max_model_weight_bps"], 1250, 10000, "max_model_weight_bps"),
@@ -492,6 +492,11 @@ class SignalWorkspace:
                 if "validation_dates" not in policy or grid[-1] == 0:
                     raise ValueError("cost sensitivity requires validation_dates and a positive stress")
                 request["model_budget"]["one_way_cost_bps"] = grid
+            if "omit_dates" in policy:
+                if "one_way_cost_bps" not in policy:
+                    raise ValueError("omit_dates requires cost scenarios and validation dates")
+                request["model_budget"]["omit_dates"] = integer(
+                    policy["omit_dates"], 1, request["model_budget"]["validation_dates"] // 4, "omit_dates")
             if "overlap" in policy:
                 request["model_budget"]["overlap"] = overlap_policy(policy["overlap"])
                 if request["model_budget"]["overlap"]["min_dates"] > request["lookback"]:

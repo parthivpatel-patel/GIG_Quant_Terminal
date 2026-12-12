@@ -170,6 +170,13 @@ def test_three_fitted_cpu_models_replay_over_five_authored_names(tmp_path):
     if cases["state"] == "ABSTAIN":
         assert costed["rows"] == [] and not costed["usable_for_portfolio"]
     assert SignalWorkspace(root).replay({"signal_id": costed["signal_id"]}).to_dict()["data"] == costed
+    stable = SignalWorkspace(root).run({**request, "model_budget": {
+        **costed["request"]["model_budget"], "omit_dates": 2}}).to_dict()["data"]
+    stress = stable["model_budget"]["heldout"]["stability"]
+    assert len(stress["windows"]) == 7 and stress["retained_dates"] == 6
+    assert all(row["mean_ic_gain"] > 0 for row in stress["windows"])
+    assert stress["failed_windows"] == 7 and not stable["usable_for_portfolio"]
+    assert SignalWorkspace(root).replay({"signal_id": stable["signal_id"]}).to_dict()["data"] == stable
     for ceiling in (True, 0.5, 10000):
         bad = {"min_dates": 10, "max_mean_absolute_rank_bps": ceiling}
         with pytest.raises(ValueError):
