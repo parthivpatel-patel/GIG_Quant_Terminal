@@ -992,7 +992,7 @@
   workspaceActions["workspace-research-options-basket"] = "research-screen";
   examples["workspace-research-options-basket"] = { operation: "options-basket", structures_id: "0".repeat(64),
     basket_policy: { ranks: [1], max_units_each: 4, max_debit_usd: "3000", entry_fee_per_contract_usd: "0.65",
-      max_abs_vega_usd: "100", spot_shocks_bps: [-2000, 0, 2000] } };
+      max_abs_vega_usd: "100", max_expiry_loss_usd: "250", spot_shocks_bps: [-2000, 0, 2000] } };
   examples["workspace-research-options-structures"] = { operation: "options-structures", screen_id: "0".repeat(64), options_run_ids: ["0".repeat(64)], width_strikes: 1 };
   examples["workspace-research-monitor"] = { operation: "monitor", signal_ids: ["0".repeat(64), "1".repeat(64)], buy_threshold: .25, sell_threshold: -.25 };
   examples["workspace-research-enrich"] = { operation: "enrich-mentions", screen_id: "0".repeat(64), document_id: "0".repeat(64), nlp_profile: "v2" };
@@ -2110,6 +2110,14 @@
         entries.push(["Expiry allocation", b.selection + " · " + b.feasible_combinations + " of " + b.grid_size + " feasible"],
           ["Debit with entry fees", showUSD(b.debit_including_fees_usd)], ["Worst sampled P&L", showUSD(b.worst_sampled_pnl_usd)],
           ["Parallel vega", vega + " USD per point"]);
+        if (b.expiry_stress) {
+          const stress = b.expiry_stress;
+          entries.push(["All-price expiry floor", showUSD(stress.minimum_pnl_usd)],
+            ["Loss budget", showUSD(stress.loss_limit_usd) + " · " + stress.additional_rejections + " additional exclusions"],
+            ["Sample gap", showUSD(stress.sample_optimism_usd)], ["Payoff limits", stress.scope]);
+          if (b.selection !== "ABSTAIN") for (const point of stress.witness)
+            entries.push([point.underlying_id + " adverse expiry", "Spot " + showUSD(point.spot_usd) + " · P&L " + showUSD(point.pnl_usd)]);
+        }
         for (const row of b.allocation) entries.push(["Spread rank " + row.structure_rank, row.units + " units · One unit costs " +
           showUSD(row.one_unit_debit_usd) + " · Worst sampled P&L per unit " + showUSD(row.one_unit_worst_sampled_pnl_usd)]);
         for (const row of b.scenarios) entries.push([row.shock_bps / 100 + "% expiry move", showUSD(row.expiry_pnl_usd)]);

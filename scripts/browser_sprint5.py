@@ -177,6 +177,10 @@ def main():
                           basket["basis_structures_id"] == spreads["data"]["structures_id"] and
                           basket["basket"]["selection"] == "ABSTAIN" and basket["basket"]["grid_size"] == 5 and
                           "Worst sampled P&L" in page.locator("#analysis-summary").inner_text())
+                    stress = basket["basket"]["expiry_stress"]
+                    check("all-price expiry floor remains zero for a flat allocation",
+                          float(stress["minimum_pnl_usd"]) == 0 and stress["loss_limit_usd"] == "250"
+                          and "All-price expiry floor" in page.locator("#analysis-summary").inner_text())
                     check("comparison retains the rejected one-unit loss", "Worst sampled P&L per unit" in
                           page.locator("#analysis-summary").inner_text() and
                           float(basket["basket"]["allocation"][0]["one_unit_worst_sampled_pnl_usd"]) < 0)

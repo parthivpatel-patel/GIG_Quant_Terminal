@@ -15,10 +15,47 @@ def _usd(value):
     return _decimal(value, positive=False)
 
 
+def _expiry_grid(legs):
+    """Independent underlying prices, continuous nonnegative domain, flat upper tails."""
+    grid = {}
+    for symbol in sorted({leg[0] for leg in legs}):
+        indices = [i for i, leg in enumerate(legs) if leg[0] == symbol]
+        knots = {Decimal(0)}
+        for i in indices:
+            _, sign, buy, sell, mult, _ = legs[i]
+            if min(buy, sell) <= 0 or sign * (sell-buy) <= 0 or mult <= 0:
+                raise ValueError("positive strikes, multiplier and correct debit spread ordering required")
+            knots.update((buy, sell))
+        payoffs = []
+        for spot in sorted(knots):
+            contributions = []
+            for i in indices:
+                _, sign, buy, sell, mult, cost = legs[i]
+                intrinsic = max(0, sign*(spot-buy)) - max(0, sign*(spot-sell))
+                contributions.append((i, mult*intrinsic - cost))
+            payoffs.append((spot, contributions))
+        grid[symbol] = payoffs
+    return grid
+
+
+def _expiry_floor(grid, counts):
+    # Piecewise-linear between knots. Per-name minima are jointly attainable
+    # when spot can vary independently, including opposite moves.
+    floor = Decimal(0)
+    witness = []
+    for symbol, points in grid.items():
+        value, spot = min((sum((counts[i]*v for i, v in contributions), Decimal(0)), price)
+                          for price, contributions in points)
+        floor += value
+        witness.append({"underlying_id": symbol, "spot_usd": str(spot), "pnl_usd": str(value),
+                        "knots_checked": len(points)})
+    return floor, witness
+
+
 @_exact
 def allocate_verticals(rows, runs, policy):
     """Maximize the smallest named expiry P&L, including the zero-exposure alternative."""
-    if not isinstance(policy, dict) or set(policy) != {
+    if not isinstance(policy, dict) or set(policy) - {"max_expiry_loss_usd"} != {
         "ranks", "max_units_each", "max_debit_usd", "entry_fee_per_contract_usd", "max_abs_vega_usd", "spot_shocks_bps"
     }:
         raise ValueError("complete vertical budget and scenarios required")
@@ -38,6 +75,8 @@ def allocate_verticals(rows, runs, policy):
     budget = _usd(policy["max_debit_usd"])
     fee = _usd(policy["entry_fee_per_contract_usd"])
     vega_cap = _usd(policy["max_abs_vega_usd"])
+    cap_loss = _usd(policy["max_expiry_loss_usd"]) if "max_expiry_loss_usd" in policy else None
+    legs = []
     selected = [rows[i-1] for i in ranks]
     if len({r["expiry"] for r in selected}) != 1:
         raise ValueError("all candidates must share an expiry")
@@ -60,7 +99,10 @@ def allocate_verticals(rows, runs, policy):
         cost = mult * (Decimal(str(long["ask"])) - Decimal(str(short["bid"]))) + 2 * fee
         if cost <= 0:
             raise ValueError("positive debit required")
+        if row["structure"] not in {"DEBIT_CALL_VERTICAL", "DEBIT_PUT_VERTICAL"}:
+            raise ValueError("unsupported vertical payoff")
         sign = 1 if row["structure"] == "DEBIT_CALL_VERTICAL" else -1
+        legs.append((name, sign, Decimal(str(long["strike"])), Decimal(str(short["strike"])), mult, cost))
         outcomes = []
         for shock in shocks:
             terminal = Decimal(str(run["spot"])) * (10000 + shock) / 10000
@@ -71,6 +113,8 @@ def allocate_verticals(rows, runs, policy):
     def total(weights, values):
         return sum((q * v for q, v in zip(weights, values, strict=True)), Decimal(0))
 
+    grid = _expiry_grid(legs) if cap_loss is not None else {}
+    blocked = 0
     best = None
     feasible = 0
     for counts in itertools.product(range(cap + 1), repeat=len(ranks)):
@@ -79,6 +123,9 @@ def allocate_verticals(rows, runs, policy):
             continue
         vega = total(counts, (unit[1] for unit in units))
         if abs(vega) > vega_cap:
+            continue
+        if cap_loss is not None and _expiry_floor(grid, counts)[0] < -cap_loss:
+            blocked += 1
             continue
         feasible += 1
         pnl = [total(counts, (unit[2][j] for unit in units)) for j in range(len(shocks))]
@@ -96,7 +143,18 @@ def allocate_verticals(rows, runs, policy):
         sensitivities[name] = {key: math.fsum(q * row["modeled_greeks"][key] for q, row in
             zip(counts, selected, strict=True) if row["underlying_id"] == name)
             for key in ("delta", "gamma", "vega", "theta", "rho")}
-    return {"method": "BOUNDED_MAXIMIN_VERTICAL_GRID_V1", "expiry": selected[0]["expiry"],
+    extra = {}
+    if cap_loss is not None:
+        floor, witness = _expiry_floor(grid, counts)
+        if floor > score[0] or floor < -debit:
+            raise ValueError("expiry payoff envelope inconsistent with named shocks or debit")
+        extra["expiry_stress"] = {
+            "method": "INDEPENDENT_STRIKE_KNOTS_V1", "loss_limit_usd": str(cap_loss),
+            "minimum_pnl_usd": str(floor), "maximum_loss_usd": str(max(Decimal(0), -floor)),
+            "sample_optimism_usd": str(score[0] - floor), "additional_rejections": blocked, "witness": witness,
+            "scope": "Independent nonnegative expiry spots. Flat above final strikes. Both legs fully established. "
+                     "No protection against entry legging, early close or settlement failure."}
+    return {**extra, "method": "BOUNDED_MAXIMIN_VERTICAL_GRID_V1", "expiry": selected[0]["expiry"],
             "selection": "SCENARIO_ONLY" if any(counts) else "ABSTAIN",
             "grid_size": (cap+1)**len(ranks), "feasible_combinations": feasible,
             "allocation": allocation, "debit_including_fees_usd": str(debit), "entry_fees_usd": str(sum(counts)*2*fee),
