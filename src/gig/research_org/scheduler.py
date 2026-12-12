@@ -26,7 +26,9 @@ RUNNERS = {"cross_positioning": run_cross_positioning, "lagged_sign": run_seeded
            "treasury_reversal": run_followup, "ecb_risk": run_ecb_risk,
            "boc_volatility": run_boc_volatility, "equity_range": run_equity_range, "equity_volume": run_equity_volume,
            "emini_long_share": run_positioning, "wti_direction": run_energy_direction}
-RUNNER_BY_JOB = {job["job_id"]: job["runner"] for job in (*SEED, CANDIDATE, *(row.job() for row in investigations()))}
+_JOBS = (*SEED, CANDIDATE, *(row.job() for row in investigations()))
+RUNNER_BY_JOB = {job["job_id"]: job["runner"] for job in _JOBS}
+_HYPOTHESIS_BY_JOB = {job["job_id"]: job["hypothesis_id"] for job in _JOBS}
 MAX_ATTEMPTS = 3
 
 
@@ -100,7 +102,7 @@ def _tick_under_lease(ledger: ResearchLedger, owner: str) -> dict[str, Any]:
         payload["deduplicated"] = False
         return payload
     job_id, attempt = str(claimed["job_id"]), int(claimed["attempts"])
-    if not admit_claim(ledger, job_id):
+    if claimed["hypothesis_id"] != _HYPOTHESIS_BY_JOB.get(job_id) or not admit_claim(ledger, job_id):
         ledger.complete_job(job_id, "FAILED", "dataset admission or planned identity changed",
                             lease_owner=owner, attempt=attempt)
         payload = status(ledger)
@@ -124,7 +126,9 @@ def _tick_under_lease(ledger: ResearchLedger, owner: str) -> dict[str, Any]:
                            "error": "experiment failed"}
         payload["deduplicated"] = False
         return payload
-    if not isinstance(digest, str) or not admit_result(ledger, job_id, report, digest=digest):
+    if (not isinstance(digest, str) or not isinstance(report, dict)
+            or report.get("hypothesis_id") != claimed["hypothesis_id"]
+            or not admit_result(ledger, job_id, report, digest=digest)):
         ledger.complete_job(job_id, "FAILED", "result does not match approved dataset or research scope",
                             lease_owner=owner, attempt=attempt)
         payload = status(ledger)

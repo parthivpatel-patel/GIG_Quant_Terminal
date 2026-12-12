@@ -257,7 +257,13 @@ class ResearchLedger:
                 db.execute("BEGIN IMMEDIATE")
                 now = datetime.now(UTC).isoformat()
                 _require_claim(db, lease_owner, job_id, attempt, now)
-                last, deduplicated = _store_run(db, config_hash, report, encoded, now, reuse_existing=True)
+                # Check the exact bytes about to be stored under the same write
+                # lock as the lease, attempt and immutable result.
+                frozen = json.loads(encoded)
+                hypothesis = db.execute("SELECT hypothesis_id FROM jobs WHERE job_id=?", (job_id,)).fetchone()[0]
+                if not isinstance(frozen, dict) or frozen.get("hypothesis_id") != hypothesis:
+                    raise ResultConflict("research result differs from claimed hypothesis")
+                last, deduplicated = _store_run(db, config_hash, frozen, encoded, now, reuse_existing=True)
                 db.execute("UPDATE jobs SET status='DONE',error=NULL,updated_at=? WHERE job_id=?", (now, job_id))
                 db.execute("INSERT INTO audit(at,actor,action,detail) VALUES (?,?,?,?)",
                            (now, actor, "deduplicate" if deduplicated else "run", job_id))

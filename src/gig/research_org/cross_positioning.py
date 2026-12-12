@@ -87,9 +87,14 @@ def challenge(scored):
     """Rebuild labels from original provider fields with integer cross-products and rational counts."""
     x, sign = _raw(equity, "lev_money_positions", "")
     y, target = _raw(oil, "m_money_positions", "_all")
-    if len(scored) != 36:
+    if not isinstance(scored, list) or len(scored) != 36:
         return False
     for i, row in enumerate(scored, 16):
+        if (not isinstance(row, dict) or set(row) != {"feature_report_id", "target_report_id", "feature_date",
+                "target_date", "training_end", "driver_rise", "outcome_rise", "matches", "probability",
+                "baseline_probability", "brier", "baseline_brier"}
+                or any(type(row[key]) is not int for key in ("driver_rise", "outcome_rise", "matches"))):
+            return False
         last = 14 + 12*((i-16)//12)
         past = list(range(2, last+1))
         selected = [j for j in past if sign[j-1] == sign[i-1]]
@@ -102,7 +107,9 @@ def challenge(scored):
             return False
         for group, key in ((past, "baseline_"), (selected, "")):
             p = Fraction(1 + 2*sum(target[j] for j in group), 2 + 2*len(group))
-            if (row[key+"probability"] != float(p) or not isfinite(row[key+"brier"])
+            if (type(row[key+"probability"]) is not float or type(row[key+"brier"]) is not float
+                    or row[key+"probability"] != float(p) or not isfinite(row[key+"brier"])
+                    or row[key+"brier"] != (float(p)-target[i])**2
                     or abs(row[key+"brier"] - float((p-target[i])**2)) > 1e-15):
                 return False
     return True
@@ -113,6 +120,23 @@ def run_cross_positioning():
     scored = _scores(x, y)
     if not challenge(scored):
         raise ValueError("paired CFTC reconstruction failed")
+    return _report(sources, identity, x, scored)
+
+
+def verify_result(digest, report):
+    """Recheck the persisted candidate without refitting or trusting reported aggregates."""
+    try:
+        scored = report["metrics"]["prediction_rows"]
+        if not challenge(scored):
+            return False
+        sources, identity, x, _ = _inputs()
+        key, expected = _report(sources, identity, x, scored)
+        return digest == key and expected == report
+    except (KeyError, TypeError, ValueError, OSError, OverflowError):
+        return False
+
+
+def _report(sources, identity, x, scored):
     differences = [r["brier"] - r["baseline_brier"] for r in scored]
     interval = stationary_bootstrap(differences, mean_block=4, replications=512, seed=922)["mean_interval"]
     blocks = [sum(differences[j:j+6]) for j in range(0, 36, 6)]
