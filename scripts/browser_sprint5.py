@@ -275,12 +275,19 @@ def main():
                           and inspection["recovery_status"] == "NO_PENDING_MARKER" and inspection["committed_ticks"] == 1
                           and inspection["oms_effects_reconciled"] is False and inspection["writer_liveness"] == "UNKNOWN")
                     check("execution recovery summary labels uncertainty", "Worker liveness" in page.locator("#analysis-summary").inner_text())
+                    check("recovery does not equate local results with reconciled effects",
+                          inspection["local_candidate"] is None and "cannot release the execution fence" in page.locator("#analysis-summary").inner_text())
                     page.locator("#analysis-summary").screenshot(path=str(output / "schedule-recovery.png"))
                     outcome = action("schedule-outcome", "research-strategy", change={
                         "outcome_dataset_id": dataset["data"]["dataset_id"], "now": dataset["data"]["as_of"]})["data"]
                     check("saved watch decision scored on a later panel", outcome["schedule_id"] == plan["data"]["schedule_id"]
                           and outcome["tick_id"] == tick["data"]["tick_id"] and outcome["dataset_id"] == early["data"]["dataset_id"]
                           and outcome["metrics"]["observed_paths"] > 0 and outcome["trading_approved"] is False)
+                    check("the path view distinguishes frozen marks from intrabar evidence",
+                          outcome["mark_method"] == "FROZEN_RAW_ENTRY_V2"
+                          and "Original entry mark to raw close" in page.locator("#analysis-summary").inner_text()
+                          and "intrabar path unknown" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "exit-marks.png"))
                     replay = action("schedule-outcome-replay", "research-strategy")["data"]
                     check("immutable schedule outcome replays by identity", replay == outcome)
                     check("review shows completed and incomplete paths", "Completed paths" in page.locator("#analysis-summary").inner_text()
