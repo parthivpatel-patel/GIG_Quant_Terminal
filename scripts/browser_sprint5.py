@@ -299,6 +299,16 @@ def main():
                           and f'{costs["covered_entry"]} of {costs["total_entry"]}' in page.locator("#analysis-summary").inner_text()
                           and "25 bps per side" in page.locator("#analysis-summary").inner_text())
                     page.locator("#analysis-summary").screenshot(path=str(output / "scheduled-outcomes.png"))
+                    factors = action("research-factor-attribution", "research-strategy", change={
+                        "size_id": outcome["size_id"], "horizon_bars": 3, "n_factors": 1,
+                        "outcome_dataset_id": dataset["data"]["dataset_id"], "now": dataset["data"]["as_of"]})["data"]
+                    check("fixed-unit path attribution identifies the saved lots and the unchanged decision panel",
+                          factors["dataset_id"] == early["data"]["dataset_id"] and len(factors["path"]) == 3
+                          and "no daily rebalance" in page.locator("#analysis-summary").inner_text()
+                          and "Frozen raw entry" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "sized-attribution.png"))
+                    check("attribution replays the same systematic and specific contributions",
+                          action("factor-attribution-replay", "research-strategy")["data"] == factors)
                     check("no JavaScript exceptions", not errors, errors)
                     browser.close()
             except Exception as exc:

@@ -74,3 +74,28 @@ def test_persisted_late_entry_correction_does_not_rewrite_exits_or_two_sided_cos
     assert all(row["outcome"] == "HORIZON" for row in after["rows"])
     assert path_costs(book, before, [0, 10]) == path_costs(book, after, [0, 10])
     assert restarted.replay_exit_eval({"exit_eval_id": before["exit_eval_id"]}).to_dict()["data"] == before
+    params = {"size_id": book["size_id"], "now": request["as_of"], "n_factors": 1,
+              "min_obs": 40, "lookback": 40, "horizon_bars": 3}
+    left, right = [restarted.factor_attribution({
+        **params, "outcome_dataset_id": panel["dataset_id"]
+    }).to_dict()["data"] for panel in (final, updated)]
+    assert left["path"] == right["path"] and len(right["path"]) == 3
+    gross = Decimal(path_costs(book, after, [0])["gross_change"])
+    totals = right["metrics"]
+    assert totals["cumulative_total"] == pytest.approx(float(gross / Decimal("100000")), abs=1e-14)
+    assert totals["cumulative_systematic"] + totals["cumulative_specific"] == pytest.approx(totals["cumulative_total"])
+    for row in book["rows"]:
+        signed = Decimal(row["quantity"]) * Decimal(row["reference_price"]) * (1 if row["side"] == "buy" else -1)
+        assert right["weights"][row["instrument_id"]] == float(signed / Decimal("100000"))
+    assert restarted.replay_factor_attribution({"attribution_id": right["attribution_id"]}).to_dict()["data"] == right
+
+
+@pytest.mark.parametrize("field,value", [
+    ("horizon_bars", True), ("n_factors", 1.8), ("min_obs", "40"),
+    ("lookback", 45.5), ("shrinkage", False), ("annualization", 252.5),
+])
+def test_attribution_rejects_coerced_parameters_before_access(tmp_path, field, value):
+    with pytest.raises(ValueError, match=field):
+        ResearchStrategyWorkspace(tmp_path).factor_attribution({
+            "size_id": "0" * 64, "horizon_bars": 3, "now": "2026-01-01T00:00:00Z", field: value,
+        })

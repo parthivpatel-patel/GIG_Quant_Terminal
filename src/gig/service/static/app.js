@@ -1809,6 +1809,19 @@
         + "% · " + row.observations + " scored dates"]);
       for (const row of data.rows.slice(0, 12)) entries.push([row.instrument_id, "vote dispersion " + row.weighted_rank_dispersion.toFixed(3)]);
     }
+    if (data.attribution_id && data.attribution_basis === "SIZED_LOTS_ON_INITIAL_CAPITAL_V2") {
+      const pct = value => Number.isFinite(value) ? (100 * value).toFixed(5) + "%" : "Unavailable";
+      const m = data.metrics;
+      entries.push(["Attribution basis", "Sized lots on initial capital · no daily rebalance"],
+        ["Mark convention", data.mark_method === "FROZEN_RAW_ENTRY_V2" ? "Frozen raw entry" : "Chained adjusted returns"],
+        ["Path coverage", m.outcome_status + " · " + m.bars_observed + "/" + m.horizon_bars + " bars"],
+        ["Gross contribution", pct(m.cumulative_total)], ["Systematic", pct(m.cumulative_systematic)],
+        ["Specific", pct(m.cumulative_specific)]);
+      for (const [name, value] of Object.entries(m.factor_cumulative || {})) entries.push([name, pct(value)]);
+      for (const bar of data.path.slice(-10)) entries.push([bar.timestamp, pct(bar.portfolio_return)
+        + " · systematic " + pct(bar.systematic_return) + " · specific " + pct(bar.specific_return)]);
+      entries.push(["Scope", "Research contribution before fees and borrowing costs. No execution evidence."]);
+    }
     if (data.outcome_id && data.barriers && Array.isArray(data.rows)) {
       entries.push(["Decision clock", data.decision_as_of], ["Outcome cutoff", data.as_of],
         ["Completed paths", data.metrics.observed_paths], ["Incomplete paths", data.metrics.PARTIAL_PATH],

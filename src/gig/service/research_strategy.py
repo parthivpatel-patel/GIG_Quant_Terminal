@@ -19,7 +19,7 @@ import numpy as np
 import pandas as pd
 
 from gig.artifacts import write_immutable
-from gig.checks import integer
+from gig.checks import integer, number
 from gig.data.validated import PointInTimeStore
 from gig.research.exit_paths import close_path
 from gig.research.model_pipeline import sha256
@@ -3772,24 +3772,12 @@ class ResearchStrategyWorkspace:
         fields = _fields(payload, {"size_id", "now", "horizon_bars", "outcome_dataset_id", "n_factors", "min_obs",
                                    "lookback", "shrinkage", "annualization"},
                          {"size_id", "now", "horizon_bars"})
-        horizon = int(fields["horizon_bars"])
-        if not 1 <= horizon <= 252:
-            raise ValueError("horizon_bars must lie between 1 and 252")
-        n_factors = int(fields.get("n_factors", 3))
-        if not 1 <= n_factors <= 8:
-            raise ValueError("n_factors must lie between 1 and 8")
-        min_obs = int(fields.get("min_obs", 40))
-        if not 20 <= min_obs <= 252:
-            raise ValueError("min_obs must lie between 20 and 252")
-        lookback = int(fields.get("lookback", min(63, min_obs)))
-        if not 5 <= lookback <= 252:
-            raise ValueError("lookback must lie between 5 and 252")
-        shrinkage = float(fields.get("shrinkage", 0.15))
-        if not 0.0 <= shrinkage <= 1.0:
-            raise ValueError("shrinkage must lie between 0 and 1")
-        annualization = int(fields.get("annualization", 252))
-        if annualization < 1:
-            raise ValueError("annualization must be a positive integer")
+        horizon = integer(fields["horizon_bars"], "horizon_bars", 1, 252)
+        n_factors = integer(fields.get("n_factors", 3), "n_factors", 1, 8)
+        min_obs = integer(fields.get("min_obs", 40), "min_obs", 20, 252)
+        lookback = integer(fields.get("lookback", min(63, min_obs)), "lookback", 5, 252)
+        shrinkage = number(fields.get("shrinkage", 0.15), "shrinkage", low=0, high=1)
+        annualization = integer(fields.get("annualization", 252), "annualization", 1, 1000000)
         try:
             sized = self.load_size(fields["size_id"])
             datasets = PersistedDatasetWorkspace(self.base_dir)
@@ -3809,8 +3797,8 @@ class ResearchStrategyWorkspace:
             raise ValueError("sized portfolio_notional must be positive")
         weights = pd.Series({
             row["instrument_id"]: float(
-                Decimal(row["target_notional"]) * (Decimal(1) if row["side"] == "buy" else Decimal(-1))
-                / portfolio)
+                (Fraction(row["quantity"]) * Fraction(row["reference_price"]) * (1 if row["side"] == "buy" else -1))
+                / Fraction(portfolio))
             for row in sized["rows"]
         }, dtype=float)
         if weights.empty or float(weights.abs().sum()) <= 0:
@@ -3840,18 +3828,22 @@ class ResearchStrategyWorkspace:
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
                                   classification="UNAVAILABLE", scope="workspace.research-strategy",
                                   error=public_error("DATA_UNAVAILABLE"))
-        outcomes = pd.DataFrame(outcome["panel_rows"]).pivot(index="timestamp", columns="instrument_id", values="return_1")
+        raw = dataset["request"]["adjustment"] == "RAW"
+        outcome_rows = pd.DataFrame(outcome["panel_rows"])
+        closes = outcome_rows.pivot(index="timestamp", columns="instrument_id", values="raw_close")
+        closes.index = pd.to_datetime(closes.index, utc=True)
+        closes = closes.reindex(columns=symbols)
+        entry = {r["instrument_id"]: float(r["reference_price"]) for r in sized["rows"]}
+        previous = np.array([entry[name] for name in symbols])
+        outcomes = outcome_rows.pivot(index="timestamp", columns="instrument_id", values="return_1")
         outcomes.index = pd.to_datetime(outcomes.index, utc=True)
         forward = outcomes.loc[(outcomes.index > decision) & (outcomes.index <= at)].sort_index().reindex(columns=symbols).head(horizon)
-        b = model.exposures.reindex(index=symbols).fillna(0.0).to_numpy(dtype=float)
-        w = weights.reindex(symbols).fillna(0.0).to_numpy(dtype=float)
-        # OLS factor scores per bar: f = (B'B)^{-1} B' r for held names.
-        gram = b.T @ b
-        try:
-            gram_inv = np.linalg.inv(gram)
-        except np.linalg.LinAlgError:
-            gram_inv = np.linalg.pinv(gram)
-        book_loadings = b.T @ w  # k,
+        b = model.exposures.reindex(index=symbols).to_numpy(dtype=float)
+        w = weights.reindex(symbols).to_numpy(dtype=float)
+        if not np.isfinite(b).all() or not np.isfinite(w).all():
+            raise ValueError("incomplete attribution exposures")
+        projection = np.linalg.pinv(b)
+        marked_weights = w.copy()
         path_rows: list[dict[str, Any]] = []
         cum_total = 0.0
         cum_systematic = 0.0
@@ -3862,8 +3854,18 @@ class ResearchStrategyWorkspace:
             r = row.to_numpy(dtype=float)
             if not np.isfinite(r).all():
                 break
-            total = float(w @ r)
-            scores = gram_inv @ (b.T @ r)
+            if raw:
+                current = closes.loc[stamp].to_numpy(dtype=float)
+                if not np.isfinite(current).all() or (current <= 0).any():
+                    break
+                r = current / previous - 1
+                previous = current
+            # Contribution is in units of initial capital. Exposures drift
+            # with the fixed quantities, with no implicit daily rebalance.
+            total = float(marked_weights @ r)
+            scores = projection @ r
+            book_loadings = b.T @ marked_weights
+            marked_weights *= 1 + r
             factor_parts = {
                 name: float(book_loadings[index] * scores[index])
                 for index, name in enumerate(factor_names)
@@ -3889,6 +3891,8 @@ class ResearchStrategyWorkspace:
         decomposition = model.decompose(weights)
         body = {
             "schema_version": FACTOR_ATTRIBUTION,
+            "attribution_basis": "SIZED_LOTS_ON_INITIAL_CAPITAL_V2",
+            "mark_method": "FROZEN_RAW_ENTRY_V2" if raw else "CHAINED_ADJUSTED_RETURNS_V2",
             "as_of": at.isoformat(),
             "dataset_id": sized["dataset_id"],
             "outcome_dataset_id": outcome["dataset_id"],
@@ -3932,7 +3936,8 @@ class ResearchStrategyWorkspace:
                 "trading_approved": False,
             },
             "notes": [
-                "Factor attribution walks forward returns after the size decision clock.",
+                "Attribution starts from whole sized lots at saved marks. Exposure drifts with prices without daily rebalancing.",
+                "Contributions use initial research capital and exclude fees, financing and borrow.",
                 "Systematic path PnL uses OLS factor scores on Σ = BB′ + D exposures fitted before the decision.",
                 "Specific path PnL is the residual portfolio return; not a licensed Barra/Axioma attribution.",
                 "No broker P&L, OMS prepare, or trading approval is established.",
