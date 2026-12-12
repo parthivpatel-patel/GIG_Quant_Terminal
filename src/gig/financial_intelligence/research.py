@@ -515,6 +515,10 @@ def replay(corpus: FinancialCorpus, record_id: str) -> dict[str, Any]:
     again: dict[str, Any] | None
     if operation == "statements":
         again = statements(corpus, saved["document_id"], _legacy=legacy)
+    elif operation == "supply-claims":
+        from gig.financial_intelligence.relationships import supply_claims
+
+        again = supply_claims(corpus, saved["document_ids"], saved["as_of"], replay=True)
     elif operation == "xbrl-instance":
         from gig.financial_intelligence.xbrl import instance
 
