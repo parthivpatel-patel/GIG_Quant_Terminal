@@ -91,6 +91,11 @@ class _ScheduledRequest(dict[str, Any]):
 def _verify_dispatch(plan: dict, started: dict, result: dict) -> None:
     if started.get("version") == "bound-attempt-v3":
         expected = _ScheduledRequest(plan, started).evidence()
+        if "ensemble_sha256" in plan:
+            discovery = result.get("discovery") or {}
+            proof = {"dataset_id": result.get("dataset_id"), "run_ids": discovery.get("run_ids")}
+            if discovery.get("operation") != "from-runs" or _hash(proof) != plan["ensemble_sha256"]:
+                raise ValueError("schedule result differs from pinned model runs or dataset")
         if (dumps(result.get("schedule_dispatch")) != dumps(expected)
                 or result.get("trading_approved") is not False or result.get("broker_connected", False) is not False):
             raise ValueError("schedule result differs from original dispatch")
@@ -1214,11 +1219,19 @@ class ResearchStrategyWorkspace:
                 "Optional min_ic_ir / min_ic_half_life_steps soft-stop or invalidate when signal diagnostics decay.",
                 "No background worker, broker path, or trading approval is established.",
             ],
-        }        # Pin a stable dataset identity when the template carries one.
-        if isinstance(request.get("dataset_id"), str):
+        }
+        # Canonical model order and panel identity are fixed before creating a schedule.
+        if "run_ids" in request:
+            if action != "cycle" or {"dataset_id", "pair_run_id", "signal_ids"}.intersection(request):
+                raise ValueError("scheduled models require a cycle with one discovery source")
+            keys = {"run_ids", "lookback", "min_ic_observations", "model_budget"}
+            query = {key: request[key] for key in keys if key in request}
+            resolved, _, dataset = self.screens.signals.resolve_ensemble({**query, "now": origin.isoformat()})
+            body["dataset_id"] = dataset["dataset_id"]
+            body["request"] = {**request, "run_ids": resolved["run_ids"]}
+            body["ensemble_sha256"] = _hash({"dataset_id": body["dataset_id"], "run_ids": resolved["run_ids"]})
+        elif isinstance(request.get("dataset_id"), str):
             body["dataset_id"] = sha256(request["dataset_id"])
-        elif isinstance(request.get("run_ids"), list) and request["run_ids"]:
-            body["dataset_id"] = sha256("|".join(sorted(sha256(i) for i in request["run_ids"])))
         elif isinstance(request.get("signal_ids"), list) and request["signal_ids"]:
             body["dataset_id"] = _hash(sorted(sha256(i) for i in request["signal_ids"]))
         else:

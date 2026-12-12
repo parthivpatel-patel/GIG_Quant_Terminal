@@ -126,6 +126,7 @@
   workspaceActions["workspace-schedule-outcome-replay"] = "research-strategy";
   workspaceActions["workspace-schedule-recovery"] = "research-strategy";
   workspaceActions["workspace-schedule-outcome"] = "research-strategy";
+  workspaceActions["workspace-ensemble-schedule"] = "research-strategy";
   workspaceActions["workspace-model-overlap"] = "research-signals";
   workspaceActions["workspace-model-trials"] = "research-signals";
   workspaceActions["workspace-model-budget"] = "research-signals";
@@ -1000,6 +1001,11 @@
   examples["workspace-research-size"] = { operation: "size", screen_id: "0".repeat(64), now: pipelineStamp(79), portfolio_notional: "100000", max_name_notional: "25000", lot_size: 1, max_age_seconds: 86400, target_volatility: "0.15", max_expected_shortfall: "0.05", max_adv_participation: "0.1", adv_lookback_bars: 20, previous_size_id: "0".repeat(64), max_size_turnover: "0.2", annualization: 252 , findings_id: "0".repeat(64), calculator_record_id: "0".repeat(64) };
   examples["workspace-research-cycle"] = { ...examples["workspace-allocate-screen"], operation: "cycle", run_ids: ["0".repeat(64)], lookback: 20, min_ic_observations: 5, buy_threshold: .25, sell_threshold: -.25, portfolio_notional: "100000", max_name_notional: "25000", vol_scale: "1", estimate_cost: true, spread_bps: "4", impact_eta: "0.10", adv_lookback_bars: 20, fill: true };
   delete examples["workspace-research-cycle"].screen_id;
+  const scheduledModels = { ...examples["workspace-research-cycle"], ...examples["workspace-model-budget"], fill: false };
+  delete scheduledModels.operation;
+  delete scheduledModels.now;
+  examples["workspace-ensemble-schedule"] = { operation: "schedule", action: "cycle", now: pipelineStamp(79),
+    cadence_seconds: 3600, max_ticks: 1, request: scheduledModels };
   examples["workspace-strategy-replay"] = { operation: "replay", strategy_id: "0".repeat(64) };
   examples["workspace-size-replay"] = { operation: "size-replay", size_id: "0".repeat(64) };
   examples["workspace-cycle-replay"] = { operation: "cycle-replay", cycle_id: "0".repeat(64) };
@@ -1172,6 +1178,7 @@
     if (kind === "workspace-pairs-research" && workflowReferences.dataset_id) example.dataset_id = workflowReferences.dataset_id;
     if (kind === "workspace-pairs-replay" && workflowReferences.pair_run_id) example.run_id = workflowReferences.pair_run_id;
     if (kind === "workspace-options-replay" && workflowReferences.options_run_id) example.run_id = workflowReferences.options_run_id;
+    if (kind === "workspace-ensemble-schedule") example.request.run_ids = [...nominatedRuns.values()];
     if (["workspace-model-budget", "workspace-model-trials", "workspace-model-overlap"].includes(kind)) example.run_ids = [...nominatedRuns.values()];
     if (kind === "workspace-research-signals" && workflowReferences.run_id) example.run_ids = [workflowReferences.run_id];
     if (kind === "workspace-signals-replay" && workflowReferences.signal_id) example.signal_id = workflowReferences.signal_id;
@@ -1368,6 +1375,7 @@
       "workspace-cycle-replay": "Reload a saved research opportunity cycle by identity. Replay does not approve trading.",
       "workspace-research-watch": "Explicit watch pass: monitor successive saved signals, optional FI enrich, size the latest screen, optionally scan options. Not a live subscription; broker stays off.",
       "workspace-watch-replay": "Reload a saved research watch pass by identity. Replay does not approve trading.",
+      "workspace-ensemble-schedule": "Pin nominated saved model runs and their shared panel. Check the clock and weight budget. One explicit offline tick is required. The default requests no fills.",
       "workspace-model-overlap": "Require dissimilar ranks across shared earlier dates. At least three names per date are needed. Missing evidence blocks that pairing. A limit of 8000 means a mean absolute rank correlation of 0.80.",
       "workspace-model-trials": "Enter the full trial count, including discarded candidates. This approximate two-sided Newey–West IC test requires at least 20 dates with three or more names. It does not control repeated monitoring.",
       "workspace-model-budget": "Nominate one saved forecasting or ranking run per estimator from a common dataset. A positive prior rank IC and the requested evidence gates determine eligibility. Rank dispersion measures disagreement. Trading approval stays disabled.",
@@ -1770,6 +1778,14 @@
         entries.push(["Shock · held / working loss", path.points.map(p =>
           (p.fraction * 100).toFixed(1) + "% · " + dollars.format(p.current_loss_usd) + " / " + dollars.format(p.working_loss_usd)).join("\n")]);
       }
+    }
+    if (data.ensemble_sha256 && data.request?.run_ids) {
+      entries.push(["Scheduled ensemble", data.request.run_ids.length + " pinned runs"],
+        ["Admitted panel", data.dataset_id], ["Decision clock", data.as_of],
+        ["Model binding", data.ensemble_sha256], ["Offline fill request", data.request.fill ? "Requested on explicit tick" : "Disabled"],
+        ["Tick limit", data.max_ticks]);
+      data.request.run_ids.forEach((id, index) => entries.push(["Saved run " + (index + 1), id]));
+      entries.push(["Eligibility", "Rechecked at dispatch. A saved plan grants no trading approval."]);
     }
     if (data.selection?.policy === "PERSISTENT_ROUND_ROBIN_V1") {
       const round = data.selection;

@@ -258,6 +258,13 @@ def main():
                     page.locator("#analysis-summary").screenshot(path=str(output / "rank-overlap.png"))
                     check("overlap abstention replays from the same pinned models",
                           action("signals-replay")["data"] == dissimilar)
+                    pinned = action("ensemble-schedule", "research-strategy")["data"]
+                    check("ensemble schedule pins saved estimators and panel without requesting fills",
+                          pinned["request"]["run_ids"] == sorted(budget["run_ids"]) and
+                          pinned["dataset_id"] == dataset["data"]["dataset_id"] and not pinned["request"]["fill"]
+                          and pinned["ticks_completed"] == 0 and not pinned["trading_approved"]
+                          and pinned["ensemble_sha256"] in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "ensemble-binding.png"))
                     # A later dataset is reserved for scoring the previously saved decision.
                     decision = "2026-11-02T15:35:00Z"
                     early = action("research-dataset", change={"end": decision, "as_of": decision})
