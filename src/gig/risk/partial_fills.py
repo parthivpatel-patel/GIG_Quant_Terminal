@@ -26,6 +26,18 @@ def fill_policy(value):
     }
 
 
+def inherit_fill_policy(factor, explicit=None):
+    """A saved PCA budget follows the book through lot rounding and partial fills."""
+    inherited = fill_policy({"max_annual_vol": float(factor["max_ex_ante_vol"]),
+        **{k: factor[k] for k in ("n_factors", "min_obs", "shrinkage") if k in factor}})
+    if explicit is not None:
+        nested = fill_policy(explicit)
+        if any(nested[k] != inherited[k] for k in ("n_factors", "min_obs", "shrinkage")):
+            raise ValueError("conflicting partial-fill model settings")
+        inherited["max_annual_vol"] = min(inherited["max_annual_vol"], nested["max_annual_vol"])
+    return inherited
+
+
 def envelope(model: RiskModel, before, after, annualization: int) -> dict:
     clock = integer(annualization, "annualization", 1, 525600)
     names = list(model.exposures.index)
