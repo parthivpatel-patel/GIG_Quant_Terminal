@@ -51,7 +51,7 @@ def test_new_equity_research_http_approval_restart_and_saved_replay(tmp_path):
         app = create_app(state_dir=root)
         async with app.router.lifespan_context(app), httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url='http://test') as client:
             before = (await client.get('/api/v1/research-org/director')).json()['data']
-            assert before['version'] == 3 and before['template_count'] == 7
+            assert before['version'] == 3 and before['template_count'] == 8
             equity = [row for row in before['objectives'] if row['dataset_id'] == 'uci-dow-jones-weekly-2011']
             assert len(equity) == 2
             for obj in equity:
