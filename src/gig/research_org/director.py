@@ -12,6 +12,7 @@ from contextlib import closing
 from datetime import UTC, datetime
 from typing import Any
 
+from gig.research.experiment import config_hash
 from gig.research_org.ledger import ResearchLedger
 from gig.research_org.roles import ROLES
 from gig.research_org.template_catalog import (
@@ -221,21 +222,71 @@ def admit_claim(ledger: ResearchLedger, job_id: str) -> bool:
     return current is not None and (stored == current or (stored is None and template.objective_id == OBJECTIVE_ID))
 
 
-def admit_result(ledger: ResearchLedger, job_id: str, report: dict[str, Any]) -> bool:
+def _verified_report(template: ResearchTemplate, dataset: dict[str, Any], digest: str, report: dict[str, Any]) -> bool:
+    """Bind both ledger identities to the completed, non-tradable registered study."""
+    if not isinstance(report, dict):
+        return False
+    config = report.get("configuration")
+    claimed = report.get("dataset")
+    skeptic = report.get("skeptic")
+    roles = report.get("role_outputs")
+    if not (isinstance(config, dict) and isinstance(claimed, dict)
+            and isinstance(skeptic, dict) and isinstance(roles, dict)):
+        return False
+    checks = skeptic.get("checks")
+    role = roles.get("skeptic")
+    if (not isinstance(checks, dict) or not checks or not all(value is True for value in checks.values())
+            or not isinstance(role, dict) or role.get("state") != "COMPLETED"
+            or skeptic.get("verdict") not in ("NEGATIVE", "INCONCLUSIVE")
+            or report.get("verdict") != skeptic["verdict"]):
+        return False
+    if (any(type(report.get(k)) is not int or report[k] != 0 for k in ("orders_submitted", "models_promoted"))
+            or any(report.get(k, False) is not False for k in (
+                "trading_approved", "trading_authorized", "broker_connected", "point_in_time_backtest_eligible",
+                "funded_allocation_eligible"))
+            or report.get("economic_claim") != "NONE" or report.get("allocation_eligibility") != "UNAVAILABLE"
+            or report.get("total_return") is not None or report.get("sharpe_after_cost") is not None):
+        return False
+    version = config.get("method_version", config.get("version"))
+    source_key = "fixture_sha256" if template.runner in ("equity_volume", "equity_range", "ecb_risk", "boc_volatility") else (
+        "sha256" if template.runner == "treasury_reversal" else "source_sha256")
+    if (dataset.get("state") != "AVAILABLE" or not dataset.get("sha256")
+            or claimed.get("id") != template.dataset_id or config.get("dataset") != template.dataset_id
+            or claimed.get("sha256") != dataset["sha256"] or config.get(source_key) != dataset["sha256"]
+            or report.get("classification") != dataset.get("classification", "HISTORICAL")
+            or report.get("hypothesis_id") != template.hypothesis_id or config.get("hypothesis_id") != template.hypothesis_id
+            or report.get("strategy") != template.module or type(version) is not int or version != template.method_version
+            or type(report.get("experiment_version")) is not int or report["experiment_version"] != version):
+        return False
+    try:
+        # The original Treasury report used default JSON separators. Preserve
+        # existing digests without accepting multiple encodings per runner.
+        separators = None if template.runner == "treasury_reversal" else (",", ":")
+        body = {k: v for k, v in report.items() if k != "result_hash"}
+        wire = json.dumps(body, sort_keys=True, separators=separators, allow_nan=False)
+        return (digest == config_hash(config)
+                and hashlib.sha256(wire.encode()).hexdigest() == report.get("result_hash")
+                and json.dumps(role.get("output"), sort_keys=True) == json.dumps(skeptic, sort_keys=True))
+    except (TypeError, ValueError, OverflowError, RecursionError):
+        return False
+
+
+def admit_result(ledger: ResearchLedger, job_id: str, report: dict[str, Any], *, digest: str | None = None) -> bool:
     """A completed run must still match the approved source and safe output scope."""
     template = next((row for row in investigations() if row.job_id == job_id), None)
     if template is None:
-        return True
-    if not admit_claim(ledger, job_id):
-        return False
-    dataset = dataset_readiness(template.dataset_id)
-    claimed_dataset = report.get("dataset")
-    return (isinstance(claimed_dataset, dict)
-            and claimed_dataset.get("id") == template.dataset_id
-            and claimed_dataset.get("sha256") == dataset.get("sha256")
-            and report.get("hypothesis_id") == template.hypothesis_id
-            and report.get("economic_claim") == "NONE"
-            and report.get("orders_submitted") == 0 and report.get("models_promoted") == 0)
+        return True  # The scheduler separately allowlists the three original seed jobs.
+    if digest is None:
+        # Existing inspection callers pass only the saved report. Derive the
+        # key and require the actual stored record rather than trusting input.
+        if not isinstance(report, dict) or not isinstance(report.get("configuration"), dict):
+            return False
+        digest = config_hash(report["configuration"])
+        saved = ledger.find(digest)
+        if saved is None or saved["report"] != report:
+            return False
+    return admit_claim(ledger, job_id) and _verified_report(
+        template, dataset_readiness(template.dataset_id), digest, report)
 
 
 def _roles(reports: list[dict[str, Any]], planned: bool) -> list[dict[str, Any]]:
