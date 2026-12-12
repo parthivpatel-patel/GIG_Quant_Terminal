@@ -977,7 +977,8 @@
   examples["workspace-model-budget"] = { run_ids: [], now: pipelineStamp(79), lookback: 20, min_ic_observations: 5,
     model_budget: { max_model_weight_bps: 6000, min_active_models: 2 } };
   examples["workspace-model-holdout"] = { ...examples["workspace-model-budget"], lookback: 40,
-    model_budget: { ...examples["workspace-model-budget"].model_budget, validation_dates: 8, omit_dates: 2, one_way_cost_bps: [0, 5, 25, 100] } };
+    model_budget: { ...examples["workspace-model-budget"].model_budget, validation_dates: 8, omit_dates: 2,
+      entry_capacity: {gross_usd: 10000, prior_bars: 10, participation_bps: 100}, one_way_cost_bps: [0, 5, 25, 100] } };
   examples["workspace-model-overlap"] = { ...examples["workspace-model-budget"],
     model_budget: { ...examples["workspace-model-budget"].model_budget, overlap: { min_dates: 10, max_mean_absolute_rank_bps: 8000 } } };
   examples["workspace-model-trials"] = { ...examples["workspace-model-budget"], lookback: 60,
@@ -1950,6 +1951,19 @@
           for (const scenario of rounds.scenarios) entries.push([scenario.one_way_bps + " bps each way",
             number(100 * scenario.frozen_net) + "% frozen · " + number(100 * scenario.equal_net) +
             "% equal · " + (scenario.beats_flat_and_equal ? "Above both" : "Abstain")]);
+        }
+        const capacity = held.entry_capacity;
+        if (capacity) {
+          const policy = capacity.policy;
+          entries.push(["Matched entry capacity", capacity.state + " · " + policy.participation_bps + " bps of median turnover over " + policy.prior_bars + " prior bars"],
+            ["Gross USD · requested / ceiling", policy.gross_usd + " / " + (capacity.max_matched_gross_usd ?? "Unknown")],
+            ["Capacity scope", capacity.scope]);
+          if (capacity.reason) entries.push(["Capacity constraint", capacity.reason.replaceAll("_", " ")]);
+          if (capacity.binding_at) {
+            const row = capacity.windows.find(w => w.timestamp === capacity.binding_at)[capacity.binding_book];
+            entries.push(["Binding entry", row.binding_instrument + " · " + row.side + " · " + capacity.binding_book + " · " + capacity.binding_at],
+              ["Prior bars SHA-256", row.prior_bars_sha256]);
+          }
         }
         const stability = held.stability;
         if (stability) {

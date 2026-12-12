@@ -166,3 +166,74 @@ def test_omit_policy_bounded_before_loading_models(tmp_path, bad):
     request["model_budget"]["omit_dates"] = 1
     with pytest.raises(ValueError, match="omit_dates"):
         SignalWorkspace(tmp_path).run(request)
+
+
+def capacity_example():
+    runs, data, request = example()
+    data["request"] = {"currency": "USD"}
+    data["panel_rows"] = [
+        {"instrument_id": r["instrument_id"], "timestamp": r["timestamp"], "event_timestamp": r["timestamp"],
+         "available_at": r["timestamp"], "volume": "100", "raw_close": 10,
+         "source_sha256": "a"*64, "universe_sha256": "b"*64} for r in data["rows"]]
+    request["model_budget"].update(one_way_cost_bps=[5], entry_capacity={
+        "gross_usd": 20, "prior_bars": 5, "participation_bps": 100})
+    return runs, data, request
+
+
+def test_capacity_uses_only_earlier_known_raw_turnover_and_both_books():
+    runs, data, request = capacity_example()
+    result = score_runs(runs, data, request)
+    held = result["model_budget"]["heldout"]
+    cap = held["entry_capacity"]
+    assert cap["state"] == "PASS" and result["usable_for_portfolio"]
+    assert len(cap["windows"]) == 8
+    assert all(row["last_bar"] < row["timestamp"] for row in cap["windows"])
+    # Each side gets half the gross. The equal-vote short splits across A and B.
+    # Reducing B to 40 shares at $10 binds the equal book at $4 x 4 = $16.
+    for r in data["panel_rows"]:
+        if r["instrument_id"] == "B":
+            r["volume"] = "40"
+    outcome = score_runs(runs, data, request)
+    cap = outcome["model_budget"]["heldout"]["entry_capacity"]
+    assert cap["max_matched_gross_usd"] == 16 and cap["binding_book"] == "equal"
+    assert cap["windows"][0]["frozen"]["max_gross_usd"] == 20
+    assert not outcome["usable_for_portfolio"] and not outcome["rows"]
+    first = cap["windows"][0]
+    for row in data["panel_rows"]:
+        if row["timestamp"] >= first["timestamp"]:
+            row["raw_close"] = 50000
+    again = score_runs(runs, data, request)["model_budget"]["heldout"]["entry_capacity"]
+    assert again["windows"][0] == first
+    assert again["windows"][-1]["equal"]["max_gross_usd"] == 80000
+
+
+@pytest.mark.parametrize("change", [{"volume": None}, {"volume": True}, {"raw_close": -1},
+                                     {"source_sha256": None}, {"available_at": "2028-01-01T00:00:00Z"}])
+def test_incomplete_prior_capacity_withholds_whole_decision(change):
+    runs, data, request = capacity_example()
+    data["panel_rows"][-33].update(change)
+    result = score_runs(runs, data, request)
+    cap = result["model_budget"]["heldout"]["entry_capacity"]
+    assert cap["state"] == "UNKNOWN" and cap["max_matched_gross_usd"] is None
+    assert cap["reason"] == "INCOMPLETE_PRIOR_TURNOVER" and not result["rows"]
+
+
+def test_zero_volume_is_distinct_from_missing_and_foreign_currency():
+    runs, data, request = capacity_example()
+    for r in data["panel_rows"]:
+        r["volume"] = 0
+    cap = score_runs(runs, data, request)["model_budget"]["heldout"]["entry_capacity"]
+    assert cap["max_matched_gross_usd"] == 0 and cap["state"] == "ABSTAIN"
+    data["request"]["currency"] = "GBP"
+    cap = score_runs(runs, data, request)["model_budget"]["heldout"]["entry_capacity"]
+    assert cap["max_matched_gross_usd"] is None and cap["reason"] == "USD_INPUT_REQUIRED"
+
+
+@pytest.mark.parametrize("change", [{"gross_usd": 0}, {"prior_bars": 61}, {"prior_bars": 2.1},
+                                     {"participation_bps": True}, {"participation_bps": 1001}, {"fill": True}])
+def test_capacity_policy_rejects_invalid_terms_before_loading_models(tmp_path, change):
+    _, _, request = capacity_example()
+    request["run_ids"] = ["1"*64, "2"*64]
+    request["model_budget"]["entry_capacity"].update(change)
+    with pytest.raises(ValueError):
+        SignalWorkspace(tmp_path).run(request)
