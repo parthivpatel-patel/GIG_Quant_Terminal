@@ -1085,6 +1085,7 @@
   examples["workspace-route-second-book"] = { ...examples["workspace-microstructure-admit"], source: "authored-venue-b",
     events: [{...microEvents[22], event_id: "venue-b-quote", bid: 100.12, ask: 100.31, ask_size: 12}] };
   examples["workspace-route-simulate"] = { operation: "route", feed: "AUTHORED_PRINT_AND_QUOTE_FIXTURE", instrument_id: "SYN101",
+    stress: {retained_depth_bps: 7500, parent_cap_per_venue_bps: 6000},
     as_of: microStamp(11500), max_quote_age_ns: 1000000000, side: "BUY", quantity: 32, limit_usd: "100.35",
     venues: [{source: "authored-sprint6-events", fee_usd_per_unit: "0.001"}, {source: "authored-venue-b", fee_usd_per_unit: "0.02"}] };
   examples["workspace-microstructure-replay"] = { report_id: "0".repeat(64) };
@@ -1741,6 +1742,17 @@
         entries.push([book.source, book.status + " · " + book.proposed_units + " of " + book.displayed_units +
           " displayed · " + book.all_in_usd + " USD including fees · " + (book.age_ns / 1000000) + " ms old"]);
       }
+    }
+    if (data.stress?.version === "displayed-single-outage-v1") {
+      const stress = data.stress;
+      entries.push(["Displayed depth stress", stress.retained_depth_bps / 100 + "% retained · cap of " + stress.venue_cap_units + " units per venue"],
+        ["Worst single exclusion", stress.worst_proposed_units == null ? "No eligible venue" : stress.worst_proposed_units + " proposed units"]);
+      for (const row of [stress.all_venues, ...stress.outages]) {
+        entries.push([row.unavailable_source ? "Without " + row.unavailable_source : "All eligible venues",
+          row.proposed_units + " proposed · " + row.residual_units + " residual · " +
+          (row.matched_disadvantage_usd == null ? "No matched units" : row.matched_disadvantage_usd + " USD disadvantage on matched units")]);
+      }
+      entries.push(["Unmatched cost", "Unknown · " + stress.scope]);
     }
     if (Array.isArray(data.fills) && data.version === "executed-cost-evidence-v4") {
       for (const fill of data.fills.filter(f => f.spread_attribution).slice(0, 12)) {

@@ -169,6 +169,11 @@ def main():
                           and route["orders_submitted"] == 0 and not route["trading_approved"]
                           and "Offline venue comparison" in page.locator("#analysis-summary").inner_text()
                           and "-3210.317 USD" in page.locator("#analysis-summary").inner_text())
+                    check("venue stress reuses the fee-ranked books under whole-unit caps",
+                          route["stress"]["venue_cap_units"] == 19 and len(route["stress"]["outages"]) == 2
+                          and route["stress"]["all_venues"]["legs"][0]["units"] == 19
+                          and "Worst single exclusion" in page.locator("#analysis-summary").inner_text()
+                          and "disadvantage on matched units" in page.locator("#analysis-summary").inner_text())
                     page.locator("#analysis-summary").screenshot(path=str(output / "synthetic-route.png"))
                     check("saved route replays with pinned source quotes", routed == action("route-replay", "microstructure-replay"))
                     action("options-admit")
