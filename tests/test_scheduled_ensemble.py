@@ -149,3 +149,35 @@ def test_budget_policy_consumed_by_discovery_and_never_forwarded_as_oms_input(tm
     signal = ws.screens.signals.load(result["data"]["signal_id"])
     assert signal["model_budget"]["state"] == "AVAILABLE"
     assert not result["data"]["trading_approved"] and not result["data"]["fills"]
+
+
+def test_cycle_rejects_ignored_or_conflicting_risk_policy_before_discovery(tmp_path, ensemble):
+    _, payload = ensemble
+    workspace = ResearchStrategyWorkspace(tmp_path)
+    with patch.object(workspace.screens, "discover", side_effect=AssertionError("too late")):
+        for policy in ({"max_systematic_share": 0.5}, {"max_ex_ante_vol": "0.1"}, {"exposure_id": "f"*64},
+                       {"factor_rebalance": True, "max_ex_ante_vol": "NaN"}, {"annualization": True}):
+            request = {**payload["request"], **policy}
+            with pytest.raises(ValueError):
+                workspace.cycle({**request, "now": payload["now"]})
+            with pytest.raises(ValueError):
+                workspace.schedule({**payload, "request": request})
+    scheduled = {**payload, "factor_exposure": True, "max_ex_ante_vol": "1",
+                 "request": {**payload["request"], "annualization": 63}}
+    with pytest.raises(ValueError, match="annualization"):
+        workspace.schedule({**scheduled, "annualization": 252})
+    plan = workspace.schedule(scheduled).to_dict()["data"]
+    assert plan["factor_exposure_request"]["annualization"] == 63
+    tick = workspace.tick_schedule({"schedule_id": plan["schedule_id"], "now": payload["now"]}).to_dict()["data"]
+    saved = ResearchStrategyWorkspace(tmp_path).load_factor_exposure(tick["exposure_id"])
+    assert saved["report"]["annualization"] == 63
+    rebalance = {"size_id": saved["size_id"], "now": payload["now"], "exposure_id": saved["exposure_id"],
+                 "max_ex_ante_vol": "1", "mode": "SHRINK_TO_VOL"}
+    for key, value in (("annualization", 252), ("min_obs", 20), ("n_factors", True)):
+        with pytest.raises(ValueError, match=key):
+            workspace.factor_rebalance({**rebalance, key: value})
+    assert saved["report"]["systematic_share"] > 0.000001
+    denied = workspace.factor_rebalance({**rebalance, "max_systematic_share": "0.000001"}).to_dict()
+    assert denied["state"] == "UNAVAILABLE"
+    allowed = workspace.factor_rebalance({**rebalance, "max_systematic_share": "1"}).to_dict()
+    assert allowed["data"]["request"]["annualization"] == 63

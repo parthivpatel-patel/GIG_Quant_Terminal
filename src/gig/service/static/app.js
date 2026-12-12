@@ -1041,7 +1041,7 @@
   examples["workspace-size-from-rebalance"] = { operation: "size-from-rebalance", rebalance_id: "0".repeat(64), now: pipelineStamp(77), lot_size: 1 };
   examples["workspace-research-factor-exposure"] = { operation: "factor-exposure", size_id: "0".repeat(64), now: pipelineStamp(79), n_factors: 3, min_obs: 40, lookback: 40, shrinkage: 0.15, max_ex_ante_vol: "0.35", max_systematic_share: 0.9, annualization: 252 };
   examples["workspace-factor-exposure-replay"] = { operation: "factor-exposure-replay", exposure_id: "0".repeat(64) };
-  examples["workspace-research-factor-rebalance"] = { operation: "factor-rebalance", size_id: "0".repeat(64), now: pipelineStamp(78), mode: "SHRINK_TO_VOL", n_factors: 3, min_obs: 40, lookback: 40, shrinkage: 0.15, max_ex_ante_vol: "0.25", annualization: 252 };
+  examples["workspace-research-factor-rebalance"] = { operation: "factor-rebalance", size_id: "0".repeat(64), now: pipelineStamp(79), mode: "SHRINK_TO_VOL", n_factors: 3, min_obs: 40, lookback: 40, shrinkage: 0.15, max_ex_ante_vol: "0.25", annualization: 252 };
   examples["workspace-factor-rebalance-replay"] = { operation: "factor-rebalance-replay", factor_rebalance_id: "0".repeat(64) };
   examples["workspace-research-factor-attribution"] = { operation: "factor-attribution", size_id: "0".repeat(64), now: pipelineStamp(76), horizon_bars: 5, n_factors: 3, min_obs: 40, lookback: 40, shrinkage: 0.15, annualization: 252 };
   examples["workspace-factor-attribution-replay"] = { operation: "factor-attribution-replay", attribution_id: "0".repeat(64) };
@@ -1236,7 +1236,10 @@
     if (kind === "workspace-research-factor-exposure" && workflowReferences.size_id) example.size_id = workflowReferences.size_id;
     if (kind === "workspace-factor-exposure-replay" && workflowReferences.exposure_id) example.exposure_id = workflowReferences.exposure_id;
     if (kind === "workspace-research-factor-rebalance" && workflowReferences.size_id) example.size_id = workflowReferences.size_id;
-    if (kind === "workspace-research-factor-rebalance" && workflowReferences.exposure_id) example.exposure_id = workflowReferences.exposure_id;
+    if (kind === "workspace-research-factor-rebalance" && workflowReferences.exposure_id) {
+      example.exposure_id = workflowReferences.exposure_id;
+      for (const key of ["annualization", "n_factors", "min_obs", "lookback", "shrinkage"]) delete example[key];
+    }
     if (kind === "workspace-factor-rebalance-replay" && workflowReferences.factor_rebalance_id) example.factor_rebalance_id = workflowReferences.factor_rebalance_id;
     if (kind === "workspace-research-factor-attribution" && workflowReferences.size_id) example.size_id = workflowReferences.size_id;
     if (kind === "workspace-factor-attribution-replay" && workflowReferences.attribution_id) example.attribution_id = workflowReferences.attribution_id;
@@ -1992,6 +1995,16 @@
           " · gross path return " + (row.path_return * 100).toFixed(2) + "%") +
           (row.best_close_return == null ? "" : " · range " + (100 * row.worst_close_return).toFixed(2) +
             "% to " + (100 * row.best_close_return).toFixed(2) + "% · " + row.last_observed_at)]);
+    }
+    if (data.exposure_id && data.report?.annualization) {
+      entries.push(["Periods per year", data.report.annualization], ["PCA volatility", data.report.ex_ante_vol],
+        ["Realized volatility", data.report.realized_vol ?? "Unavailable"], ["Systematic variance share", data.report.systematic_share ?? "Unknown"],
+        ["Research threshold breaches", data.breaches.length ? data.breaches.join(", ") : "None"]);
+    }
+    if (data.factor_rebalance_id && data.request?.shrink_scale) {
+      entries.push(["Periods per year", data.request.annualization], ["Input volatility", data.metrics.input_ex_ante_vol],
+        ["Proposed volatility", data.metrics.proposed_ex_ante_vol], ["Gross scale", data.request.shrink_scale],
+        ["Risk scope", "Pre-rounding proposal. Uniform scaling preserves systematic variance share."]);
     }
     if (data.version === "usd-period-translation-v1") {
       const unit = " (" + data.currency + ")";
