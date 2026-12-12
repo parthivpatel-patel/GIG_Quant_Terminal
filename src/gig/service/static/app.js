@@ -1757,6 +1757,15 @@
           (p.fraction * 100).toFixed(1) + "% · " + dollars.format(p.current_loss_usd) + " / " + dollars.format(p.working_loss_usd)).join("\n")]);
       }
     }
+    if (data.selection?.policy === "PERSISTENT_ROUND_ROBIN_V1") {
+      const round = data.selection;
+      entries.push(["Schedule rotation", round.preview ? "Read-only preview" : round.advanced ? "Selection committed" : "No due plans"],
+        ["Skipped inspection errors", round.inspection_errors], ["Agent clock", data.as_of],
+        ["Previous selection", round.after?.slice(0, 12) ?? "First batch"]);
+      for (const row of data.ticks ?? data.rows) entries.push([row.action + " · " + row.schedule_id.slice(0, 12),
+        round.preview ? "Due " + row.next_due + " · " + row.ticks_completed + "/" + row.max_ticks : row.state + " · " + (row.evidence_state ?? row.tick_id?.slice(0, 12) ?? "No tick receipt")]);
+      entries.push(["Execution boundary", "Selection does not confirm a tick. Unacknowledged cycles remain fenced."]);
+    }
     if (data.recovery_status && data.schedule_id) {
       entries.push(["Schedule state", data.schedule_state.replaceAll("_", " ")], ["Recovery state", data.recovery_status.replaceAll("_", " ")], ["Committed ticks", data.committed_ticks],
         ["Tick budget", data.tick_budget], ["Latest committed tick", data.last_committed_tick_id || "None"],

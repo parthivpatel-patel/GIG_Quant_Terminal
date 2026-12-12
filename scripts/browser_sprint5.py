@@ -263,6 +263,11 @@ def main():
                             "portfolio_notional": "100000", "max_name_notional": "8000", "lot_size": 1, "vol_scale": "1"},
                         "exit_eval": True, "horizon_bars": 3, "cost_rebalance": False, "factor_rebalance": False,
                         "factor_exposure": False, "materialize_rebalance": False, "factor_attribution": False})
+                    preview = action("research-due-schedules", "research-strategy", change={"now": decision, "limit": 1})["data"]
+                    check("round-robin preview selects the pending watch without advancing",
+                          preview["rows"][0]["schedule_id"] == plan["data"]["schedule_id"]
+                          and not preview["selection"]["advanced"] and "Read-only preview" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "schedule-selection.png"))
                     tick = action("research-schedule-tick", "research-strategy", change={"now": decision})
                     inspection = action("schedule-recovery", "research-strategy")["data"]
                     check("inspect committed watch tick without starting another cycle",
