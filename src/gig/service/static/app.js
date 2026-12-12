@@ -1275,7 +1275,10 @@
     if (kind === "workspace-economic-research" && workflowReferences.run_id) example.run_ids = [workflowReferences.run_id];
     if (kind === "workspace-economic-replay" && workflowReferences.economic_report_id) example.report_id = workflowReferences.economic_report_id;
     if (kind === "workspace-funded-loss-screen" && workflowReferences.funded_risk_id) {
-      if (workflowReferences.funded_scenario) example.reverse_stress.scenario = workflowReferences.funded_scenario;
+      if (workflowReferences.funded_scenario) {
+        example.reverse_stress.scenario = workflowReferences.funded_scenario;
+        example.attribute_scenario = workflowReferences.funded_scenario;
+      }
       else delete example.reverse_stress;
     }
     if (kind === "workspace-route-replay" && workflowReferences.route_report_id) example.report_id = workflowReferences.route_report_id;
@@ -1805,6 +1808,16 @@
         ["Source risk state", data.source_risk_state]);
       for (const row of data.scenarios) {
         entries.push([row.name, `Held loss ${dollars.format(row.current_loss_usd)} · With working orders ${dollars.format(row.worst_working_loss_usd)}`]);
+      }
+      if (data.attribution) {
+        const breakdown = data.attribution;
+        const signed = row => [row.held_pnl, row.adverse_working_pnl, row.limit_cost, row.fee_reserve, row.bound_pnl].map(n => dollars.format(n)).join(" / ");
+        entries.push(["Loss attribution", breakdown.scenario],
+          ["USD components", "Held P&L / adverse change / limit cost / fee reserve / bound P&L"],
+          ["Book total", signed(breakdown.totals)]);
+        for (const group of breakdown.underlyings) entries.push(["Underlying · " + group.underlying_id, signed(group)]);
+        for (const leg of breakdown.instruments) entries.push([leg.instrument_id + " · " + leg.working_orders + " working", signed(leg)]);
+        entries.push(["Modeled exposure", breakdown.scope]);
       }
       if (data.reverse_stress) {
         const path = data.reverse_stress;

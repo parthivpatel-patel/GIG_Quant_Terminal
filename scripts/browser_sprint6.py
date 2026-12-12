@@ -216,6 +216,13 @@ def main():
                         check("rendered loss screen includes both scenarios and the held-position loss target",
                               summary.is_visible() and "Loss target" in summary.inner_text()
                               and all(row["name"] in summary.inner_text() for row in screen["scenarios"]))
+                        bridge = screen["attribution"]
+                        check("option book scenario contributions reconcile to the saved working loss",
+                              len(bridge["instruments"]) == len(bridge["underlyings"]) == 1
+                              and bridge["instruments"][0]["bound_pnl"] == bridge["totals"]["bound_pnl"]
+                              and any(row["name"] == bridge["scenario"] and
+                                      row["worst_working_loss_usd"] == max(0., -bridge["totals"]["bound_pnl"])
+                                      for row in screen["scenarios"]) and "Loss attribution" in summary.inner_text())
                         path = screen["reverse_stress"]
                         original = next(row for row in screen["scenarios"] if row["name"] == path["scenario"])
                         check("reverse stress reprices the saved option book through the authored shock",
