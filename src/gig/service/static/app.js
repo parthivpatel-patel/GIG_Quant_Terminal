@@ -129,6 +129,7 @@
   workspaceActions["workspace-schedule-recovery"] = "research-strategy";
   workspaceActions["workspace-schedule-outcome"] = "research-strategy";
   workspaceActions["workspace-ensemble-schedule"] = "research-strategy";
+  workspaceActions["workspace-model-holdout"] = "research-signals";
   workspaceActions["workspace-model-overlap"] = "research-signals";
   workspaceActions["workspace-model-trials"] = "research-signals";
   workspaceActions["workspace-model-budget"] = "research-signals";
@@ -967,6 +968,8 @@
   examples["workspace-pairs-replay"] = { run_id: "0".repeat(64) };
   examples["workspace-model-budget"] = { run_ids: [], now: pipelineStamp(79), lookback: 20, min_ic_observations: 5,
     model_budget: { max_model_weight_bps: 6000, min_active_models: 2 } };
+  examples["workspace-model-holdout"] = { ...examples["workspace-model-budget"], lookback: 40,
+    model_budget: { ...examples["workspace-model-budget"].model_budget, validation_dates: 8 } };
   examples["workspace-model-overlap"] = { ...examples["workspace-model-budget"],
     model_budget: { ...examples["workspace-model-budget"].model_budget, overlap: { min_dates: 10, max_mean_absolute_rank_bps: 8000 } } };
   examples["workspace-model-trials"] = { ...examples["workspace-model-budget"], lookback: 60,
@@ -1188,7 +1191,7 @@
     if (kind === "workspace-pairs-replay" && workflowReferences.pair_run_id) example.run_id = workflowReferences.pair_run_id;
     if (kind === "workspace-options-replay" && workflowReferences.options_run_id) example.run_id = workflowReferences.options_run_id;
     if (kind === "workspace-ensemble-schedule") example.request.run_ids = [...nominatedRuns.values()];
-    if (["workspace-model-budget", "workspace-model-trials", "workspace-model-overlap"].includes(kind)) example.run_ids = [...nominatedRuns.values()];
+    if (["workspace-model-budget", "workspace-model-holdout", "workspace-model-trials", "workspace-model-overlap"].includes(kind)) example.run_ids = [...nominatedRuns.values()];
     if (kind === "workspace-research-signals" && workflowReferences.run_id) example.run_ids = [workflowReferences.run_id];
     if (kind === "workspace-signals-replay" && workflowReferences.signal_id) example.signal_id = workflowReferences.signal_id;
     if (kind === "workspace-allocate-signals" && workflowReferences.signal_id) example.signal_id = workflowReferences.signal_id;
@@ -1389,6 +1392,7 @@
       "workspace-research-watch": "Explicit watch pass: monitor successive saved signals, optional FI enrich, size the latest screen, optionally scan options. Not a live subscription; broker stays off.",
       "workspace-watch-replay": "Reload a saved research watch pass by identity. Replay does not approve trading.",
       "workspace-ensemble-schedule": "Pin nominated saved model runs and their shared panel. Check the clock and weight budget. One explicit offline tick is required. The default requests no fills.",
+      "workspace-model-holdout": "Freeze prior estimator weights. Compare 8–32 held-out dates against equal votes, leaving one date for target maturity. Missing or inferior evidence blocks the current research vote.",
       "workspace-model-overlap": "Require dissimilar ranks across shared earlier dates. At least three names per date are needed. Missing evidence blocks that pairing. A limit of 8000 means a mean absolute rank correlation of 0.80.",
       "workspace-model-trials": "Enter the full trial count, including discarded candidates. This approximate two-sided Newey–West IC test requires at least 20 dates with three or more names. It does not control repeated monitoring.",
       "workspace-model-budget": "Nominate one saved forecasting or ranking run per estimator from a common dataset. A positive prior rank IC and the requested evidence gates determine eligibility. Rank dispersion measures disagreement. Trading approval stays disabled.",
@@ -1869,6 +1873,17 @@
       entries.push(["Model budget", data.model_budget.state], ["Eligible estimators", data.model_budget.eligible_model_names.join(", ") || "None"],
         ["Effective model count", data.model_budget.effective_model_count ?? "Unknown"],
         ["Maximum weight per estimator", data.request.model_budget.max_model_weight_bps / 100 + "%"]);
+      const held = data.model_budget.heldout;
+      if (held) {
+        const number = x => x == null ? "Unknown" : Number(x).toFixed(4);
+        entries.push(["Held-out vote test", held.state + " · " + held.rows.length + " of " + held.requested_dates + " dates"],
+          ["Freeze weights before", held.weight_cutoff ?? "Unknown"], ["Embargo date", held.embargo_date ?? "Unknown"],
+          ["Mean rank IC · frozen / equal", number(held.mean_ic) + " / " + number(held.equal_mean_ic)],
+          ["Paired difference", number(held.mean_difference)], ["Newey–West t-statistic", number(held.nw_tstat)],
+          ["Scope", held.scope]);
+        for (const vote of held.frozen_votes ?? []) entries.push([vote.model + " · frozen", number(100 * vote.adaptive_weight) + "%"]);
+        for (const date of held.rows) entries.push([date.timestamp, number(date.ic) + " / " + number(date.equal_ic) + " · " + date.names + " names"]);
+      }
       const overlap = data.model_budget.overlap;
       if (overlap) {
         entries.push(["Rank overlap", overlap.state], ["Selected estimators", overlap.selected_models.join(", ") || "None"],

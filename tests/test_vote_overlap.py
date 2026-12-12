@@ -152,6 +152,14 @@ def test_three_fitted_cpu_models_replay_over_five_authored_names(tmp_path):
     assert (
         SignalWorkspace(root).replay({"signal_id": saved["signal_id"]}).to_dict()["data"] == saved
     )
+    challenged = SignalWorkspace(root).run({**request, "model_budget": {
+        "min_active_models": 2, "max_model_weight_bps": 6000, "validation_dates": 8}}).to_dict()["data"]
+    held = challenged["model_budget"]["heldout"]
+    assert len(held["rows"]) == 8
+    assert all(row["names"] == 5 for row in held["rows"])
+    assert held["mean_difference"] == pytest.approx(held["mean_ic"] - held["equal_mean_ic"])
+    assert not challenged["trading_approved"]
+    assert SignalWorkspace(root).replay({"signal_id": challenged["signal_id"]}).to_dict()["data"] == challenged
     for ceiling in (True, 0.5, 10000):
         bad = {"min_dates": 10, "max_mean_absolute_rank_bps": ceiling}
         with pytest.raises(ValueError):

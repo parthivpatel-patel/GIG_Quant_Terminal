@@ -258,6 +258,13 @@ def main():
                     page.locator("#analysis-summary").screenshot(path=str(output / "rank-overlap.png"))
                     check("overlap abstention replays from the same pinned models",
                           action("signals-replay")["data"] == dissimilar)
+                    challenge = action("model-holdout", "research-signals")["data"]
+                    comparison = challenge["model_budget"]["heldout"]
+                    check("two-name panel withholds held-out validation and allocations",
+                          comparison["state"] == "UNKNOWN" and not challenge["rows"] and not challenge["usable_for_portfolio"]
+                          and "Held-out vote test" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "heldout-votes.png"))
+                    check("saved challenge replays exactly", action("signals-replay")["data"] == challenge)
                     pinned = action("ensemble-schedule", "research-strategy")["data"]
                     check("ensemble schedule pins saved estimators and panel without requesting fills",
                           pinned["request"]["run_ids"] == sorted(budget["run_ids"]) and
