@@ -16,7 +16,7 @@ from gig.artifacts import write_immutable
 from gig.execution.oms import TERMINAL, OfflineOMS, _decimal
 from gig.options import black_scholes
 from gig.risk.analytics import historical_loss_risk
-from gig.risk.delta_offset import assess_offset
+from gig.risk.delta_offset import assess_offset, stress_offset
 from gig.risk.scenario_attribution import attribute_scenario, order_reserves
 from gig.service.contracts import Contract, State
 from gig.service.execution_workspace import _stamp
@@ -648,7 +648,10 @@ class FundedRiskWorkspace:
 
     def delta_bands(self, payload):
         """Signed share-equivalent delta ranges at the saved spot and model Greeks."""
-        _fields(payload, {"report_id", "offset"}, {"report_id"})
+        _fields(payload, {"report_id", "offset", "stress_offset"}, {"report_id"})
+        stress = payload.get("stress_offset", False)
+        if not isinstance(stress, bool) or (stress and "offset" not in payload):
+            raise ValueError("stress_offset requires a boolean and an explicit lot comparison")
         provenance = {"source": "funded-scoped-risk", "scope": "workspace.funded-delta-bands"}
         try:
             report = self.load(payload["report_id"])
@@ -689,9 +692,20 @@ class FundedRiskWorkspace:
                 "funding_assessed_for_offset": False, "trading_approved": False}
         if "offset" in payload:
             data["lot_comparison"] = assess_offset(report, payload["offset"], lower, upper)
+        if stress:
+            name = payload["offset"]["underlying_id"]
+
+            def evaluate(candidate):
+                return self._evaluate(None, report["request"], candidate, snapshot_override=snapshot)
+
+            try:
+                data["offset_stress"] = stress_offset(report, data["lot_comparison"], lower[name], upper[name], evaluate)
+            except RiskUnavailable:
+                data["offset_stress"] = {"state": "UNAVAILABLE", "reason": "INCOMPLETE_EXPOSURE",
+                                         "trading_approved": False, "orders_submitted": 0}
         return Contract.admit(State.AVAILABLE, data, classification="MODEL_ESTIMATE", as_of=report["as_of"],
                               source_identity=report["report_id"], model_identity=_hash(data),
-                              model_version="funded-delta-lots-v1" if "offset" in payload else "funded-delta-bands-v1", evidence_state="REPLAYED_SIMULATED_ACCOUNT",
+                              model_version="funded-delta-stress-v1" if stress else "funded-delta-lots-v1" if "offset" in payload else "funded-delta-bands-v1", evidence_state="REPLAYED_SIMULATED_ACCOUNT",
                               readiness="RESEARCH_ONLY", **provenance)
 
     def section(self, section, as_of, max_age_seconds):

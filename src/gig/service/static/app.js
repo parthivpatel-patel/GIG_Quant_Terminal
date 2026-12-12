@@ -1102,7 +1102,7 @@
   examples["workspace-microstructure-replay"] = { report_id: "0".repeat(64) };
   examples["workspace-funded-risk"] = { now: fundedNow, max_age_seconds: 3600, options_run_ids: ["0".repeat(64)], marks: JSON.parse(JSON.stringify(examples["workspace-funded-mark"].marks)), limits: { max_gross_notional: 100000, max_name_notional: 50000, max_abs_delta_notional: 100000, max_abs_gamma_dollar: 1000000, max_abs_vega_per_point: 100000, max_abs_theta_per_day: 100000, max_scenario_loss: 50000, min_available_cash: 0 }, scenarios: [ { name: "authored-spot-down", spot_shocks: { SYN101: -.1 }, vol_shocks: { SYN101: .02 }, elapsed_days: 0 }, { name: "authored-spot-up", spot_shocks: { SYN101: .1 }, vol_shocks: { SYN101: 0 }, elapsed_days: 0 } ] };
   workspaceActions["workspace-funded-delta-lots"] = "funded-delta-bands";
-  examples["workspace-funded-delta-lots"] = { report_id: "0".repeat(64), offset: { underlying_id: "SYN101", lot_size: 5, max_shares: 20, fee_per_share_usd: "0.01" } };
+  examples["workspace-funded-delta-lots"] = { stress_offset: true, report_id: "0".repeat(64), offset: { underlying_id: "SYN101", lot_size: 5, max_shares: 20, fee_per_share_usd: "0.01" } };
   examples["workspace-funded-delta-bands"] = { report_id: "0".repeat(64) };
   examples["workspace-funded-loss-screen"] = { report_id: "0".repeat(64), loss_target_usd: 100, reverse_stress: {scenario: "authored-spot-down", steps: 10} };
   examples["workspace-funded-risk-replay"] = { report_id: "0".repeat(64) };
@@ -1363,7 +1363,7 @@
       "workspace-economic-research": "Evaluate saved admitted out-of-sample research under explicit cost, slippage, capacity and multiple-trial assumptions. Bootstrap/statistical diagnostics do not establish validated profitability, alpha or production suitability.",
       "workspace-economic-replay": "Replay the saved economic research report and its source/model identities. No missing or delisted security outcome is replaced with zero.",
       "workspace-funded-risk": "Evaluate the actual SIMULATED cash-account positions and outstanding reservations using saved option models, fresh exact marks and explicit risk budgets. Hypothetical positions in research runs are ignored. Missing executed-print liquidity remains UNKNOWN; declared model assumptions do not certify economic value.",
-      "workspace-funded-delta-lots": "Compare one equity offset at the saved spot. Lot size, fees, available cash above the policy floor and settled unreserved inventory constrain this independent calculation.",
+      "workspace-funded-delta-lots": "Compare one equity offset at the saved spot. Enable stress_offset to apply the saved portfolio limits across working fills. All quantities are hypothetical.",
       "workspace-funded-delta-bands": "Inspect signed share-equivalent exposure as working orders fill. The theoretical offset minimizes the worst absolute delta at the saved spot and Greeks.",
       "workspace-funded-loss-screen": "Select a saved scenario by name and 2 to 24 steps. Reprice held and working exposures along its joint spot, volatility and time shocks. Omit reverse_stress for saved scenarios alone.",
       "workspace-funded-risk-replay": "Replay a saved actual-account risk report by identity. Historical risk evidence does not reapprove a changed account, reset a kill switch or manufacture missing exposures.",
@@ -1819,6 +1819,18 @@
           ["Remaining above cash floor", lots.cash_remaining_above_floor_usd + " USD"],
           ["Unreserved settled shares", lots.unreserved_settled_shares]);
         else entries.push(["Reason", lots.reason.replaceAll("_", " ")]);
+        const stress = data.offset_stress;
+        if (stress?.state === "AVAILABLE") {
+          const usd = new Intl.NumberFormat(undefined, {style: "currency", currency: "USD", maximumFractionDigits: 4});
+          entries.push(["After saved risk limits", shares.format(stress.signed_shares) + " hypothetical shares"],
+            ["Reserved cash including fees", stress.cash_required_usd + " USD"],
+            ["Worst loss across working fills", usd.format(stress.before_max_loss_usd) + " → " + usd.format(stress.bounded_max_loss_usd)],
+            ["Next rejected lot", stress.next_rejected_shares == null ? "None within comparison" :
+              stress.next_rejected_shares + " shares · " + stress.next_violations.join(", ")]);
+          for (const s of stress.scenarios) entries.push([s.name + " · modeled P&L",
+            "Before " + usd.format(s.before_usd) + " · Full offset " + usd.format(s.full_offset_usd) +
+            " · Worst fill " + usd.format(s.worst_async_usd)]);
+        } else if (stress) entries.push(["Stress unavailable", stress.reason.replaceAll("_", " ")]);
       }
       for (const row of data.rows) {
         entries.push([row.underlying_id, `Held ${shares.format(row.held_delta_shares)} · Working range ${shares.format(row.min_delta_shares)} to ${shares.format(row.max_delta_shares)} shares`],
@@ -2329,7 +2341,7 @@
     }
     if (data.scope === "FIXED_GREEKS_INDEPENDENT_WORKING_ORDER_FILLS") {
       $("analysis-summary-title").textContent = "Funded delta exposure by underlying";
-      $("analysis-summary-note").textContent = data.lot_comparison?.scope ?? "Model sensitivity at saved prices and Greeks. The offset assumes fractional shares. Funding, borrow, fees and executable liquidity are unassessed.";
+      $("analysis-summary-note").textContent = data.offset_stress?.scope ?? data.lot_comparison?.scope ?? "Model sensitivity at saved prices and Greeks. The offset assumes fractional shares. Funding, borrow, fees and executable liquidity are unassessed.";
     }
     $("analysis-summary").classList.remove("hidden");
     $("analysis-summary-values").querySelectorAll("dd").forEach(value => {

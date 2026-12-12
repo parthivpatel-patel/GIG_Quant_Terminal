@@ -46,6 +46,17 @@ class FundedFactorRiskTests(unittest.TestCase):
         request["limits"].update(max_sector_gross_notional=100000., max_abs_factor_exposure={"market": 100000.})
         return request
 
+    def test_offset_cannot_net_existing_factor_exposure(self):
+        request = self.policy()
+        first = self.workspace.run(request).to_dict()["data"]
+        budget = first["sector_factor_risk"]["factor_abs_budget_usd"]["market"] + 350
+        request["limits"]["max_abs_factor_exposure"]["market"] = budget
+        saved = self.workspace.run(request).to_dict()["data"]
+        stress = self.workspace.delta_bands({"report_id": saved["report_id"], "stress_offset": True,
+            "offset": dict(underlying_id="B", lot_size=1, max_shares=30, fee_per_share_usd="0")}).to_dict()["data"]["offset_stress"]
+        self.assertEqual(stress["signed_shares"], 3)
+        self.assertIn("factor:market", stress["next_violations"])
+
     def test_old_requests_and_artifact_shape_remain_unchanged(self):
         request = FundedRiskWorkspace._request(self.request)
         self.assertFalse({"metadata", "metadata_available_at", "metadata_source_identity"} & request.keys())
