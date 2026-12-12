@@ -22,6 +22,7 @@ from gig.artifacts import write_immutable
 from gig.checks import integer, number
 from gig.data.validated import PointInTimeStore
 from gig.research.exit_paths import close_path
+from gig.research.matched_costs import compare_paths
 from gig.research.model_pipeline import sha256
 from gig.research.path_costs import cost_grid, path_costs
 from gig.risk.analytics import portfolio_risk
@@ -710,7 +711,7 @@ class ResearchStrategyWorkspace:
             raise ValueError("outcome dataset must preserve the decision panel source, universe and return conventions")
         return outcome, at
 
-    def exit_eval(self, payload: dict[str, Any]) -> Contract:
+    def exit_eval(self, payload: dict[str, Any], *, _verify_id: str | None = None) -> Contract:
         """Historical stop-loss / take-profit path evaluation on saved research sizes.
 
         Uses the saved dataset return panel after the size decision clock.
@@ -786,8 +787,12 @@ class ResearchStrategyWorkspace:
         }
         identity = _hash(body)
         document = {**body, "exit_eval_id": identity}
-        self._path("exit-evals").mkdir(parents=True, exist_ok=True)
-        write_immutable(self._path("exit-evals/" + identity + ".json"), dumps(document).encode())
+        if _verify_id is not None:
+            if identity != _verify_id or self.load_exit_eval(_verify_id) != document:
+                raise ValueError("saved exit_eval differs from rebuilt schedule evidence")
+        else:
+            self._path("exit-evals").mkdir(parents=True, exist_ok=True)
+            write_immutable(self._path("exit-evals/" + identity + ".json"), dumps(document).encode())
         return self._contract(document, title="Unapproved research stop/take-profit evaluation",
                               model_version=EXIT_EVAL,
                               evidence="HASH_VERIFIED_RESEARCH_EXIT_EVALUATION",
@@ -818,7 +823,7 @@ class ResearchStrategyWorkspace:
                               evidence="HASH_VERIFIED_RESEARCH_EXIT_EVALUATION",
                               identity_key="exit_eval_id")
 
-    def feedback(self, payload: dict[str, Any]) -> Contract:
+    def feedback(self, payload: dict[str, Any], *, _verify_id: str | None = None) -> Contract:
         """Aggregate historical exit-eval outcomes into research performance feedback."""
         fields = _fields(payload, {"exit_eval_ids"}, {"exit_eval_ids"})
         ids = fields["exit_eval_ids"]
@@ -879,8 +884,12 @@ class ResearchStrategyWorkspace:
         }
         identity = _hash(body)
         document = {**body, "feedback_id": identity}
-        self._path("feedback").mkdir(parents=True, exist_ok=True)
-        write_immutable(self._path("feedback/" + identity + ".json"), dumps(document).encode())
+        if _verify_id is not None:
+            if identity != _verify_id or self.load_feedback(_verify_id) != document:
+                raise ValueError("saved feedback differs from rebuilt schedule evidence")
+        else:
+            self._path("feedback").mkdir(parents=True, exist_ok=True)
+            write_immutable(self._path("feedback/" + identity + ".json"), dumps(document).encode())
         return self._contract(document, title="Unapproved research strategy performance feedback",
                               model_version=FEEDBACK,
                               evidence="HASH_VERIFIED_RESEARCH_STRATEGY_FEEDBACK",
@@ -1816,7 +1825,7 @@ class ResearchStrategyWorkspace:
             raise ValueError("schedule tick integrity mismatch")
         return document
 
-    def schedule_outcome(self, payload: dict[str, Any]) -> Contract:
+    def schedule_outcome(self, payload: dict[str, Any], *, _saved: dict | None = None) -> Contract:
         """Score the committed decision using the original schedule's fixed barriers."""
         keys = {"schedule_id", "tick_id", "outcome_dataset_id", "now"}
         fields = _fields(payload, keys | {"one_way_cost_bps"}, keys)
@@ -1845,12 +1854,14 @@ class ResearchStrategyWorkspace:
             if not size:
                 return self._uncertain_tick(plan["schedule_id"], at, "NO_SIZED_BOOK")
             evaluated = self.exit_eval({"size_id": size, "now": at.isoformat(),
-                                        "outcome_dataset_id": fields["outcome_dataset_id"], **plan["exit_eval_request"]})
+                                        "outcome_dataset_id": fields["outcome_dataset_id"], **plan["exit_eval_request"]},
+                                       _verify_id=sha256(_saved["exit_eval_id"]) if _saved is not None else None)
             exit_result = evaluated.to_dict()
             if exit_result["state"] != State.AVAILABLE.value:
                 return evaluated
             saved = exit_result["data"]
-            feedback = self.feedback({"exit_eval_ids": [saved["exit_eval_id"]]})
+            feedback = self.feedback({"exit_eval_ids": [saved["exit_eval_id"]]},
+                                     _verify_id=sha256(_saved["feedback_id"]) if _saved is not None else None)
             result = feedback.to_dict()
             if result["state"] != State.AVAILABLE.value:
                 return feedback
@@ -1871,7 +1882,11 @@ class ResearchStrategyWorkspace:
             report["cost_sensitivity"] = path_costs(self.load_size(size), saved, grid)
         identity = _hash(report)
         report["outcome_id"] = identity
-        write_immutable(self._path("schedule-outcomes/" + identity + ".json"), dumps(report).encode())
+        if _saved is not None:
+            if dumps(report) != dumps(_saved):
+                raise ValueError("scheduled outcome differs from rebuilt decision evidence")
+        else:
+            write_immutable(self._path("schedule-outcomes/" + identity + ".json"), dumps(report).encode())
         return self._contract(report, title="Scheduled research outcome", model_version=report["schema_version"],
                               evidence="COMMITTED_TICK_AND_PINNED_OUTCOME_PANEL", identity_key="outcome_id")
 
@@ -1887,19 +1902,51 @@ class ResearchStrategyWorkspace:
         if (report.get("outcome_id") != identity or report.get("schema_version") != "gig.research-strategy.schedule-outcome.v1"
                 or _hash({key: value for key, value in report.items() if key != "outcome_id"}) != identity):
             raise ValueError("scheduled outcome integrity mismatch")
+        request = {key: report[key] for key in ("schedule_id", "tick_id", "outcome_dataset_id")}
+        request["now"] = report["as_of"]
         if "cost_sensitivity" in report:
-            try:
-                evaluation = self.load_exit_eval(report["exit_eval_id"])
-                book = self.load_size(report["size_id"])
-            except FileNotFoundError:
-                return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
-                                      classification="UNAVAILABLE", scope="workspace.research-strategy",
-                                      error=public_error("DATA_UNAVAILABLE"))
-            grid = [r["one_way_bps"] for r in report["cost_sensitivity"]["scenarios"]]
-            if evaluation["rows"] != report["rows"] or path_costs(book, evaluation, grid) != report["cost_sensitivity"]:
-                raise ValueError("saved cost sensitivity differs from original evidence")
-        return self._contract(report, title="Scheduled research outcome", model_version=report["schema_version"],
-                              evidence="COMMITTED_TICK_AND_PINNED_OUTCOME_PANEL", identity_key="outcome_id")
+            request["one_way_cost_bps"] = [r["one_way_bps"] for r in report["cost_sensitivity"]["scenarios"]]
+        return self.schedule_outcome(request, _saved=report)
+
+    def compare_outcomes(self, payload: dict[str, Any], *, _verify_id: str | None = None) -> Contract:
+        keys = {"left_outcome_id", "right_outcome_id"}
+        fields = _fields(payload, keys, keys)
+        results = []
+        for key in ("left_outcome_id", "right_outcome_id"):
+            verified = self.replay_schedule_outcome({"outcome_id": fields[key]})
+            response = verified.to_dict()
+            if response["state"] != State.AVAILABLE.value:
+                return verified
+            results.append(response["data"])
+        left, right = results
+        comparison = compare_paths(left, right)
+        report = {"schema_version": "gig.research-strategy.matched-outcomes.v1",
+                  "dataset_id": left["dataset_id"], "source": left["source"],
+                  "input_classification": left["input_classification"], "as_of": left["as_of"],
+                  "request": fields, "comparison": comparison, "broker_connected": False,
+                  "trading_approved": False, "economically_validated": False}
+        identity = _hash(report)
+        report["comparison_id"] = identity
+        if _verify_id is not None:
+            if identity != _verify_id:
+                raise ValueError("matched decision evidence has changed")
+        else:
+            write_immutable(self._path("matched-outcomes/" + identity + ".json"), dumps(report).encode())
+        return self._contract(report, title="Matched research decisions", model_version=report["schema_version"],
+                              evidence="REBUILT_SAME_WINDOW_MODEL_COSTS", identity_key="comparison_id")
+
+    def replay_comparison(self, payload: dict[str, Any]) -> Contract:
+        _fields(payload, {"comparison_id"}, {"comparison_id"})
+        identity = sha256(payload["comparison_id"])
+        try:
+            document = loads(self._path("matched-outcomes/" + identity + ".json").read_bytes())
+        except FileNotFoundError:
+            return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
+                                  classification="UNAVAILABLE", scope="workspace.research-strategy",
+                                  error=public_error("DATA_UNAVAILABLE"))
+        if document.pop("comparison_id", None) != identity or _hash(document) != identity:
+            raise ValueError("matched decision integrity mismatch")
+        return self.compare_outcomes(document["request"], _verify_id=identity)
 
     def load_schedule_state(self, schedule_id: str) -> dict[str, Any]:
         plan = self.load_schedule(schedule_id)

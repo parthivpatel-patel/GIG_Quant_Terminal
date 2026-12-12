@@ -123,6 +123,8 @@
   workspaceActions["workspace-lifecycle-dividend-cancel"] = "funded-lifecycle";
   workspaceActions["workspace-funded-factor-risk"] = "funded-risk";
   for (const operation of ["fetch", "admit", "replay"]) workspaceActions["workspace-equity-" + operation] = "equity-reference";
+  workspaceActions["workspace-compare-outcomes"] = "research-strategy";
+  workspaceActions["workspace-compare-outcomes-replay"] = "research-strategy";
   workspaceActions["workspace-schedule-outcome-replay"] = "research-strategy";
   workspaceActions["workspace-schedule-recovery"] = "research-strategy";
   workspaceActions["workspace-schedule-outcome"] = "research-strategy";
@@ -131,7 +133,7 @@
   workspaceActions["workspace-model-trials"] = "research-signals";
   workspaceActions["workspace-model-budget"] = "research-signals";
   const nominatedRuns = new Map();
-  const workflowReferences = { earlier_path_id: null, latest_path_id: null, xbrl_base_record_id: null, xbrl_latest_record_id: null, financial_investigation_id: null, calculator_covariance_id: null, calculator_record_id: null, financial_snapshot_id: null, financial_passage_id: null, financial_verification_id: null, financial_document_id: null, financial_base_document_id: null, financial_record_id: null, financial_watch_id: null, equity_snapshot_id: null, lifecycle_action_hash: null, statement_hash: null, statement_report_id: null, observed_snapshot_id: null, observed_report_id: null, observed_evaluation_id: null, funded_snapshot_id: null, funded_risk_id: null, economic_report_id: null, microstructure_snapshot_id: null, route_report_id: null, microstructure_report_id: null, checkpoint_id: null, overlay_id: null, dataset_id: null, run_id: null, allocation_id: null, pair_run_id: null, options_snapshot_id: null, options_run_id: null, signal_id: null, screen_id: null, findings_id: null, monitor_id: null, enrichment_id: null, scan_id: null, structures_id: null, link_id: null, strategy_id: null, size_id: null, cost_id: null, rebalance_id: null, exposure_id: null, factor_rebalance_id: null, attribution_id: null, cycle_id: null, schedule_id: null, tick_id: null, prepared_client_ids: [] };
+  const workflowReferences = { prior_outcome_id: null, matched_id: null, earlier_path_id: null, latest_path_id: null, xbrl_base_record_id: null, xbrl_latest_record_id: null, financial_investigation_id: null, calculator_covariance_id: null, calculator_record_id: null, financial_snapshot_id: null, financial_passage_id: null, financial_verification_id: null, financial_document_id: null, financial_base_document_id: null, financial_record_id: null, financial_watch_id: null, equity_snapshot_id: null, lifecycle_action_hash: null, statement_hash: null, statement_report_id: null, observed_snapshot_id: null, observed_report_id: null, observed_evaluation_id: null, funded_snapshot_id: null, funded_risk_id: null, economic_report_id: null, microstructure_snapshot_id: null, route_report_id: null, microstructure_report_id: null, checkpoint_id: null, overlay_id: null, dataset_id: null, run_id: null, allocation_id: null, pair_run_id: null, options_snapshot_id: null, options_run_id: null, signal_id: null, screen_id: null, findings_id: null, monitor_id: null, enrichment_id: null, scan_id: null, structures_id: null, link_id: null, strategy_id: null, size_id: null, cost_id: null, rebalance_id: null, exposure_id: null, factor_rebalance_id: null, attribution_id: null, cycle_id: null, schedule_id: null, tick_id: null, prepared_client_ids: [] };
   const comparisonResults = [];
 
   workspaceActions["workspace-depth"] = "depth";
@@ -1019,6 +1021,8 @@
   examples["workspace-invalidate-replay"] = { operation: "invalidate-replay", invalidation_id: "0".repeat(64) };
   examples["workspace-research-schedule"] = { operation: "schedule", action: "cycle", cadence_seconds: 3600, max_ticks: 8, now: pipelineStamp(79), request: { dataset_id: "0".repeat(64), mode: "market_neutral_momentum", momentum_lookback: 20, reversion_lookback: 5, buy_threshold: .25, sell_threshold: -.25, portfolio_notional: "100000", max_name_notional: "25000", lot_size: 1, vol_scale: "1", estimate_cost: true, spread_bps: "4", impact_eta: "0.10", adv_lookback_bars: 20, initial_cash: "100000", n_long: 2, n_short: 2, gross_leverage: "1", max_name_weight: "0.5", max_age_seconds: 86400, annualization: 252, metadata: pipelineMetadata, limits: pipelineLimits, fill: false }, exit_eval: true, stop_loss_pct: "0.05", take_profit_pct: "0.10", horizon_bars: 5, feedback_every_n_ticks: 2, min_ic_ir: 0.0, min_ic_half_life_steps: 1.0, alpha_decay_action: "soft_skip", cost_rebalance: true, rebalance_mode: "SKIP_BELOW_COST", min_trade_notional: "100", factor_exposure: true, n_factors: 3, min_obs: 40, lookback: 40, max_ex_ante_vol: "0.35", factor_breach_action: "soft_skip", factor_rebalance: true, factor_rebalance_mode: "SHRINK_TO_VOL", materialize_rebalance: true, factor_attribution: true, attribution_horizon_bars: 5 };
   examples["workspace-schedule-recovery"] = {operation: "schedule-recovery", schedule_id: "0".repeat(64)};
+  examples["workspace-compare-outcomes"] = { operation: "compare-outcomes", left_outcome_id: null, right_outcome_id: null };
+  examples["workspace-compare-outcomes-replay"] = { operation: "compare-outcomes-replay", comparison_id: null };
   examples["workspace-schedule-outcome-replay"] = { operation: "schedule-outcome-replay", outcome_id: "0".repeat(64) };
   examples["workspace-schedule-outcome"] = { operation: "schedule-outcome", one_way_cost_bps: [0, 5, 10, 25], schedule_id: "0".repeat(64), tick_id: "0".repeat(64), outcome_dataset_id: "0".repeat(64), now: pipelineStamp(79) };
   examples["workspace-research-schedule-tick"] = { operation: "schedule-tick", schedule_id: "0".repeat(64), now: pipelineStamp(79) };
@@ -1232,6 +1236,11 @@
     if (kind === "workspace-invalidate-replay" && workflowReferences.invalidation_id) example.invalidation_id = workflowReferences.invalidation_id;
     if (kind === "workspace-research-schedule" && workflowReferences.dataset_id) example.request.dataset_id = workflowReferences.dataset_id;
     if (kind === "workspace-schedule-recovery" && workflowReferences.schedule_id) example.schedule_id = workflowReferences.schedule_id;
+    if (kind === "workspace-compare-outcomes") {
+      example.left_outcome_id = workflowReferences.prior_outcome_id;
+      example.right_outcome_id = workflowReferences.outcome_id;
+    }
+    if (kind === "workspace-compare-outcomes-replay") example.comparison_id = workflowReferences.matched_id;
     if (kind === "workspace-schedule-outcome-replay" && workflowReferences.outcome_id) example.outcome_id = workflowReferences.outcome_id;
     if (kind === "workspace-schedule-outcome") {
       if (workflowReferences.schedule_id) example.schedule_id = workflowReferences.schedule_id;
@@ -1383,6 +1392,8 @@
       "workspace-research-invalidate": "Record a permanent research invalidation for a screen or size lineage. Blocks later size and simulate.",
       "workspace-research-schedule": "Persist a bounded research scan schedule (cycle or watch). Optional exit_eval/feedback, cost_rebalance, factor_rebalance/materialize_rebalance, factor_exposure (with factor_breach_action), factor_attribution, and min_ic_ir / min_ic_half_life_steps soft-stop on ticks. Cadence is advisory; ticks are explicit. Broker stays off.",
       "workspace-schedule-recovery": "Read the committed schedule position and pending result evidence. Inspection does not run a worker, release a fence or reconcile OMS effects.",
+      "workspace-compare-outcomes": "Compare the last two distinct saved outcomes. Both need raw marks, common panels, horizons, clocks and cost grids. Partial paths withhold the comparison.",
+      "workspace-compare-outcomes-replay": "Verify the saved comparison against both original decisions, their observations and schedules.",
       "workspace-schedule-outcome": "Select a completed tick and a later saved return panel. The report uses the original book and pre-registered exit levels. Incomplete paths remain unscored.",
       "workspace-research-schedule-tick": "Run one due tick. Saved results resume after restart. An interrupted offline cycle with unconfirmed effects requires reconciliation.",
       "workspace-research-due-schedules": "Inventory schedules due at an explicit clock for agent orchestration. Does not execute ticks.",
@@ -1564,7 +1575,11 @@
         if (action === "research-strategy" && identity(result.data.feedback_id)) workflowReferences.feedback_id = result.data.feedback_id;
         if (action === "research-strategy" && identity(result.data.invalidation_id)) workflowReferences.invalidation_id = result.data.invalidation_id;
         if (action === "research-strategy" && identity(result.data.schedule_id)) workflowReferences.schedule_id = result.data.schedule_id;
-        if (action === "research-strategy" && identity(result.data.outcome_id)) workflowReferences.outcome_id = result.data.outcome_id;
+        if (action === "research-strategy" && identity(result.data.outcome_id) && workflowReferences.outcome_id !== result.data.outcome_id) {
+          workflowReferences.prior_outcome_id = workflowReferences.outcome_id;
+          workflowReferences.outcome_id = result.data.outcome_id;
+        }
+        if (action === "research-strategy" && identity(result.data.comparison_id)) workflowReferences.matched_id = result.data.comparison_id;
         if (action === "research-strategy" && identity(result.data.tick_id)) workflowReferences.tick_id = result.data.tick_id;
         if (action === "research-strategy" && identity(result.data.screen_id)) workflowReferences.screen_id = result.data.screen_id;
         if (action === "portfolio-accounting" && identity(result.data.checkpoint_id)) { workflowReferences.checkpoint_id = result.data.checkpoint_id; workflowReferences.overlay_id = null; }
@@ -1872,6 +1887,23 @@
       for (const bar of data.path.slice(-10)) entries.push([bar.timestamp, pct(bar.portfolio_return)
         + " · systematic " + pct(bar.systematic_return) + " · specific " + pct(bar.specific_return)]);
       entries.push(["Scope", "Research contribution before fees and borrowing costs. No execution evidence."]);
+    }
+    if (data.comparison?.scope === "SINGLE_MATCHED_DECISION_PER_GROSS_ENTRY") {
+      const view = data.comparison;
+      const pct = n => (100 * n).toFixed(4) + "%";
+      entries.push(["Matched decision", view.decision_as_of], ["Panel classification", data.input_classification]);
+      view.books.forEach((book, i) => entries.push([i ? "Right book" : "Left book",
+        book.outcome_id.slice(0, 12) + " · " + book.covered + " of " + book.entry + " covered"],
+        ["Stop / target", pct(book.barriers.stop_loss_pct) + " / " + pct(book.barriers.take_profit_pct)]));
+      if (view.state !== "AVAILABLE") entries.push(["Comparison unavailable", "Incomplete exit paths"] );
+      else {
+        entries.push(["Modeled net per entry dollar", "Left / right · difference · higher result including flat"]);
+        for (const row of view.scenarios) entries.push([row.one_way_bps + " bps per side",
+          pct(row.left_net) + " / " + pct(row.right_net) + " · " + pct(row.left_minus_right) + " · " + row.best_after_cost]);
+        entries.push(["Equal return within tested range", view.break_even_difference_bps == null ?
+          "No unique crossing" : view.break_even_difference_bps.toFixed(3) + " bps per side"]);
+      }
+      entries.push(["Evidence limits", "One historical decision. No funding, borrow, actual fills or trading approval."]);
     }
     if (data.outcome_id && data.barriers && Array.isArray(data.rows)) {
       entries.push(["Decision clock", data.decision_as_of], ["Outcome cutoff", data.as_of],

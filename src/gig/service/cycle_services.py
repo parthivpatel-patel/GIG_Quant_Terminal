@@ -235,6 +235,10 @@ class CycleServices:
             return self._strategies().schedule(body)
         if operation == "schedule-recovery":
             return self._strategies().schedule_recovery(body)
+        if operation == "compare-outcomes":
+            return self._strategies().compare_outcomes(body)
+        if operation == "compare-outcomes-replay":
+            return self._strategies().replay_comparison(body)
         if operation == "schedule-outcome-replay":
             return self._strategies().replay_schedule_outcome(body)
         if operation == "schedule-outcome":

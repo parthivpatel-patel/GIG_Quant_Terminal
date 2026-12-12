@@ -334,6 +334,22 @@ def main():
                     page.locator("#analysis-summary").screenshot(path=str(output / "sized-attribution.png"))
                     check("attribution replays the same systematic and specific contributions",
                           action("factor-attribution-replay", "research-strategy")["data"] == factors)
+                    other = action("research-schedule", "research-strategy", change={
+                        "action": "watch", "now": decision, "request": plan["data"]["request"],
+                        "stop_loss_pct": "0.0001", "take_profit_pct": "0.0001", "exit_eval": True,
+                        "horizon_bars": 3, "cost_rebalance": False, "factor_rebalance": False,
+                        "factor_exposure": False, "materialize_rebalance": False, "factor_attribution": False})
+                    action("research-schedule-tick", "research-strategy", change={"now": decision})
+                    second = action("schedule-outcome", "research-strategy", change={
+                        "outcome_dataset_id": dataset["data"]["dataset_id"], "now": dataset["data"]["as_of"]})["data"]
+                    matched = action("compare-outcomes", "research-strategy")["data"]
+                    check("same clocks, different registered barriers and four cost levels",
+                          other["data"]["schedule_id"] == second["schedule_id"] and
+                          matched["request"] == {"left_outcome_id": outcome["outcome_id"], "right_outcome_id": second["outcome_id"]}
+                          and len(matched["comparison"]["scenarios"]) == 4 and not matched["trading_approved"]
+                          and "Modeled net per entry dollar" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "matched-decisions.png"))
+                    check("matched decisions rebuild identically", action("compare-outcomes-replay", "research-strategy")["data"] == matched)
                     check("no JavaScript exceptions", not errors, errors)
                     browser.close()
             except Exception as exc:
