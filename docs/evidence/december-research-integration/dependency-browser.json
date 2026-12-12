@@ -1,0 +1,248 @@
+{
+  "checks": [
+    {
+      "name": "selection sends no request",
+      "passed": true
+    },
+    {
+      "name": "authored HTML admitted as synthetic cited blocks",
+      "passed": true
+    },
+    {
+      "name": "document script never executes",
+      "passed": true
+    },
+    {
+      "name": "document identity is handed to statement analysis",
+      "passed": true
+    },
+    {
+      "name": "statement values are exact scaled cited mentions",
+      "passed": true
+    },
+    {
+      "name": "identities hold and nothing is called a verified fact",
+      "passed": true
+    },
+    {
+      "name": "readable statement summary",
+      "passed": true
+    },
+    {
+      "name": "watch is a saved baseline with no background monitoring",
+      "passed": true
+    },
+    {
+      "name": "watch identity is handed to the explicit check",
+      "passed": true
+    },
+    {
+      "name": "explicit check button",
+      "passed": true
+    },
+    {
+      "name": "second authored document admitted",
+      "passed": true
+    },
+    {
+      "name": "research cycle receives the watch as an explicit annotation",
+      "passed": true
+    },
+    {
+      "name": "explicit check reports the new cited passage and sends nothing",
+      "passed": true
+    },
+    {
+      "name": "watch history receives the saved check identity",
+      "passed": true
+    },
+    {
+      "name": "watch history renders a verified transition",
+      "passed": true
+    },
+    {
+      "name": "digest quotes both documents and reports disagreement",
+      "passed": true
+    },
+    {
+      "name": "investigation is extractive, cited and bounded",
+      "passed": true
+    },
+    {
+      "name": "readable investigation summary",
+      "passed": true
+    },
+    {
+      "name": "more than eight questions are refused",
+      "passed": true
+    },
+    {
+      "name": "record identity is handed to replay",
+      "passed": true
+    },
+    {
+      "name": "saved investigation replays after reload",
+      "passed": true
+    },
+    {
+      "name": "source review binds the saved investigation and preserves unanswered questions",
+      "passed": true
+    },
+    {
+      "name": "review does not replace the investigation handoff",
+      "passed": true
+    },
+    {
+      "name": "saved source review replays exactly",
+      "passed": true
+    },
+    {
+      "name": "authored call transcript admitted as synthetic exact text lines",
+      "passed": true
+    },
+    {
+      "name": "call identity is handed to transcript analysis",
+      "passed": true
+    },
+    {
+      "name": "speakers, roles and exchanges follow the labels",
+      "passed": true
+    },
+    {
+      "name": "forward-looking sentences are cited quotes, not interpretation",
+      "passed": true
+    },
+    {
+      "name": "readable transcript summary",
+      "passed": true
+    },
+    {
+      "name": "both document identities are handed to the comparison",
+      "passed": true
+    },
+    {
+      "name": "comparison reports the number-only and reworded passages with citations",
+      "passed": true
+    },
+    {
+      "name": "readable comparison summary",
+      "passed": true
+    },
+    {
+      "name": "saved comparison replays",
+      "passed": true
+    },
+    {
+      "name": "a document is not compared with itself",
+      "passed": true
+    },
+    {
+      "name": "authored XBRL is explicitly synthetic and original-byte admitted",
+      "passed": true
+    },
+    {
+      "name": "XBRL extraction uses the admitted document handoff",
+      "passed": true
+    },
+    {
+      "name": "exact declared numbers and nil render without issuer-truth claims",
+      "passed": true
+    },
+    {
+      "name": "saved XBRL declarations replay exactly",
+      "passed": true
+    },
+    {
+      "name": "comparison uses the last two distinct extractions",
+      "passed": true
+    },
+    {
+      "name": "same-period literal differences and missing values are readable",
+      "passed": true
+    },
+    {
+      "name": "comparison replays with identical cited declarations",
+      "passed": true
+    },
+    {
+      "name": "consecutive extractions hand off unambiguous duration contexts",
+      "passed": true
+    },
+    {
+      "name": "cited calendar-period differences preserve negative and missing bases",
+      "passed": true
+    },
+    {
+      "name": "period evidence reproduces against its original knowledge cutoff",
+      "passed": true
+    },
+    {
+      "name": "conflicting revenue withholds gross margin and cites both rows",
+      "passed": true
+    },
+    {
+      "name": "supplier review receives the admitted authored document",
+      "passed": true
+    },
+    {
+      "name": "supplier wording conflict includes original evidence ranges",
+      "passed": true
+    },
+    {
+      "name": "saved supplier declarations replay their original evidence",
+      "passed": true
+    },
+    {
+      "name": "upstream paths preserve source citations and exclude tentative wording",
+      "passed": true
+    },
+    {
+      "name": "saved paths retain their source and witness identities",
+      "passed": true
+    },
+    {
+      "name": "dark automated accessibility",
+      "passed": true
+    },
+    {
+      "name": "light automated accessibility",
+      "passed": true
+    },
+    {
+      "name": "320px no document overflow",
+      "passed": true
+    },
+    {
+      "name": "375px no document overflow",
+      "passed": true
+    },
+    {
+      "name": "768px no document overflow",
+      "passed": true
+    },
+    {
+      "name": "1440px no document overflow",
+      "passed": true
+    },
+    {
+      "name": "all sixteen existing sections retained",
+      "passed": true
+    },
+    {
+      "name": "no JavaScript exceptions",
+      "passed": true
+    },
+    {
+      "name": "no external browser requests",
+      "passed": true
+    }
+  ],
+  "passed": 59,
+  "failed": 0,
+  "chromium_version": "151.0.7922.173",
+  "javascript_errors": [],
+  "external_requests": [],
+  "classification": "AUTHORED_SYNTHETIC_RESEARCH_ONLY",
+  "orders_submitted": 0,
+  "formal_accessibility_certified": false
+}

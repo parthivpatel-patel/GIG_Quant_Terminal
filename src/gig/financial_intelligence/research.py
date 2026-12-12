@@ -515,6 +515,11 @@ def replay(corpus: FinancialCorpus, record_id: str) -> dict[str, Any]:
     again: dict[str, Any] | None
     if operation == "statements":
         again = statements(corpus, saved["document_id"], _legacy=legacy)
+    elif operation == "dependency-paths":
+        from gig.financial_intelligence.relationships import dependency_paths
+
+        again = dependency_paths(corpus, saved["document_ids"], saved["as_of"], saved["focus"],
+                                 saved["direction"], saved["max_hops"], replay=True)
     elif operation == "supply-claims":
         from gig.financial_intelligence.relationships import supply_claims
 

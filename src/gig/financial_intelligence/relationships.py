@@ -84,3 +84,59 @@ def supply_claims(corpus: FinancialCorpus, document_ids, as_of, *, replay=False)
                         "conflicting_pairs": sum(row["wording_state"] == "CONFLICTING" for row in rows)},
             "issuer_identity_state": "UNKNOWN", "content_truth_state": "UNKNOWN", "trading_approved": False}
     return {**body, "record_id": digest(body)}
+
+
+def dependency_paths(corpus: FinancialCorpus, document_ids, as_of, focus, direction, max_hops, *, replay=False):
+    """Bounded shortest paths over unopposed assertions in the selected disclosures.
+
+    Each reachable mention gets one deterministic witness path, plus an exact
+    count of equal-length alternatives. No inferred direct edges are added.
+    """
+    if not isinstance(focus, str) or not re.fullmatch(_SYMBOL, focus) or any(c.isspace() for c in focus):
+        raise ValueError("a canonical exchange-qualified focal mention is required")
+    if direction not in ("UPSTREAM", "DOWNSTREAM") or type(max_hops) is not int or not 1 <= max_hops <= 4:
+        raise ValueError("select upstream or downstream and one to four hops")
+    claims = supply_claims(corpus, document_ids, as_of, replay=replay)
+    graph: dict[str, list[tuple[str, int]]] = {}
+    blocked = []
+    for index, row in enumerate(claims["rows"]):
+        if row["wording_state"] != "ASSERTED":
+            blocked.append(index)
+            continue
+        start, end = row["supplier_mention"], row["customer_mention"]
+        if direction == "UPSTREAM":
+            start, end = end, start
+        graph.setdefault(start, []).append((end, index))
+
+    frontier: dict[str, tuple[list[str], list[int], int]] = {focus: ([focus], [], 1)}
+    seen = {focus}
+    witnesses = []
+    for hops in range(1, max_hops + 1):
+        following: dict[str, tuple[list[str], list[int], int]] = {}
+        for node, (path, edges, count) in sorted(frontier.items()):
+            for neighbor, index in graph.get(node, []):
+                if neighbor in seen:
+                    continue
+                prior = following.get(neighbor)
+                witness = (path + [neighbor], edges + [index])
+                if prior is not None:
+                    witness = min(witness, (prior[0], prior[1]))
+                following[neighbor] = (*witness, count + (prior[2] if prior else 0))
+        for neighbor, (path, edges, count) in sorted(following.items()):
+            citations = [e["citation"] for i in edges for e in claims["rows"][i]["evidence"]]
+            witnesses.append({"mention": neighbor, "hops": hops, "path": path, "claim_indices": edges,
+                              "shortest_path_count": count, "relationship_truth": "UNKNOWN",
+                              "latest_cited_knowledge": max((c["known_at"] for c in citations), key=aware_timestamp)})
+        seen.update(following)
+        frontier = following
+        if not frontier:
+            break
+    body = {**claims, "operation": "dependency-paths", "profile": "directed-supply-witness-v1",
+            "focus": focus, "direction": direction, "max_hops": max_hops,
+            "metrics": {**claims["metrics"], "reachable_mentions": len(witnesses),
+                        "excluded_pairs": len(blocked)},
+            "excluded_claim_indices": blocked, "witnesses": witnesses,
+            "path_state": "AVAILABLE" if witnesses else "NO_UNOPPOSED_PATH",
+            "scope": "Selected authored disclosures only. Unopposed wording establishes neither dependency nor financial exposure."}
+    del body["record_id"]
+    return {**body, "record_id": digest(body)}
