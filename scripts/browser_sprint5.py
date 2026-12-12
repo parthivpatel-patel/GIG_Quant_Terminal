@@ -283,6 +283,11 @@ def main():
                     check("saved watch decision scored on a later panel", outcome["schedule_id"] == plan["data"]["schedule_id"]
                           and outcome["tick_id"] == tick["data"]["tick_id"] and outcome["dataset_id"] == early["data"]["dataset_id"]
                           and outcome["metrics"]["observed_paths"] > 0 and outcome["trading_approved"] is False)
+                    check("the path view distinguishes frozen marks from intrabar evidence",
+                          outcome["mark_method"] == "FROZEN_RAW_ENTRY_V2"
+                          and "Original entry mark to raw close" in page.locator("#analysis-summary").inner_text()
+                          and "intrabar path unknown" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "exit-marks.png"))
                     replay = action("schedule-outcome-replay", "research-strategy")["data"]
                     check("immutable schedule outcome replays by identity", replay == outcome)
                     check("review shows completed and incomplete paths", "Completed paths" in page.locator("#analysis-summary").inner_text()

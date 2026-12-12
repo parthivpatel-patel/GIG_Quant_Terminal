@@ -21,6 +21,7 @@ import pandas as pd
 from gig.artifacts import write_immutable
 from gig.checks import integer
 from gig.data.validated import PointInTimeStore
+from gig.research.exit_paths import close_path
 from gig.research.model_pipeline import sha256
 from gig.research.path_costs import cost_grid, path_costs
 from gig.risk.analytics import portfolio_risk
@@ -738,47 +739,15 @@ class ResearchStrategyWorkspace:
         grid = panel.pivot(index="timestamp", columns="instrument_id", values="return_1")
         grid.index = pd.to_datetime(grid.index, utc=True)
         window = grid.loc[(grid.index > decision) & (grid.index <= at)].sort_index().head(horizon)
-        rows_out: list[dict[str, Any]] = []
+        closes = panel.pivot(index="timestamp", columns="instrument_id", values="raw_close")
+        closes.index = pd.to_datetime(closes.index, utc=True)
+        raw = dataset["request"]["adjustment"] == "RAW"
+        rows_out = []
         for row in sized["rows"]:
             symbol = row["instrument_id"]
-            forward = window.reindex(columns=[symbol])[symbol]
-            if forward.empty:
-                rows_out.append({
-                    "instrument_id": symbol, "side": row["side"], "outcome": "NO_FORWARD_PATH",
-                    "bars_observed": 0, "path_return": None, "hit_bar": None,
-                    "stop_loss_pct": str(stop), "take_profit_pct": str(take),
-                    "trading_approved": False,
-                })
-                continue
-            sign = 1.0 if row["side"] == "buy" else -1.0
-            wealth = 1.0
-            outcome = "PARTIAL_PATH"
-            bars_observed = 0
-            hit_bar = None
-            path_return = None
-            for index, daily in enumerate(forward, start=1):
-                if not np.isfinite(daily):
-                    break
-                wealth *= 1.0 + float(daily)
-                path_return = sign * (wealth - 1.0)
-                bars_observed = index
-                if index == horizon:
-                    outcome = "HORIZON"
-                if path_return <= -float(stop):
-                    outcome = "STOP_LOSS"
-                    hit_bar = index
-                    break
-                if path_return >= float(take):
-                    outcome = "TAKE_PROFIT"
-                    hit_bar = index
-                    break
-            rows_out.append({
-                "instrument_id": symbol, "side": row["side"], "outcome": outcome,
-                "bars_observed": bars_observed,
-                "path_return": None if path_return is None else float(path_return),
-                "hit_bar": hit_bar, "stop_loss_pct": str(stop), "take_profit_pct": str(take),
-                "trading_approved": False,
-            })
+            rows_out.append(close_path(row, window.reindex(columns=[symbol])[symbol],
+                                      closes.reindex(index=window.index, columns=[symbol])[symbol],
+                                      raw=raw, horizon=horizon, stop=stop, take=take))
         counts = {key: sum(1 for row in rows_out if row["outcome"] == key)
                   for key in ("STOP_LOSS", "TAKE_PROFIT", "HORIZON", "NO_FORWARD_PATH", "PARTIAL_PATH")}
         body = {
@@ -786,6 +755,7 @@ class ResearchStrategyWorkspace:
             "as_of": at.isoformat(),
             "decision_as_of": sized["as_of"],
             "outcome_dataset_id": outcome_dataset["dataset_id"],
+            "mark_method": "FROZEN_RAW_ENTRY_V2" if raw else "CHAINED_ADJUSTED_RETURNS_V2",
             "return_basis": "SIGNED_FIXED_UNITS_FROM_ENTRY_CLOSE_EXCLUDING_COSTS",
             "dataset_id": sized["dataset_id"],
             "screen_id": sized["screen_id"],
@@ -803,7 +773,8 @@ class ResearchStrategyWorkspace:
             "classification": "MODEL_ESTIMATE",
             "metrics": {**counts, "names": len(rows_out), "trading_approved": False},
             "notes": [
-                "Exit evaluation walks the saved return panel after the size decision clock.",
+                "Raw paths use the sized entry and subsequent unadjusted closes. Adjusted paths chain saved returns.",
+                "Extrema include the entry and observed closes through exit. Intrabar moves and fills are unknown.",
                 "Stops and targets are research barriers on path returns; they are not broker orders.",
                 "Missing forward paths remain NO_FORWARD_PATH and are never filled with zeros.",
             ],
@@ -862,7 +833,7 @@ class ResearchStrategyWorkspace:
         if len({item["size_id"] for item in evaluations}) != len(evaluations):
             raise ValueError("duplicate position book in exit feedback")
         if len({dumps(item["request"]) for item in evaluations}) != 1 or len({
-                item.get("return_basis", "LEGACY_SIGNED_PERIOD_COMPOUNDING") for item in evaluations}) != 1:
+                (item.get("return_basis", "LEGACY_SIGNED_PERIOD_COMPOUNDING"), item.get("mark_method")) for item in evaluations}) != 1:
             raise ValueError("exit feedback requires comparable barriers, horizons and return conventions")
         totals = {"STOP_LOSS": 0, "TAKE_PROFIT": 0, "HORIZON": 0, "NO_FORWARD_PATH": 0, "PARTIAL_PATH": 0, "names": 0}
         path_returns: list[float] = []
@@ -1861,6 +1832,7 @@ class ResearchStrategyWorkspace:
                   "feedback_id": result["data"]["feedback_id"], "barriers": saved["request"], "rows": saved["rows"],
                   "metrics": result["data"]["metrics"], "source": saved["source"],
                   "input_classification": saved["input_classification"], "return_basis": saved["return_basis"],
+                  "mark_method": saved["mark_method"],
                   "broker_connected": False, "trading_approved": False, "economically_validated": False}
         if grid is not None:
             report["cost_sensitivity"] = path_costs(self.load_size(size), saved, grid)
