@@ -130,5 +130,7 @@
   "wti-positioning-browser.json": "093bada6ac56910c40cb2c5cea8130097ac7ba9f96dcb1f1d7b667288dbbf30d",
   "wti-positioning.png": "64a3180d024e5a1ca21a59f2edabd8e531e4b8442f585c920272abddb8639f96",
   "xbrl-period-browser.json": "ed2daffdd426e035e97feb9d38bbe701e0872a7e796d1ce73d85f792432956e3",
-  "xbrl-period-change.png": "7fb4c0a0d1730dcbccd512c9ec1b8584cec229a3ec9470f714d8aa73d170b09c"
+  "xbrl-period-change.png": "7fb4c0a0d1730dcbccd512c9ec1b8584cec229a3ec9470f714d8aa73d170b09c",
+  "xbrl-ratio-browser.json": "3f92946d3dbd08f2e8d2bb0b936ef575047af3cb1628c5f122bffec03e0c2772",
+  "xbrl-ratio.png": "4ee5eff110d068818cdd6bdbe06e291cb4a85813de9f2a729204e933924a1680"
 }

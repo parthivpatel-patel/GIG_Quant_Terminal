@@ -85,6 +85,62 @@ class XBRLTests(unittest.TestCase):
                 "comparison_record_id": after["record_id"], "base_context_id": "c",
                 "comparison_context_id": "c", "as_of": after["known_at"], **updates}
 
+    def test_signed_ratio_bounds_replay_and_remain_bound_to_xml(self):
+        from fractions import Fraction
+
+        def read(value):
+            return Fraction(int(value["numerator"]), int(value["denominator"]))
+
+        before = self.saved(XML, "before")
+        later = XML.replace("2024-", "2025-").replace("1234.50", "1300.00")
+        after = self.saved(later, "after")
+        selection = {"numerator": "urn:gig:authored:taxonomy}Income", "denominator": "urn:gig:authored:taxonomy}Revenue",
+                     "unit": "{http://www.xbrl.org/2003/iso4217}USD"}
+        with localcontext() as ctx:
+            ctx.prec = 2
+            result = self.workspace.run(self.period_request(before, after, ratio=selection)).to_dict()["data"]
+        ratio = result["ratio_change"]
+        self.assertEqual(ratio["direction"], "INCREASE")
+        self.assertEqual(read(ratio["base"]["low"]), Fraction(-10055, 1234495))
+        self.assertEqual(read(ratio["base"]["high"]), Fraction(-10045, 1234505))
+        self.assertEqual(read(ratio["change_bps"]["low"]),
+                         10000 * (Fraction(-10055, 1299995) - Fraction(-10045, 1234505)))
+        for key, index in ratio["operand_rows"].items():
+            row = result["rows"][index]
+            self.assertEqual(row["concept"], selection[key])
+            for side, source in (("base", XML), ("comparison", later)):
+                ref = row[side][0]["citation"]
+                self.assertEqual(source.encode()[ref["source_start"]:ref["source_end"]].decode(), ref["source_excerpt"])
+        self.assertEqual(result["financial_truth_state"], "UNKNOWN")
+        self.assertFalse(result["trading_approved"])
+        replayed = FinancialIntelligenceWorkspace(self.root).run({
+            "operation": "research-replay", "record_id": result["record_id"]}).to_dict()["data"]
+        self.assertEqual(replayed["ratio_change"], ratio)
+        for bad in (None, [], {}, {**selection, "denominator": selection["numerator"]}, {**selection, "unit": True}):
+            with self.assertRaises(ValueError):
+                self.workspace.run(self.period_request(before, after, ratio=bad))
+
+    def test_ratio_refuses_unidentified_comparisons_and_rounding_overclaims(self):
+        selection = {"numerator": "urn:gig:authored:taxonomy}Income", "denominator": "urn:gig:authored:taxonomy}Revenue",
+                     "unit": "{http://www.xbrl.org/2003/iso4217}USD"}
+        before = self.saved(XML, "before")
+        later = XML.replace("2024-", "2025-")
+        for i, (sample, reason) in enumerate((
+                (later.replace('decimals="2"', ''), "UNKNOWN_DECLARED_DECIMALS"),
+                (later.replace('decimals="2">1234.50', 'decimals="-4">1234.50'), "DENOMINATOR_NOT_STRICTLY_POSITIVE"),
+                (later.replace('-10.05', '').replace('<g:Income ', '<g:Income xsi:nil="true" '), "UNAVAILABLE_DECLARED_NIL"),
+                (later.replace("i:USD", "i:GBP"), "UNAVAILABLE_NO_MATCHING_DECLARATION"),
+                (later.replace('</x:xbrl>', '<g:Income contextRef="c" unitRef="USD" decimals="2">0</g:Income></x:xbrl>'),
+                 "UNAVAILABLE_AMBIGUOUS_DECLARATIONS"))):
+            after = self.saved(sample, "sample-"+str(i))
+            ratio = self.workspace.run(self.period_request(before, after, ratio=selection)).to_dict()["data"]["ratio_change"]
+            self.assertEqual((ratio["reason"], ratio["direction"], ratio["change_bps"]), (reason, "UNKNOWN", None))
+        for accuracy, direction in (("2", "INDETERMINATE"), ("INF", "UNCHANGED")):
+            first = self.saved(XML.replace('decimals="2"', f'decimals="{accuracy}"'), "first-"+accuracy.lower())
+            second = self.saved(later.replace('decimals="2"', f'decimals="{accuracy}"'), "second-"+accuracy.lower())
+            ratio = self.workspace.run(self.period_request(first, second, ratio=selection)).to_dict()["data"]["ratio_change"]
+            self.assertEqual(ratio["direction"], direction)
+
     def test_consecutive_periods_replay_original_citations_and_exact_rates(self):
         first = self.saved(XML, "annual-before")
         second_xml = XML.replace("2024-", "2025-").replace("1234.50", "1246.845")

@@ -908,7 +908,9 @@
 <g:Revenue contextRef="c" unitRef="USD" decimals="2">1234.50</g:Revenue>
 <g:Income contextRef="c" unitRef="USD" decimals="2">-10.05</g:Income>
 <g:Missing contextRef="c" unitRef="USD" xsi:nil="true"/></x:xbrl>` };
-  examples["workspace-financial-xbrl-period"] = {operation: "xbrl-period-change", base_record_id: "0".repeat(64),
+  examples["workspace-financial-xbrl-period"] = {operation: "xbrl-period-change",
+    ratio: { numerator: "urn:gig:authored:taxonomy}Income", denominator: "urn:gig:authored:taxonomy}Revenue",
+      unit: "{http://www.xbrl.org/2003/iso4217}USD" }, base_record_id: "0".repeat(64),
     comparison_record_id: "0".repeat(64), base_context_id: "", comparison_context_id: "", as_of: ""};
   examples["workspace-financial-xbrl-compare"] = { operation: "xbrl-compare", base_record_id: "0".repeat(64), comparison_record_id: "0".repeat(64) };
   examples["workspace-financial-xbrl"] = { operation: "xbrl-instance", document_id: "0".repeat(64) };
@@ -2147,6 +2149,24 @@
           ["Declared entity", data.contexts[0].declaration.declared_entity], ["Comparable facts", data.comparable_count]);
         for (const row of data.rows.slice(0, 24)) entries.push([row.concept.split("}").pop(), (row.delta ?? row.delta_state)
           + " · " + row.unit + " · relative change " + (row.relative_change ? row.relative_change.numerator + "/" + row.relative_change.denominator : row.relative_change_state)]);
+        if (data.ratio_change) {
+          const ratio = data.ratio_change, pick = data.ratio;
+          const format = (v, scale = 1) => (scale * Number(v.numerator) / Number(v.denominator)).toPrecision(6);
+          entries.push(["Selected ratio", pick.numerator + " / " + pick.denominator + " · " + pick.unit],
+            ["Rounding sensitivity", ratio.reason || ratio.direction], ["Ratio scope", ratio.scope]);
+          if (ratio.state === "AVAILABLE") {
+            const change = ratio.change_bps;
+            entries.push(["Declared ratio", format(ratio.base.literal, 100) + "% → " + format(ratio.comparison.literal, 100) + "%"],
+              ["Change in basis points", format(change.literal) + " · range " + format(change.low) + " to " + format(change.high)]);
+            for (const key of ["numerator", "denominator"]) {
+              const operand = data.rows[ratio.operand_rows[key]];
+              for (const period of ["base", "comparison"]) {
+                const ref = operand[period][0].citation;
+                entries.push([key + " · " + period, ref.source_excerpt + " · bytes [" + ref.source_start + ", " + ref.source_end + ") · " + ref.raw_sha256]);
+              }
+            }
+          }
+        }
         entries.push(["Evidence", "Declared values from original XML. Filing time and economic significance are unknown."]);
       }
       if (data.operation === "xbrl-compare") {
