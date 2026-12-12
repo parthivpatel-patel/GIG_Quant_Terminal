@@ -1051,6 +1051,8 @@
   }).flat();
   examples["workspace-microstructure-admit"] = { source: "authored-sprint6-events", classification: "SYNTHETIC", feed: "AUTHORED_PRINT_AND_QUOTE_FIXTURE", instrument_id: "SYN101", currency: "USD", events: microEvents };
   examples["workspace-microstructure-research"] = { source: "authored-sprint6-events", classification: "SYNTHETIC", feed: "AUTHORED_PRINT_AND_QUOTE_FIXTURE", instrument_id: "SYN101", start: microStamp(0), end: microStamp(11500), as_of: microStamp(11500), max_quote_age_ns: 5000000000, lag_ns: 0, bucket_volume: 5, window_buckets: 2, participation_rate: .1, proposed_quantity: 1 };
+  workspaceActions["workspace-passive-queue"] = "microstructure-research";
+  examples["workspace-passive-queue"] = { ...examples["workspace-microstructure-research"], passive_side: "SELL", proposed_quantity: 3 };
   workspaceActions["workspace-route-replay"] = "microstructure-replay";
   examples["workspace-route-replay"] = { report_id: "0".repeat(64) };
   workspaceActions["workspace-route-second-book"] = "microstructure-admit";
@@ -1307,6 +1309,7 @@
       "provenance": "Evaluate a lineage record and its ancestry for archive inspection, point-in-time research or funded allocation at a cutoff. Missing publication, revision, identity, currency or availability evidence yields UNKNOWN, never ELIGIBLE.",
       "workspace-microstructure-admit": "Admit explicitly authored SYNTHETIC quote and trade-print events with separate observation, acquisition and knowledge clocks. Quotes or displayed depth are not represented as executed liquidity.",
       "workspace-microstructure-research": "Compute causal quote/print diagnostics from admitted events: best-queue OFI, trade classification, Kyle regression and volume-bucket VPIN where supported. Capacity and impact estimates remain model assumptions, not executable liquidity.",
+      "workspace-passive-queue": "Join the selected synthetic book at the start clock. Compare queue priority assumptions until the first price change or evidence gap. Replay with the saved microstructure report.",
       "workspace-route-replay": "Recompute a saved venue allocation against its pinned quotes, fee assumptions and decision time.",
       "workspace-route-second-book": "After admitting the authored quotes and prints, save a second synthetic venue quote for the same instrument.",
       "workspace-route-simulate": "Compare two admitted synthetic books at one knowledge cutoff. Allocate whole units across top levels by fee-adjusted price subject to an all-in USD limit. Replay from saved microstructure evidence.",
@@ -1654,6 +1657,15 @@
     if (!["AVAILABLE", "STALE"].includes(result.state) || !isObject(data)) return;
     const entries = [];
     showScan(data);
+    if (data.passive_queue) {
+      const queue = data.passive_queue;
+      entries.push(["Synthetic queue", queue.side + " " + queue.quantity + " · " + data.instrument_id],
+        ["Evidence", queue.state + " · " + queue.stop.replaceAll("_", " ")],
+        ["Resting price", queue.price == null ? "Unknown" : queue.price + " USD"],
+        ["Same-side print units", queue.matched_print_units ?? "Unknown"]);
+      for (const leg of queue.scenarios) entries.push([leg.priority_assumption.replaceAll("_", " ") + " · " + leg.initial_ahead + " ahead",
+        leg.modeled_units + " modeled · " + leg.residual_units + " residual"]);
+    }
     if (data.schema_version === "synthetic-displayed-routing-v1") {
       entries.push(["Synthetic route", data.route_state + " · " + data.request.side + " " + data.request.quantity + " " + data.instrument_id],
         ["All-in limit", data.request.limit_usd + " USD per unit"],
@@ -1964,6 +1976,10 @@
     if (data.schema_version === "synthetic-displayed-routing-v1") {
       $("analysis-summary-title").textContent = "Offline venue comparison";
       $("analysis-summary-note").textContent = "Synthetic displayed quantities only. Fill probability and executable liquidity are unknown. No orders sent.";
+    }
+    if (data.passive_queue) {
+      $("analysis-summary-title").textContent = "Passive queue sensitivity";
+      $("analysis-summary-note").textContent = data.passive_queue.limitations;
     }
     if (data.version === "executed-cost-evidence-v4") {
       $("analysis-summary-title").textContent = "Execution spread attribution";

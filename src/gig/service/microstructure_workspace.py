@@ -22,6 +22,7 @@ from gig.microstructure import (
     routing,
     vpin,
 )
+from gig.microstructure.passive import passive_queue
 from gig.service.contracts import Contract, State
 from gig.service.serialization import dumps, loads, public_error
 from gig.service.workspace import TerminalWorkspace, _age, _fields, _text
@@ -206,7 +207,7 @@ class MicrostructureWorkspace:
 
     @staticmethod
     def _request(payload):
-        _fields(payload, RUN, RUN)
+        _fields(payload, RUN | {"passive_side"}, RUN)
         request = loads(dumps(payload))
         MicrostructureWorkspace._header({**request, "currency": "USD"})
         for key in ("start", "end", "as_of"):
@@ -220,6 +221,10 @@ class MicrostructureWorkspace:
             raise ValueError("positive VPIN window required")
         for key in ("bucket_volume", "participation_rate", "proposed_quantity"):
             request[key] = _number(request[key], positive=True)
+        if "passive_side" in request and (
+                request["classification"] != "SYNTHETIC" or request["passive_side"] not in ("BUY", "SELL")
+                or not request["proposed_quantity"].is_integer() or request["lag_ns"]):
+            raise ValueError("FIFO requires a synthetic book, explicit side, whole quantity and zero lag")
         if request["participation_rate"] > 1:
             raise ValueError("participation fraction cannot exceed one")
         return request
@@ -291,8 +296,13 @@ class MicrostructureWorkspace:
         if estimate["excluded_unknown_volume"]:
             estimate["state"] = "UNKNOWN"
         volume = math.fsum(sizes)
+        queue = {}
+        if "passive_side" in request:
+            book = _latest(quotes, start)
+            updates = [row for row in _first(evidence) if start < _clock(row["event_at"]) <= end]
+            queue["passive_queue"] = passive_queue(request, book[-1] if book else None, updates)
         capacity = volume*request["participation_rate"]
-        return {"schema_version": VERSION, "request": request, "source": request["source"], "feed": request["feed"],
+        return {**queue, "schema_version": VERSION, "request": request, "source": request["source"], "feed": request["feed"],
             "implementation_provenance": {"numpy": version("numpy"), "kernel": "gig.microstructure.analytics", "version": VERSION},
             "instrument_id": request["instrument_id"], "input_classification": request["classification"],
             "as_of": request["as_of"], "observed_at": max((r["event_at"] for r in [*original_quotes, *original_trades]), key=aware_timestamp),
