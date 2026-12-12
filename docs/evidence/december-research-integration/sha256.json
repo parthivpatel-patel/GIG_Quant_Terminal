@@ -12,6 +12,8 @@
   "cross-wti.json": "5b5e0aa803879d0c9e5d9704f0e1bfe474c95d2f8b16e571da0753cd19c7dab3",
   "dependency-browser.json": "600f9400f5a6bf60d6b7d591746d75a4fc34b436eda92e61eb6fa94fd1e4e45a",
   "dependency-paths.png": "afce4b033fd58e445ab2e04e60ee8574273223dfdc51ba994b81392d68150c47",
+  "dependency-revisions-browser.json": "f773ed14ec174f6c8c1182c4e6fda3b9203ad228a49fc13a02dbfe4c6a26387c",
+  "dependency-revisions.png": "2c96d41ec7a6b64f6ff060b0f266e5741b76e8559bcb5ef77c21b9576f5ee838",
   "director-checks.json": "b1cc62810a3003ed4de82825d1a21fe8c0684c3e9b256ca5d1bacf51aaffa91d",
   "director-readiness-benchmark.json": "be165fcfa586d9cd7cbc3db820c0fa7151ffd6c65dc0d4689af05435970c1b2c",
   "dispatch-browser.json": "0714f847380262848c5298830c816c3833560aacff2fe614447962493df80f80",
