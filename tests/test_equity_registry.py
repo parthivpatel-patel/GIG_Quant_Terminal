@@ -34,7 +34,7 @@ EQUITY = tuple(r for r in investigations() if r.dataset_id == DATASET)
 
 def test_immutable_registry_rejects_duplicate_methods_and_execution_identities():
     rows = investigations()
-    assert len(rows) == 7 and len(REGISTRY) == 7
+    assert len(rows) == 8 and len(REGISTRY) == 8
     with pytest.raises(TypeError):
         REGISTRY['arbitrary'] = rows[0]
     with pytest.raises(ValueError, match='duplicate'):

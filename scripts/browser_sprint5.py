@@ -275,6 +275,8 @@ def main():
                           and inspection["recovery_status"] == "NO_PENDING_MARKER" and inspection["committed_ticks"] == 1
                           and inspection["oms_effects_reconciled"] is False and inspection["writer_liveness"] == "UNKNOWN")
                     check("execution recovery summary labels uncertainty", "Worker liveness" in page.locator("#analysis-summary").inner_text())
+                    check("recovery does not equate local results with reconciled effects",
+                          inspection["local_candidate"] is None and "cannot release the execution fence" in page.locator("#analysis-summary").inner_text())
                     page.locator("#analysis-summary").screenshot(path=str(output / "schedule-recovery.png"))
                     outcome = action("schedule-outcome", "research-strategy", change={
                         "outcome_dataset_id": dataset["data"]["dataset_id"], "now": dataset["data"]["as_of"]})["data"]
