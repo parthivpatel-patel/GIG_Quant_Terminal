@@ -9,19 +9,20 @@ from __future__ import annotations
 from typing import Any
 
 from gig.research_org.backlog import APPROVED, CANDIDATE, SEED
+from gig.research_org.cross_positioning import run_cross_positioning
 from gig.research_org.cycle import status
 from gig.research_org.director import admit_claim, admit_result, propose
 from gig.research_org.energy_experiment import run_energy_direction
 from gig.research_org.equity_experiments import run_equity_range, run_equity_volume
 from gig.research_org.experiment import run_seeded
 from gig.research_org.futures_experiment import run_futures
-from gig.research_org.ledger import ResearchLedger
+from gig.research_org.ledger import ResearchLedger, ResultConflict
 from gig.research_org.positioning_experiment import run_positioning
 from gig.research_org.template_catalog import investigations, run_boc_volatility, run_ecb_risk
 from gig.research_org.treasury_experiment import run_treasury
 from gig.research_org.treasury_followup import run_followup
 
-RUNNERS = {"lagged_sign": run_seeded, "futures_tsmom": run_futures, "treasury_yield": run_treasury,
+RUNNERS = {"cross_positioning": run_cross_positioning, "lagged_sign": run_seeded, "futures_tsmom": run_futures, "treasury_yield": run_treasury,
            "treasury_reversal": run_followup, "ecb_risk": run_ecb_risk,
            "boc_volatility": run_boc_volatility, "equity_range": run_equity_range, "equity_volume": run_equity_volume,
            "emini_long_share": run_positioning, "wti_direction": run_energy_direction}
@@ -108,7 +109,7 @@ def _tick_under_lease(ledger: ResearchLedger, owner: str) -> dict[str, Any]:
         return payload
     runner_name = claimed.get("runner") or RUNNER_BY_JOB.get(job_id)
     runner = RUNNERS.get(str(runner_name))
-    if runner is None:
+    if runner is None or runner_name != RUNNER_BY_JOB.get(job_id):
         ledger.complete_job(job_id, "FAILED", "unknown job", lease_owner=owner, attempt=attempt)
         payload = status(ledger)
         payload["tick"] = {"action": "failed", "job_id": job_id, "deduplicated": False}
@@ -123,15 +124,23 @@ def _tick_under_lease(ledger: ResearchLedger, owner: str) -> dict[str, Any]:
                            "error": "experiment failed"}
         payload["deduplicated"] = False
         return payload
-    if not admit_result(ledger, job_id, report):
+    if not isinstance(digest, str) or not admit_result(ledger, job_id, report, digest=digest):
         ledger.complete_job(job_id, "FAILED", "result does not match approved dataset or research scope",
                             lease_owner=owner, attempt=attempt)
         payload = status(ledger)
         payload["tick"] = {"action": "failed", "job_id": job_id, "deduplicated": False,
                            "error": "result does not match approved dataset or research scope"}
         return payload
-    last, deduplicated = ledger.finish_claim(job_id, digest, report, actor=str(runner_name),
-                                            lease_owner=owner, attempt=attempt)
+    try:
+        last, deduplicated = ledger.finish_claim(job_id, digest, report, actor=str(runner_name),
+                                                lease_owner=owner, attempt=attempt)
+    except ResultConflict:
+        ledger.complete_job(job_id, "FAILED", "conflicting research result", lease_owner=owner, attempt=attempt)
+        payload = status(ledger)
+        payload["tick"] = {"action": "failed", "job_id": job_id, "deduplicated": False,
+                           "error": "conflicting research result"}
+        payload["deduplicated"] = False
+        return payload
     payload = status(ledger)
     payload["last"] = last
     payload["deduplicated"] = deduplicated

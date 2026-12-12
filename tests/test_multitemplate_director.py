@@ -1,6 +1,7 @@
 """Finite multi-dataset planning: approval, admission, identity and recovery."""
 from __future__ import annotations
 
+import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -9,6 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
+from gig.research.experiment import config_hash
 from gig.research_org import director, scheduler
 from gig.research_org.ledger import ResearchLedger
 from gig.research_org.service import ResearchWorker
@@ -20,19 +22,27 @@ ECB, BOC = TEMPLATES[1:]
 def _ready(dataset_id):
     return {"dataset_id": dataset_id, "state": "AVAILABLE", "reason": "Authored readiness fixture; no provider observation claim.",
             "sha256": ("a" if dataset_id == ECB.dataset_id else "b") * 64,
-            "provider": "TEST_FIXTURE", "publication_time": "UNKNOWN", "revision_knowledge_time": "UNKNOWN"}
+            "provider": "TEST_FIXTURE", "classification": "SYNTHETIC", "publication_time": "UNKNOWN", "revision_knowledge_time": "UNKNOWN"}
 
 
 def _runner(template, calls):
     def run():
         calls.append(template.hypothesis_id)
-        return "test-" + template.hypothesis_id, {
+        config = {"hypothesis_id": template.hypothesis_id, "dataset": template.dataset_id,
+                  "fixture_sha256": _ready(template.dataset_id)["sha256"], "version": template.method_version}
+        report = {
+            "configuration": config, "allocation_eligibility": "UNAVAILABLE", "strategy": template.module,
+            "experiment_version": template.method_version,
             "hypothesis_id": template.hypothesis_id, "verdict": "INCONCLUSIVE", "classification": "SYNTHETIC",
             "economic_claim": "NONE", "orders_submitted": 0, "models_promoted": 0,
             "dataset": {"id": template.dataset_id, "sha256": _ready(template.dataset_id)["sha256"]},
             "role_outputs": {"quant": {"state": "COMPLETED", "output": "Authored test workflow"},
                              "skeptic": {"state": "COMPLETED", "output": {"verdict": "INCONCLUSIVE", "checks": {"fixture": True}}}},
         }
+        report["skeptic"] = report["role_outputs"]["skeptic"]["output"]
+        report["result_hash"] = hashlib.sha256(json.dumps(
+            report, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+        return config_hash(config), report
     return run
 
 
@@ -46,9 +56,9 @@ def _finish_seeds(ledger):
 def test_catalog_distinguishes_registered_templates_and_datasets_without_mutation(tmp_path):
     ledger = ResearchLedger(tmp_path / "org")
     data = director.status(ledger)
-    assert data["version"] == 3 and data["template_count"] == 7
-    assert len({r["dataset_id"] for r in data["objectives"]}) == 6
-    assert len({r["method"] for r in data["objectives"]}) == 7
+    assert data["version"] == 3 and data["template_count"] == 8
+    assert len({r["dataset_id"] for r in data["objectives"]}) == 7
+    assert len({r["method"] for r in data["objectives"]}) == 8
     assert data["objectives"][0]["objective_id"] == director.OBJECTIVE_ID
     assert all(r["status"] == "NOT_APPROVED" for r in data["objectives"])
     assert not ledger.path.exists()
@@ -60,7 +70,7 @@ def test_each_registered_objective_requires_its_own_durable_approval(tmp_path):
     with patch.object(director, "dataset_readiness", side_effect=_ready):
         director.approve(ledger, ECB.objective_id)
         data = director.status(ResearchLedger(tmp_path))
-    assert [r["status"] for r in data["objectives"]] == ["NOT_APPROVED", "APPROVED", "NOT_APPROVED", "NOT_APPROVED", "NOT_APPROVED", "NOT_APPROVED", "NOT_APPROVED"]
+    assert [r["status"] for r in data["objectives"]] == ["NOT_APPROVED", "APPROVED", "NOT_APPROVED", "NOT_APPROVED", "NOT_APPROVED", "NOT_APPROVED", "NOT_APPROVED", "NOT_APPROVED"]
     assert ledger.count() == 0 and ledger.scheduler_state()["desired"] == "STOPPED"
     with pytest.raises(ValueError):
         director.approve(ledger, "arbitrary-unbounded-hypothesis")
@@ -171,7 +181,7 @@ def test_two_approved_investigations_preserve_worker_budget_and_resume(tmp_path)
         again.wait(20)
         assert json.dumps(director.status(ResearchLedger(tmp_path)), sort_keys=True) == before
     assert calls == [ECB.hypothesis_id, BOC.hypothesis_id]
-    assert [r["status"] for r in data["objectives"]] == ["NOT_APPROVED", "COMPLETED", "COMPLETED", "NOT_APPROVED", "NOT_APPROVED", "NOT_APPROVED", "NOT_APPROVED"]
+    assert [r["status"] for r in data["objectives"]] == ["NOT_APPROVED", "COMPLETED", "COMPLETED", "NOT_APPROVED", "NOT_APPROVED", "NOT_APPROVED", "NOT_APPROVED", "NOT_APPROVED"]
     quant = next(r for r in data["roles"] if r["id"] == "quant")
     assert quant["workflow_count"] == 2
     assert len(data["memory"]) == 5

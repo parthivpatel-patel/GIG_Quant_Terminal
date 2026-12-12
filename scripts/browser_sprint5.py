@@ -251,6 +251,13 @@ def main():
                           page.locator("#analysis-summary").inner_text())
                     page.locator("#analysis-summary").screenshot(path=str(output / "model-trial-control.png"))
                     check("trial-adjusted evidence replays", action("signals-replay")["data"] == trials)
+                    dissimilar = action("model-overlap", "research-signals")["data"]
+                    check("two instruments cannot establish estimator diversity",
+                          dissimilar["model_budget"]["overlap"]["state"] == "ABSTAIN" and not dissimilar["rows"]
+                          and not dissimilar["usable_for_portfolio"] and "Rank overlap" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "rank-overlap.png"))
+                    check("overlap abstention replays from the same pinned models",
+                          action("signals-replay")["data"] == dissimilar)
                     # A later dataset is reserved for scoring the previously saved decision.
                     decision = "2026-11-02T15:35:00Z"
                     early = action("research-dataset", change={"end": decision, "as_of": decision})
@@ -275,12 +282,19 @@ def main():
                           and inspection["recovery_status"] == "NO_PENDING_MARKER" and inspection["committed_ticks"] == 1
                           and inspection["oms_effects_reconciled"] is False and inspection["writer_liveness"] == "UNKNOWN")
                     check("execution recovery summary labels uncertainty", "Worker liveness" in page.locator("#analysis-summary").inner_text())
+                    check("recovery does not equate local results with reconciled effects",
+                          inspection["local_candidate"] is None and "cannot release the execution fence" in page.locator("#analysis-summary").inner_text())
                     page.locator("#analysis-summary").screenshot(path=str(output / "schedule-recovery.png"))
                     outcome = action("schedule-outcome", "research-strategy", change={
                         "outcome_dataset_id": dataset["data"]["dataset_id"], "now": dataset["data"]["as_of"]})["data"]
                     check("saved watch decision scored on a later panel", outcome["schedule_id"] == plan["data"]["schedule_id"]
                           and outcome["tick_id"] == tick["data"]["tick_id"] and outcome["dataset_id"] == early["data"]["dataset_id"]
                           and outcome["metrics"]["observed_paths"] > 0 and outcome["trading_approved"] is False)
+                    check("the path view distinguishes frozen marks from intrabar evidence",
+                          outcome["mark_method"] == "FROZEN_RAW_ENTRY_V2"
+                          and "Original entry mark to raw close" in page.locator("#analysis-summary").inner_text()
+                          and "intrabar path unknown" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "exit-marks.png"))
                     replay = action("schedule-outcome-replay", "research-strategy")["data"]
                     check("immutable schedule outcome replays by identity", replay == outcome)
                     check("review shows completed and incomplete paths", "Completed paths" in page.locator("#analysis-summary").inner_text()
@@ -292,6 +306,16 @@ def main():
                           and f'{costs["covered_entry"]} of {costs["total_entry"]}' in page.locator("#analysis-summary").inner_text()
                           and "25 bps per side" in page.locator("#analysis-summary").inner_text())
                     page.locator("#analysis-summary").screenshot(path=str(output / "scheduled-outcomes.png"))
+                    factors = action("research-factor-attribution", "research-strategy", change={
+                        "size_id": outcome["size_id"], "horizon_bars": 3, "n_factors": 1,
+                        "outcome_dataset_id": dataset["data"]["dataset_id"], "now": dataset["data"]["as_of"]})["data"]
+                    check("fixed-unit path attribution identifies the saved lots and the unchanged decision panel",
+                          factors["dataset_id"] == early["data"]["dataset_id"] and len(factors["path"]) == 3
+                          and "no daily rebalance" in page.locator("#analysis-summary").inner_text()
+                          and "Frozen raw entry" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "sized-attribution.png"))
+                    check("attribution replays the same systematic and specific contributions",
+                          action("factor-attribution-replay", "research-strategy")["data"] == factors)
                     check("no JavaScript exceptions", not errors, errors)
                     browser.close()
             except Exception as exc:
