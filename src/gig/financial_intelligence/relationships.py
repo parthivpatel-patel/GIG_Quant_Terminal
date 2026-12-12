@@ -140,3 +140,80 @@ def dependency_paths(corpus: FinancialCorpus, document_ids, as_of, focus, direct
             "scope": "Selected authored disclosures only. Unopposed wording establishes neither dependency nor financial exposure."}
     del body["record_id"]
     return {**body, "record_id": digest(body)}
+
+
+def compare_dependencies(corpus: FinancialCorpus, base_record_id: str, comparison_record_id: str) -> dict:
+    """Compare two pinned path studies over the same logical sources and traversal policy."""
+    from gig.financial_intelligence import research
+
+    def study(identity):
+        # Check type before replay, preventing nested comparison graphs.
+        if research.load(corpus, identity)["operation"] != "dependency-paths":
+            raise ValueError("two saved dependency path reports required")
+        report = research.replay(corpus, identity)
+        by_source = {}
+        for key in report["document_ids"]:
+            source = corpus.document(key)["metadata"]
+            url = source["source_url"]
+            if url in by_source:
+                raise ValueError("ambiguous logical disclosure")
+            by_source[url] = {"document_id": key, "known_at": source["known_at"], "raw_sha256": source["raw_sha256"]}
+        return report, by_source
+
+    earlier, old = study(base_record_id)
+    later, new = study(comparison_record_id)
+    boundary = aware_timestamp(earlier["as_of"])
+    if aware_timestamp(later["as_of"]) <= boundary:
+        raise ValueError("increasing report cutoffs required")
+    if old.keys() != new.keys() or any(earlier[k] != later[k] for k in ("focus", "direction", "max_hops", "profile")):
+        raise ValueError("match the selected disclosures and traversal policy")
+    revisions = []
+    for url in sorted(old):
+        if old[url] == new[url]:
+            continue
+        if aware_timestamp(new[url]["known_at"]) <= boundary:
+            raise ValueError("later disclosure was already known at the first cutoff")
+        revisions.append({"source_url": url, "before": old[url], "after": new[url]})
+
+    def edges(report):
+        return {(r["supplier_mention"], r["customer_mention"]): r for r in report["rows"]}
+
+    before, after = edges(earlier), edges(later)
+    changes = []
+    for pair in sorted(before.keys() | after.keys()):
+        left, right = before.get(pair), after.get(pair)
+        a = left["wording_state"] if left else "NOT_MENTIONED"
+        b = right["wording_state"] if right else "NOT_MENTIONED"
+        if a != b:
+            changes.append({"supplier_mention": pair[0], "customer_mention": pair[1],
+                            "before": a, "after": b, "before_evidence": left["evidence"] if left else [],
+                            "after_evidence": right["evidence"] if right else []})
+
+    def routes(report):
+        return {w["mention"]: {"path": w["path"], "shortest_path_count": w["shortest_path_count"],
+                               "claim_indices": w["claim_indices"]} for w in report["witnesses"]}
+
+    prior, current = routes(earlier), routes(later)
+    paths = []
+    for mention in sorted(prior.keys() | current.keys()):
+        if mention not in prior:
+            status = "NEW_PATH"
+        elif mention not in current:
+            status = "PATH_LOST"
+        elif prior[mention]["path"] != current[mention]["path"]:
+            status = "WITNESS_CHANGED"
+        elif prior[mention]["shortest_path_count"] != current[mention]["shortest_path_count"]:
+            status = "ALTERNATIVE_COUNT_CHANGED"
+        else:
+            continue
+        paths.append({"mention": mention, "change": status, "before": prior.get(mention), "after": current.get(mention)})
+    body = {"implementation": IMPLEMENTATION, "operation": "dependency-changes", "profile": "paired-source-paths-v1",
+            "base_record_id": base_record_id, "comparison_record_id": comparison_record_id,
+            "base_as_of": earlier["as_of"], "as_of": later["as_of"], "revisions": revisions,
+            "focus": earlier["focus"], "direction": earlier["direction"], "max_hops": earlier["max_hops"],
+            "wording_changes": changes, "path_changes": paths,
+            "metrics": {"revised_documents": len(revisions), "wording_changes": len(changes), "path_changes": len(paths)},
+            "classification": "SYNTHETIC", "relationship_truth": "UNKNOWN", "economic_exposure": "UNKNOWN",
+            "trading_approved": False, "scope": "Only changes in selected authored wording and shortest witnesses. "
+            "An absent statement does not establish denial or termination of a relationship."}
+    return {**body, "record_id": digest(body)}

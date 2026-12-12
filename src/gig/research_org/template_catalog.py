@@ -12,6 +12,7 @@ from types import MappingProxyType
 from typing import Any
 
 from gig.data.treasury_reference import read_reference
+from gig.research_org import cross_positioning as cross
 from gig.research_org import energy_experiment as energy
 from gig.research_org import positioning_experiment as positioning
 from gig.research_org.treasury_experiment import FIXTURE, PROVENANCE
@@ -97,7 +98,12 @@ _ENERGY = ResearchTemplate(
     energy.QUESTION, energy.METHOD, 1, 70, 9, family="energy-positioning", estimated_cost_units=2,
     module="gig.research_org.energy_experiment")
 
-REGISTRY = build_registry((*TEMPLATES, *_EQUITY, _POSITIONING, _ENERGY))
+_CROSS = ResearchTemplate(
+    cross.OBJECTIVE, cross.HYPOTHESIS, cross.DATASET, "job-cross-positioning-v1", "cross_positioning",
+    cross.QUESTION, cross.METHOD, 1, 65, 10, family="cross-market-positioning", estimated_cost_units=3,
+    module="gig.research_org.cross_positioning")
+
+REGISTRY = build_registry((*TEMPLATES, *_EQUITY, _POSITIONING, _ENERGY, _CROSS))
 
 
 def investigations() -> tuple[ResearchTemplate, ...]:
@@ -128,6 +134,8 @@ def dataset_readiness(dataset_id: str) -> dict[str, Any]:
     if dataset_id == "uci-dow-jones-weekly-2011":
         from gig.research_org.equity_experiments import dataset_readiness as equity_readiness
         return equity_readiness()
+    if dataset_id == _CROSS.dataset_id:
+        return cross.readiness()
     if dataset_id == _ENERGY.dataset_id:
         from gig.data.energy_positioning import load_energy_positions
         try:
