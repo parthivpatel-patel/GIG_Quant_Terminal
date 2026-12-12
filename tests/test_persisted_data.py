@@ -187,6 +187,35 @@ class PersistedDataTests(unittest.TestCase):
             self.build()
         self.assertFalse((self.base / "research-datasets").exists())
 
+    def test_digest_hits_return_detached_panels_and_recheck_disk_and_index(self):
+        import os
+        from concurrent.futures import ThreadPoolExecutor
+
+        seed_persisted_fixture(self.base)
+        identity = self.build()["data"]["dataset_id"]
+        expected = self.workspace.load(identity)
+        with patch("gig.service.dataset_workspace.digest", side_effect=AssertionError("unexpected cold path")):
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                copies = list(pool.map(self.workspace.load, [identity] * 8))
+            copies[0]["rows"][0].clear()
+            self.assertTrue(all(item == expected for item in copies[1:]))
+            self.assertEqual(self.workspace.load(identity), expected)
+        path = self.base / "research-datasets/datasets" / (identity + ".json")
+        stat = path.stat()
+        original = path.read_bytes()
+        corrupted = original.replace(b"US:AAA", b"US:ZZZ", 1)
+        self.assertNotEqual(original, corrupted)
+        path.write_bytes(corrupted)
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        for _ in range(2):
+            with self.assertRaisesRegex(ValueError, "integrity"):
+                self.workspace.load(identity)
+        path.write_bytes(original)
+        with sqlite3.connect(self.base / "research-datasets/datasets.sqlite") as connection:
+            connection.execute("UPDATE datasets SET as_of='2020-01-01T00:00:00Z'")
+        with self.assertRaisesRegex(ValueError, "index"):
+            self.workspace.load(identity)
+
     def test_dataset_and_index_corruption_are_rejected_after_restart(self):
         seed_persisted_fixture(self.base)
         admitted = self.build()

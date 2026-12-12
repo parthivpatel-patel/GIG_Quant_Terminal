@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import re
 import sqlite3
+from collections import OrderedDict
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 from gig.artifacts import write_immutable
@@ -17,8 +21,36 @@ from gig.research.persisted_data import (
     fixed_path,
 )
 from gig.service.contracts import Contract, State
-from gig.service.serialization import dumps, loads, public_error
+from gig.service.serialization import DEFAULT_LIMITS, dumps, loads, public_error
 from gig.timestamps import aware_timestamp
+
+# Store only digest pairs, never private evidence or mutable results. Every
+# read still checks the current bytes and the separate publication index.
+_VERIFIED: OrderedDict[tuple[str, bytes], None] = OrderedDict()
+_VERIFY_LOCK = Lock()
+
+
+def _verified_panel(dataset_id: str, encoded: bytes) -> dict[str, Any]:
+    key = (dataset_id, hashlib.sha256(encoded).digest())
+    with _VERIFY_LOCK:
+        known = key in _VERIFIED
+        if known:
+            _VERIFIED.move_to_end(key)
+    if known:
+        # Identical canonical UTF-8 bytes already passed strict ingress and
+        # body validation in this process. Decode afresh for each caller.
+        return json.loads(encoded.decode("utf-8"))
+    document = loads(encoded)
+    if not isinstance(document, dict) or document.get("dataset_id") != dataset_id:
+        raise ValueError("dataset source identity mismatch")
+    body = {k: v for k, v in document.items() if k != "dataset_id"}
+    if digest(body) != dataset_id or dumps(document).encode() != encoded:
+        raise ValueError("persisted dataset integrity failure")
+    with _VERIFY_LOCK:
+        _VERIFIED[key] = None
+        if len(_VERIFIED) > 128:
+            _VERIFIED.popitem(last=False)
+    return document
 
 
 class PersistedDatasetWorkspace:
@@ -87,13 +119,8 @@ class PersistedDatasetWorkspace:
             row = connection.execute("SELECT as_of FROM datasets WHERE dataset_id=?", (dataset_id,)).fetchone()
         if row is None:
             raise FileNotFoundError("persisted research dataset is not published")
-        encoded = path.read_bytes()
-        document = loads(encoded)
-        if not isinstance(document, dict) or document.get("dataset_id") != dataset_id:
-            raise ValueError("dataset source identity mismatch")
-        body = {k: v for k, v in document.items() if k != "dataset_id"}
-        if digest(body) != dataset_id or dumps(document).encode() != encoded:
-            raise ValueError("persisted dataset integrity failure")
+        with path.open("rb") as handle:
+            document = _verified_panel(dataset_id, handle.read(DEFAULT_LIMITS.max_bytes + 1))
         if document["schema_version"] != IMPLEMENTATION or document["as_of"] != row[0]:
             raise ValueError("dataset index differs from immutable source")
         self._contract(document)
