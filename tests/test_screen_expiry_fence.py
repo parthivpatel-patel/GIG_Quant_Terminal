@@ -162,3 +162,57 @@ def test_every_prepared_row_checked_before_any_transport(setup, tmp_path):
         ws.execution.run({"operation": "dispatch", **request})
     status = ws.execution.run({"operation": "status", "now": now}).to_dict()["data"]
     assert all(row["attempts"] == 0 for row in status["outbox"])
+
+
+def _round_trip(ws, now, tag):
+    for side, px in (("buy", "100"), ("sell", "99")):
+        client = side+tag
+        ws.execution.run({"operation": "prepare", "now": now, "client_id": client, "symbol": "US:AAA",
+                          "side": side, "quantity": "1", "reference_price": px, "price_asof": now,
+                          "max_notional": "120", "max_position_quantity": "2"})
+        ws.execution.run({"operation": "dispatch", "now": now})
+        ws.execution.run({"operation": "fill", "client_id": client, "quantity": "1", "price": px,
+                          "fee": "1", "now": now})
+
+
+def test_flat_round_trip_expenses_fence_stale_plan_across_restart(setup, tmp_path):
+    ws, decision, _, params = setup
+    now = decision.isoformat()
+    _round_trip(ws, now, "first")
+    old = ws.allocations.build(params).to_dict()["data"]
+    assert old["metrics"]["cash"] == "99997" and old["prior_positions"] == {"US:AAA": "0"}
+    _round_trip(ws, now, "second")
+    restarted = ResearchStrategyWorkspace(tmp_path)
+    assert restarted.allocations._positions() == ({"US:AAA": 0}, False)
+    with pytest.raises(ValueError, match="execution history changed"):
+        restarted.allocations.prepare({"allocation_id": old["allocation_id"], "now": now})
+    with sqlite3.connect(tmp_path / "execution-engine/oms.sqlite") as db:
+        assert db.execute("SELECT COUNT(*) FROM allocation_preparations").fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM orders").fetchone()[0] == 4
+    fresh = restarted.allocations.build(params).to_dict()["data"]
+    assert fresh["metrics"]["cash"] == "99994"
+    assert old["prior_executions_sha256"] != fresh["prior_executions_sha256"]
+    assert restarted.allocations.prepare({"allocation_id": fresh["allocation_id"], "now": now}).to_dict()["state"] == "AVAILABLE"
+
+
+@pytest.mark.parametrize("fee", ["0", "0.01"])
+def test_only_fixed_mark_partial_fill_can_continue_split_dispatch(setup, tmp_path, fee):
+    ws, decision, _, params = setup
+    now = decision.isoformat()
+    plan = ws.allocations.build(params).to_dict()["data"]
+    request = {"allocation_id": plan["allocation_id"], "now": now}
+    receipt = ws.allocations.prepare(request).to_dict()
+    clients = receipt["data"]["prepared_client_ids"]
+    ws.execution.run({"operation": "dispatch", "limit": 1, **request})
+    ws.execution.run({"operation": "fill", "client_id": clients[0], "quantity": "1",
+                      "price": plan["rows"][0]["reference_price"], "fee": fee, "now": now})
+    restarted = ResearchStrategyWorkspace(tmp_path)
+    assert restarted.allocations.prepare(request).to_dict() == receipt
+    if fee != "0":
+        with pytest.raises(ValueError, match="fixed-mark cash"):
+            restarted.execution.run({"operation": "dispatch", "now": now})
+    else:
+        restarted.execution.run({"operation": "dispatch", **request})
+    after = restarted.execution.run({"operation": "status", "now": now}).to_dict()["data"]
+    second, = [item for item in after["outbox"] if item["client_id"] == clients[1]]
+    assert second["attempts"] == (1 if fee == "0" else 0)

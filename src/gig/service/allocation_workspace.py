@@ -285,6 +285,7 @@ class ResearchAllocationWorkspace:
                 quote = Decimal(round(Fraction(Decimal(mark["price"])) / Fraction(price_tick))) * price_tick
                 mark["price"] = str(_decimal(quote))
         nav, actual_cash = cash, cash
+        prior_fills = _hash([])
         if self.workspace._path("execution-engine/oms.sqlite").is_file():
             response = reconcile_with_risk_controls(self.base_dir, {"operation": "reconcile", "initial_cash": str(cash),
                 "now": at.isoformat(), "marks": {k: {a: v[a] for a in ("price", "as_of")} for k, v in marks.items()},
@@ -293,7 +294,10 @@ class ResearchAllocationWorkspace:
             if response["state"] != "AVAILABLE":
                 return self._contract(None, at.isoformat(), state=State.ERROR if response["state"] == "ERROR" else State.UNKNOWN)
             account = PortfolioWorkspace(self.base_dir).load(response["provenance"]["source_identity"])
+            if account["oms_positions"] != {s: str(q) for s, q in current.items()}:
+                raise ValueError("account positions changed during allocation")
             nav, actual_cash = Decimal(account["nav"]), Decimal(account["cash"])
+            prior_fills = account["executions_sha256"]
         if nav <= 0:
             return self._contract(None, at.isoformat(), state=State.ERROR)
         if size_caps is not None:
@@ -387,7 +391,8 @@ class ResearchAllocationWorkspace:
                 "source_kind": source_key, "research_source_identity": source_id, "dataset_id": run["dataset_id"],
                 "request": request, "model_ids": run["model_ids"], "score_as_of": latest.isoformat(),
                 "source_classification": dataset["classification"],
-                "rows": planned, "marks": marks, "risk": risk, "prior_positions": {s: str(q) for s, q in current.items()},
+                "rows": planned, "marks": marks, "risk": risk, "prior_executions_sha256": prior_fills,
+                "prior_positions": {s: str(q) for s, q in current.items()},
                 "metrics": {"nav": str(nav), "cash": str(actual_cash), "modeled_transaction_cost": str(modeled_cost),
                             "turnover_nav": float(turnover),
                             "gross": float(sum(abs(v) for v in target_weights.values())), "net": float(sum(target_weights.values())),
@@ -416,6 +421,48 @@ class ResearchAllocationWorkspace:
             screen = ResearchScreenWorkspace(self.base_dir).load(document["research_source_identity"])
             return _screen_allowed(self.base_dir, screen, decision, document["request"].get("size_id"))
         return True
+
+    @staticmethod
+    @_exact
+    def _check_account(oms, document, clients=()):
+        from gig.portfolio.ledger import reconcile_account
+        from gig.service.portfolio_workspace import execution_evidence
+
+        fills = execution_evidence(oms.connection)
+        planned = dict(zip(clients, document["rows"], strict=True)) if clients else {}
+        history = [row for row in fills if row["client_id"] not in planned]
+        pinned = document.get("prior_executions_sha256")
+        if pinned is not None and _hash(history) != pinned:
+            raise ValueError("execution history changed since allocation")
+        # Check older plans without a fingerprint against reconstructed cash
+        # and NAV as well. A fee-bearing round trip can leave quantities equal.
+        marks = {k: row["price"] for k, row in document["marks"].items()}
+        account = reconcile_account(history, str(document["request"]["initial_cash"]), marks)
+        if any(Decimal(account[k]) != Decimal(document["metrics"][k]) for k in ("nav", "cash")):
+            raise ValueError("allocation cash or NAV changed")
+        expected = {k: Decimal(v) for k, v in document["prior_positions"].items()}
+        if {row["instrument_id"]: Decimal(row["quantity"]) for row in account["rows"]} != expected:
+            raise ValueError("allocation prior positions disagree with executions")
+        # A split dispatch may follow fills in this same allocation. Only
+        # exact fixed-mark, zero-fee fills stay inside the saved fill box.
+        filled = dict.fromkeys(planned, Decimal(0))
+        for row in fills:
+            key = row["client_id"]
+            if key not in planned:
+                continue
+            leg = planned[key]
+            if Decimal(row["price"]) != Decimal(leg["reference_price"]) or Decimal(row["fee"]) != 0:
+                raise ValueError("partial allocation fill changed fixed-mark cash")
+            amount = Decimal(row["quantity"])
+            filled[key] += amount
+            symbol = row["symbol"]
+            expected[symbol] = expected.get(symbol, Decimal(0)) + (amount if row["side"] == "buy" else -amount)
+        for key, quantity in filled.items():
+            if quantity != Decimal(oms.order(key)["filled"]) or quantity > Decimal(planned[key]["quantity"]):
+                raise ValueError("allocation fill reconciliation required")
+        actual = {s: Decimal(q) for s, q in oms.connection.execute("SELECT symbol,quantity FROM positions")}
+        if actual != expected:
+            raise ValueError("account state changed since allocation")
 
     def dispatch_clients(self, oms: OfflineOMS, identity: str, at) -> list[str]:
         """Resolve an immutable allocation against its committed OMS receipt."""
@@ -447,6 +494,7 @@ class ResearchAllocationWorkspace:
                     or aware_timestamp(order["risk"]["price_asof"]) != aware_timestamp(row["price_asof"])
                     or Decimal(order["risk"]["max_position_quantity"]) != Decimal(row["max_position_quantity"])):
                 raise ValueError("prepared order differs from the saved allocation")
+        self._check_account(oms, document, expected)
         return expected
 
     @_exact
@@ -474,6 +522,7 @@ class ResearchAllocationWorkspace:
                 positions, opened = self._positions()
                 if opened or {s: str(q) for s, q in positions.items()} != document["prior_positions"]:
                     raise ValueError("account state changed; construct a new allocation")
+                self._check_account(oms, document)
                 count = oms.connection.execute("SELECT COUNT(*) FROM orders").fetchone()[0]
                 if count + len(document["rows"]) > 100:
                     raise ValueError("offline retained-order bound exceeded")
