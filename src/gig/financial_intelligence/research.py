@@ -515,6 +515,10 @@ def replay(corpus: FinancialCorpus, record_id: str) -> dict[str, Any]:
     again: dict[str, Any] | None
     if operation == "statements":
         again = statements(corpus, saved["document_id"], _legacy=legacy)
+    elif operation == "dependency-changes":
+        from gig.financial_intelligence.relationships import compare_dependencies
+
+        again = compare_dependencies(corpus, saved["base_record_id"], saved["comparison_record_id"])
     elif operation == "dependency-paths":
         from gig.financial_intelligence.relationships import dependency_paths
 

@@ -41,6 +41,10 @@ CREATE TABLE IF NOT EXISTS director_investigations (
 MAX_RUNS = 200
 
 
+class ResultConflict(ValueError):
+    """A prior record with this configuration is not an identical result."""
+
+
 class LeaseLost(RuntimeError):
     """The caller no longer owns the active research lease/claim."""
 
@@ -462,9 +466,15 @@ def _store_run(db: sqlite3.Connection, config_hash: str, report: dict[str, Any],
                encoded: str, now: str, *, reuse_existing: bool) -> tuple[dict[str, Any], bool]:
     """Called with the SQLite write lock held across lookup, budget check and insert."""
     if reuse_existing:
-        existing = db.execute("SELECT payload FROM runs WHERE config_hash=?", (config_hash,)).fetchone()
-        if existing is not None:
-            return json.loads(existing[0]), True
+        existing = db.execute("SELECT run_id,config_hash,hypothesis_id,payload FROM runs "
+                              "WHERE run_id=? OR config_hash=? LIMIT 2", (config_hash, config_hash)).fetchall()
+        if existing:
+            # A repeat must be identical. Never substitute a different finding
+            # merely because its shortened configuration hash matches.
+            if (len(existing) != 1 or tuple(existing[0]) !=
+                    (config_hash, config_hash, report["hypothesis_id"], encoded)):
+                raise ResultConflict("conflicting research evidence for the same configuration")
+            return json.loads(existing[0]["payload"]), True
     if db.execute("SELECT COUNT(*) FROM runs").fetchone()[0] >= MAX_RUNS:
         raise RuntimeError("research-org run budget is exhausted")
     db.execute("INSERT INTO runs (run_id,hypothesis_id,config_hash,started_at,finished_at,payload) "

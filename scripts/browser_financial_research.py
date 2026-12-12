@@ -249,6 +249,23 @@ def main():
         check("saved paths retain their source and witness identities",
               status == 200 and saved["data"]["record_id"] == traced["data"]["record_id"]
               and saved["data"]["witnesses"] == traced["data"]["witnesses"])
+        status, _, _ = run("supply-document", {"source_id": "authored-dependency-graph",
+            "text": "NYSE:SYNA does not supply NASDAQ:SYNB.\nNYSE:SYNC supplies NYSE:SYNA.\nNYSE:SYND supplies NASDAQ:SYNB."})
+        status, updated, _ = run("paths")
+        selection = select("dependency-changes")
+        check("revision comparison follows only new saved path studies",
+              selection["base_record_id"] == traced["data"]["record_id"]
+              and selection["comparison_record_id"] == updated["data"]["record_id"])
+        status, changes, summary = run("dependency-changes")
+        check("revised source breaks direct and indirect paths with citations",
+              status == 200 and changes["data"]["metrics"]["path_changes"] == 3
+              and "PATH LOST" in summary and "NEW PATH" in summary and "ASSERTED → DENIED" in summary
+              and "bytes [" in summary and "Commercial exposure remains unknown" in summary)
+        page.locator("#analysis-summary").screenshot(path=str(args.evidence_dir / "dependency-revisions.png"))
+        status, recalled, _ = run("record-replay")
+        check("replayed changes preserve both dependency witnesses", status == 200
+              and recalled["data"]["path_changes"] == changes["data"]["path_changes"]
+              and recalled["data"]["wording_changes"] == changes["data"]["wording_changes"])
         for theme in ("dark", "light"):
             page.evaluate("theme=>document.documentElement.dataset.theme=theme", arg=theme)
             if args.axe:

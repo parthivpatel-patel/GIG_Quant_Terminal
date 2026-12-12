@@ -111,3 +111,55 @@ class SupplyClaimsTests(unittest.TestCase):
             db.execute("UPDATE documents SET raw=? WHERE id=?", (b"changed", second))
         with self.assertRaisesRegex(ValueError, "integrity"):
             reopened.run(replay)
+
+    def test_revision_audit_compares_only_matched_sources_and_preserves_old_evidence(self):
+        def save(document, at, **changes):
+            payload = dict(operation="dependency-paths", document_ids=[document], as_of=at,
+                           focus="NYSE:C", direction="UPSTREAM", max_hops=4)
+            return self.workspace.run({**payload, **changes}).to_dict()["data"]["record_id"]
+
+        first = self.admit("NYSE:A supplies NYSE:B.\nNYSE:B supplies NYSE:C.\nNYSE:D supplies NYSE:C.")
+        base = save(first, EARLY)
+        later = self.admit("NYSE:A supplies NYSE:B.\nNYSE:B does not supply NYSE:C.\nNYSE:E supplies NYSE:C.", LATE)
+        update = save(later, LATE)
+        query = {"operation": "dependency-changes", "base_record_id": base, "comparison_record_id": update}
+        report = self.workspace.run(query).to_dict()["data"]
+        self.assertEqual(report["metrics"], {"revised_documents": 1, "wording_changes": 3, "path_changes": 4})
+        self.assertEqual([row["change"] for row in report["path_changes"]], ["PATH_LOST"] * 3 + ["NEW_PATH"])
+        self.assertEqual(report["path_changes"][0]["before"]["path"], ["NYSE:C", "NYSE:B", "NYSE:A"])
+        denial, absent, added = report["wording_changes"]
+        self.assertEqual(denial["after"], "DENIED")
+        self.assertEqual(denial["before_evidence"][0]["citation"]["document_id"], first)
+        self.assertEqual(denial["after_evidence"][0]["citation"]["document_id"], later)
+        self.assertEqual(absent["after"], "NOT_MENTIONED")
+        self.assertEqual(added["before"], "NOT_MENTIONED")
+        self.assertFalse(report["trading_approved"])
+        self.assertEqual(report["economic_exposure"], "UNKNOWN")
+        third = "2026-11-01T00:00:00.000000003Z"
+        different = self.admit("NYSE:A supplies NYSE:C.", third, source="other")
+        for wrong in (base, save(later, LATE, max_hops=2), save(different, third), report["record_id"]):
+            with self.subTest(wrong), self.assertRaises(ValueError):
+                self.workspace.run({**query, "comparison_record_id": wrong})
+        self.admit("NYSE:A supplies NYSE:C.", "2026-11-02T00:00:00Z")
+        reopened = FinancialIntelligenceWorkspace(self.base)
+        replay = {"operation": "research-replay", "record_id": report["record_id"]}
+        self.assertEqual(reopened.run(replay).to_dict()["data"]["wording_changes"], report["wording_changes"])
+        with sqlite3.connect(reopened.corpus.path) as db:
+            db.execute("UPDATE documents SET raw=? WHERE id=?", (b"changed", first))
+        with self.assertRaisesRegex(ValueError, "integrity"):
+            reopened.run(replay)
+
+    def test_alternatives_only_and_backfilled_disclosures(self):
+        a = self.admit("NYSE:A supplies NYSE:B.\nNYSE:B supplies NYSE:D.\nNYSE:C supplies NYSE:D.")
+        def path(key, at):
+            return self.workspace.run(dict(operation="dependency-paths", document_ids=[key], as_of=at,
+                                           focus="NYSE:D", direction="UPSTREAM", max_hops=2)).to_dict()["data"]["record_id"]
+        old = path(a, EARLY)
+        future = path(a, LATE)
+        b = self.admit("NYSE:A supplies NYSE:C.\nNYSE:A supplies NYSE:B.\nNYSE:B supplies NYSE:D.\nNYSE:C supplies NYSE:D.", LATE)
+        q = dict(operation="dependency-changes", base_record_id=old,
+                 comparison_record_id=path(b, "2026-11-02T00:00:00Z"))
+        result = self.workspace.run(q).to_dict()["data"]
+        self.assertEqual([w["change"] for w in result["path_changes"]], ["ALTERNATIVE_COUNT_CHANGED"])
+        with self.assertRaisesRegex(ValueError, "already known"):
+            self.workspace.run({**q, "base_record_id": future})

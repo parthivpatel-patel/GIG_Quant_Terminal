@@ -251,6 +251,13 @@ def main():
                           page.locator("#analysis-summary").inner_text())
                     page.locator("#analysis-summary").screenshot(path=str(output / "model-trial-control.png"))
                     check("trial-adjusted evidence replays", action("signals-replay")["data"] == trials)
+                    dissimilar = action("model-overlap", "research-signals")["data"]
+                    check("two instruments cannot establish estimator diversity",
+                          dissimilar["model_budget"]["overlap"]["state"] == "ABSTAIN" and not dissimilar["rows"]
+                          and not dissimilar["usable_for_portfolio"] and "Rank overlap" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "rank-overlap.png"))
+                    check("overlap abstention replays from the same pinned models",
+                          action("signals-replay")["data"] == dissimilar)
                     # A later dataset is reserved for scoring the previously saved decision.
                     decision = "2026-11-02T15:35:00Z"
                     early = action("research-dataset", change={"end": decision, "as_of": decision})

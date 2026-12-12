@@ -15,6 +15,7 @@ from gig.artifacts import write_immutable
 from gig.research.factor_screen import FACTOR_SCHEMA, score_factor_dataset
 from gig.research.ic import information_ratio, newey_west_tstat
 from gig.research.model_pipeline import integer, sha256
+from gig.research.vote_overlap import overlap_policy, select_votes
 from gig.research.workflow import drift_report
 from gig.service.contracts import Contract, State
 from gig.service.dataset_workspace import PersistedDatasetWorkspace
@@ -219,7 +220,7 @@ def score_runs(runs, dataset, request):
     decision = max(common, key=aware_timestamp)
     cutoff = aware_timestamp(decision)
     labels = {(r["instrument_id"], r["timestamp"]): r for r in dataset["rows"]}
-    diagnostics, latest = [], []
+    diagnostics, latest, histories = [], [], []
     for run in runs:
         by_time = defaultdict(list)
         for row in run["rows"]:
@@ -251,6 +252,9 @@ def score_runs(runs, dataset, request):
                 observations.append({"timestamp": stamp, "ic": ic, "instruments": len(predictions)})
                 evidence.append(known_rows)
         observations, evidence = observations[-request["lookback"]:], evidence[-request["lookback"]:]
+        if "overlap" in request.get("model_budget", {}):
+            histories.append({group[0]["timestamp"]: {r["instrument_id"]: r["prediction"] for r in group}
+                              for group in evidence})
         n = len(observations)
         mean = float(np.mean([r["ic"] for r in observations])) if n else None
         sufficient = n >= request["min_ic_observations"]
@@ -327,11 +331,16 @@ def score_runs(runs, dataset, request):
     budget = request.get("model_budget")
     control = budget.get("multiple_testing") if budget is not None else None
     trial_report = _trial_control(diagnostics, control) if control is not None else None
+    overlap = select_votes(diagnostics, histories, budget) if budget is not None and "overlap" in budget else None
     total = sum(d["raw_adaptive_weight"] for d in diagnostics)
     report = None
     weights = [d["raw_adaptive_weight"] / total if total > 0 else 0. for d in diagnostics]
     if budget is not None:
         weights, report = _budgeted_weights(diagnostics, budget)
+        if overlap is not None:
+            report["overlap"] = overlap
+            if overlap["state"] == "ABSTAIN":
+                report["reason"] = "NO_ELIGIBLE_DISSIMILAR_SUBSET"
         if trial_report is not None:
             report["multiple_testing"] = trial_report
     eligible = [values for values, w in zip(latest, weights, strict=True) if budget is None or w > 0]
@@ -445,11 +454,15 @@ class SignalWorkspace:
             "min_ic_observations": integer(fields.get("min_ic_observations", 5), 2, 200, "min_ic_observations")}
         if "model_budget" in fields:
             keys = {"min_active_models", "max_model_weight_bps"}
-            policy = _fields(fields["model_budget"], keys | {"multiple_testing"}, keys)
+            policy = _fields(fields["model_budget"], keys | {"multiple_testing", "overlap"}, keys)
             request["model_budget"] = {
                 "min_active_models": integer(policy["min_active_models"], 2, 8, "min_active_models"),
                 "max_model_weight_bps": integer(policy["max_model_weight_bps"], 1250, 10000, "max_model_weight_bps"),
             }
+            if "overlap" in policy:
+                request["model_budget"]["overlap"] = overlap_policy(policy["overlap"])
+                if request["model_budget"]["overlap"]["min_dates"] > request["lookback"]:
+                    raise ValueError("overlap requires enough prior dates within lookback")
             if "multiple_testing" in policy:
                 required = {"family_alpha_bps", "declared_trials"}
                 control = _fields(policy["multiple_testing"], required, required)

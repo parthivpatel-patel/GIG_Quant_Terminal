@@ -1,6 +1,7 @@
 """Finite multi-dataset planning: approval, admission, identity and recovery."""
 from __future__ import annotations
 
+import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -9,6 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
+from gig.research.experiment import config_hash
 from gig.research_org import director, scheduler
 from gig.research_org.ledger import ResearchLedger
 from gig.research_org.service import ResearchWorker
@@ -20,19 +22,27 @@ ECB, BOC = TEMPLATES[1:]
 def _ready(dataset_id):
     return {"dataset_id": dataset_id, "state": "AVAILABLE", "reason": "Authored readiness fixture; no provider observation claim.",
             "sha256": ("a" if dataset_id == ECB.dataset_id else "b") * 64,
-            "provider": "TEST_FIXTURE", "publication_time": "UNKNOWN", "revision_knowledge_time": "UNKNOWN"}
+            "provider": "TEST_FIXTURE", "classification": "SYNTHETIC", "publication_time": "UNKNOWN", "revision_knowledge_time": "UNKNOWN"}
 
 
 def _runner(template, calls):
     def run():
         calls.append(template.hypothesis_id)
-        return "test-" + template.hypothesis_id, {
+        config = {"hypothesis_id": template.hypothesis_id, "dataset": template.dataset_id,
+                  "fixture_sha256": _ready(template.dataset_id)["sha256"], "version": template.method_version}
+        report = {
+            "configuration": config, "allocation_eligibility": "UNAVAILABLE", "strategy": template.module,
+            "experiment_version": template.method_version,
             "hypothesis_id": template.hypothesis_id, "verdict": "INCONCLUSIVE", "classification": "SYNTHETIC",
             "economic_claim": "NONE", "orders_submitted": 0, "models_promoted": 0,
             "dataset": {"id": template.dataset_id, "sha256": _ready(template.dataset_id)["sha256"]},
             "role_outputs": {"quant": {"state": "COMPLETED", "output": "Authored test workflow"},
                              "skeptic": {"state": "COMPLETED", "output": {"verdict": "INCONCLUSIVE", "checks": {"fixture": True}}}},
         }
+        report["skeptic"] = report["role_outputs"]["skeptic"]["output"]
+        report["result_hash"] = hashlib.sha256(json.dumps(
+            report, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+        return config_hash(config), report
     return run
 
 
