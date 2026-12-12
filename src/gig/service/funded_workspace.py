@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
+import unicodedata
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -29,9 +30,9 @@ def _hash(value):
 
 def _funded_identity(value, field):
     _text(value, field)
-    if value != value.strip() or not value.strip():
+    if value != value.strip() or not value.isprintable() or unicodedata.normalize("NFKC", value) != value:
         raise ValueError("canonical funded instrument identity required")
-    if value.upper().startswith(("ECB:EXR:", "FX:", "REFERENCE:", "DJIA_MEMBER_LABEL:", "CFTC:")):
+    if "".join(value.split()).upper().startswith(("ECB:EXR:", "FX:", "REFERENCE:", "DJIA_MEMBER_LABEL:", "CFTC:")):
         raise ValueError("reference and positioning observations are ineligible for funded instruments")
 
 
@@ -68,6 +69,11 @@ class FundedWorkspace:
     def _config(oms, name, default=None):
         row = oms.connection.execute("SELECT wire FROM funded_config WHERE name=?", (name,)).fetchone()
         return loads(row[0]) if row else default
+
+    def _ensure_clock(self, oms, at):
+        clock = self._config(oms, "clock")
+        if clock is not None and aware_timestamp(clock) > aware_timestamp(at):
+            raise ValueError("funded simulation clock cannot move backward")
 
     @staticmethod
     def instruments(oms):
@@ -340,13 +346,12 @@ class FundedWorkspace:
             prior = oms.connection.execute("SELECT snapshot_id FROM funded_requests WHERE identity=?", (request_id,)).fetchone()
             if prior and remember_request:
                 return self._contract(self.load(prior[0]))
-            clock = self._config(oms, "clock")
-            if clock is not None and aware_timestamp(clock) > aware_timestamp(at):
-                raise ValueError("funded simulation clock cannot move backward")
+            self._ensure_clock(oms, at)
             operation_result = {"state": "AVAILABLE"}
             if operation == "dispatch":
                 from gig.service.funded_risk_workspace import reconcile_funded_risk
                 with oms._transaction():
+                    self._ensure_clock(oms, at)
                     if self._snapshot(oms, at)["account"]["funding_state"] != "AVAILABLE":
                         raise ValueError("unresolved funding or lifecycle obligations block dispatch")
                     reconcile_funded_risk(self.base_dir, oms, at)
@@ -358,7 +363,8 @@ class FundedWorkspace:
                         if row is None:
                             raise ValueError("funded submission requires a registered instrument")
                         _orderable_terms(loads(row[0]), at)
-                    operation_result = outbox.dispatch(with_adapter, now=at, validate_submission=validate_submission)
+                    operation_result = outbox.dispatch(with_adapter, now=at, validate_submission=validate_submission,
+                                                       validate_claim=lambda: self._ensure_clock(oms, at))
                 finally:
                     with_adapter.close()
             with oms._transaction():
@@ -368,9 +374,7 @@ class FundedWorkspace:
                     prior = oms.connection.execute("SELECT snapshot_id FROM funded_requests WHERE identity=?", (request_id,)).fetchone()
                     if prior:
                         return self._contract(self.load(prior[0]))
-                clock = self._config(oms, "clock")
-                if clock is not None and aware_timestamp(clock) > aware_timestamp(at):
-                    raise ValueError("funded simulation clock cannot move backward")
+                self._ensure_clock(oms, at)
                 DurableTWAPScheduler(oms, outbox, create=False).ensure_not_before(at)
                 if operation == "initialize":
                     previous = self._config(oms, "initial_cash")

@@ -211,6 +211,7 @@ class ExecutionOutbox:
     def dispatch(
         self, adapter: OfflineExecutionAdapter, *, now: datetime, limit: int = 100,
         validate_submission: Callable[[dict], None] | None = None,
+        validate_claim: Callable[[], None] | None = None,
     ) -> dict:
         self._adapter(adapter)
         at = _time(now)
@@ -231,6 +232,10 @@ class ExecutionOutbox:
                 ).fetchone()
                 if current[0] != "READY":
                     continue
+                # Another writer may advance the caller's clock after preflight.
+                # Fence both submit and cancel under the READY -> SENDING lock.
+                if validate_claim is not None:
+                    validate_claim()
                 if row["kind"] == "SUBMIT":
                     order = self.oms.order(row["client_id"])
                     self.oms._check_submission(order, at)
