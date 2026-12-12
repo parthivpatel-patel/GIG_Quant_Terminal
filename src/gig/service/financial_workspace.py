@@ -33,6 +33,8 @@ RESEARCH = {
                 "Cited document comparison; text differences, not verified restatements"),
     "mention-diff": ({"base_document_id", "revised_document_id"}, {"nlp_profile"},
                      "Cited mention differences; parsed text, not verified restatements"),
+    "dependency-stress": ({"path_record_id", "removed_mentions"}, set(),
+                          "Cited dependency routes under a hypothetical node removal"),
     "dependency-changes": ({"base_record_id", "comparison_record_id"}, set(),
                            "Wording and route changes between two saved dependency studies"),
     "dependency-paths": ({"document_ids", "as_of", "focus", "direction", "max_hops"}, set(),
@@ -165,6 +167,10 @@ class FinancialIntelligenceWorkspace:
             elif operation == "mention-diff":
                 data = documents.mention_diff(self.corpus, payload["base_document_id"], payload["revised_document_id"],
                                               profile=options.get("nlp_profile", "v1"))
+            elif operation == "dependency-stress":
+                from gig.financial_intelligence.relationships import dependency_stress
+
+                data = dependency_stress(self.corpus, payload["path_record_id"], payload["removed_mentions"])
             elif operation == "dependency-changes":
                 from gig.financial_intelligence.relationships import compare_dependencies
 

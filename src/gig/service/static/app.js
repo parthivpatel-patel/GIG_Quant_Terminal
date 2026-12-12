@@ -25,7 +25,7 @@
   Object.assign(workspaceActions, { "workspace-pipeline-bars": "bars", "workspace-pipeline-universe": "universe", "workspace-research-dataset": "research-dataset", "workspace-research-model": "research-model", "workspace-research-gpr": "research-model", "workspace-research-rf": "research-model", "workspace-research-xt": "research-model", "workspace-research-svr": "research-model", "workspace-research-knn": "research-model", "workspace-research-bayes": "research-model", "workspace-research-gam": "research-model", "workspace-research-glm": "research-model", "workspace-research-predict": "research-predict", "workspace-research-allocate": "research-allocate", "workspace-research-prepare": "research-prepare", "workspace-portfolio-accounting": "portfolio-accounting", "workspace-offline-dispatch": "execution-engine", "workspace-offline-fill": "execution-engine", "workspace-schedule-twap": "execution-engine", "workspace-advance-clock": "execution-engine" });
   Object.assign(workspaceActions, { "workspace-pairs-research": "pairs-research", "workspace-pairs-replay": "pairs-replay", "workspace-options-admit": "options-admit", "workspace-options-research": "options-research", "workspace-options-replay": "options-replay", "workspace-research-signals": "research-signals", "workspace-research-signals-pairs": "research-signals", "workspace-signals-replay": "signals-replay", "workspace-research-screen": "research-screen", "workspace-research-discover": "research-screen", "workspace-research-factor": "research-screen", "workspace-research-pairs": "research-screen", "workspace-research-options": "research-screen", "workspace-research-options-scan": "research-screen", "workspace-research-options-structures": "research-screen", "workspace-research-monitor": "research-screen", "workspace-research-enrich": "research-screen", "workspace-research-fi-findings": "research-screen", "workspace-fi-findings-replay": "research-screen", "workspace-monitor-replay": "research-screen", "workspace-enrich-replay": "research-screen", "workspace-options-scan-replay": "research-screen", "workspace-options-structures-replay": "research-screen", "workspace-options-link-replay": "research-screen", "workspace-screen-replay": "screen-replay", "workspace-allocate-signals": "research-allocate", "workspace-allocate-screen": "research-allocate", "workspace-allocate-pairs": "research-allocate", "workspace-research-strategy": "research-strategy", "workspace-research-size": "research-strategy", "workspace-size-from-rebalance": "research-strategy", "workspace-research-cycle": "research-strategy", "workspace-research-watch": "research-strategy", "workspace-research-exit-eval": "research-strategy", "workspace-research-feedback": "research-strategy", "workspace-research-invalidate": "research-strategy", "workspace-research-schedule": "research-strategy", "workspace-research-schedule-tick": "research-strategy", "workspace-research-due-schedules": "research-strategy", "workspace-research-tick-due": "research-strategy", "workspace-research-estimate-cost": "research-strategy", "workspace-research-cost-rebalance": "research-strategy", "workspace-cost-rebalance-replay": "research-strategy", "workspace-research-factor-exposure": "research-strategy", "workspace-factor-exposure-replay": "research-strategy", "workspace-research-factor-rebalance": "research-strategy", "workspace-factor-rebalance-replay": "research-strategy", "workspace-research-factor-attribution": "research-strategy", "workspace-factor-attribution-replay": "research-strategy", "workspace-estimate-cost-replay": "research-strategy", "workspace-strategy-replay": "research-strategy", "workspace-size-replay": "research-strategy", "workspace-cycle-replay": "research-strategy", "workspace-watch-replay": "research-strategy", "workspace-exit-eval-replay": "research-strategy", "workspace-feedback-replay": "research-strategy", "workspace-invalidate-replay": "research-strategy" });
   Object.assign(workspaceActions, { "workspace-financial-reference": "financial-intelligence", "workspace-financial-wti": "financial-intelligence", "workspace-financial-search": "financial-intelligence", "workspace-financial-answer": "financial-intelligence", "workspace-financial-replay": "financial-intelligence", "workspace-financial-verify": "financial-intelligence", "workspace-financial-latent": "financial-intelligence", "workspace-financial-hybrid": "financial-intelligence", "workspace-financial-facts": "financial-intelligence", "workspace-financial-entity-protocol": "financial-intelligence", "workspace-financial-entities": "financial-intelligence" });
-  const financialResearchKinds = ["workspace-financial-dependency-changes", "workspace-financial-paths", "workspace-financial-supply-document", "workspace-financial-supply-claims", "workspace-financial-ocr", "workspace-financial-pdf", "workspace-financial-xbrl-period", "workspace-financial-html", "workspace-financial-statements", "workspace-financial-digest", "workspace-financial-watch", "workspace-financial-watch-check", "workspace-financial-watch-history", "workspace-financial-investigate", "workspace-financial-call", "workspace-financial-transcript", "workspace-financial-compare", "workspace-financial-mention-diff", "workspace-financial-entity-graph", "workspace-financial-record-replay", "workspace-financial-source-review", "workspace-financial-xbrl-admit", "workspace-financial-xbrl", "workspace-financial-xbrl-compare"];
+  const financialResearchKinds = ["workspace-financial-dependency-stress", "workspace-financial-dependency-changes", "workspace-financial-paths", "workspace-financial-supply-document", "workspace-financial-supply-claims", "workspace-financial-ocr", "workspace-financial-pdf", "workspace-financial-xbrl-period", "workspace-financial-html", "workspace-financial-statements", "workspace-financial-digest", "workspace-financial-watch", "workspace-financial-watch-check", "workspace-financial-watch-history", "workspace-financial-investigate", "workspace-financial-call", "workspace-financial-transcript", "workspace-financial-compare", "workspace-financial-mention-diff", "workspace-financial-entity-graph", "workspace-financial-record-replay", "workspace-financial-source-review", "workspace-financial-xbrl-admit", "workspace-financial-xbrl", "workspace-financial-xbrl-compare"];
   const calculatorJournalKinds = ["workspace-calculator-save", "workspace-calculator-replay", "workspace-calculator-dataset", "workspace-calculator-covariance", "workspace-calculator-factor-neutral", "workspace-calculator-panel-beta", "workspace-calculator-size", "workspace-calculator-screen", "workspace-calculator-options", "workspace-calculator-size-record", "workspace-calculator-local-vol"];
   for (const kind of financialResearchKinds) workspaceActions[kind] = "financial-intelligence";
   workspaceActions["workspace-engine-book-comparison"] = "calculator-journal";
@@ -921,6 +921,7 @@
   examples["workspace-financial-supply-document"] = {operation: "admit-authored", license: "GIG-AUTHORED",
     title: "Authored synthetic supply declarations", source_id: "gig-authored-supply-claims",
     text: "NYSE:SYNA supplies NASDAQ:SYNB.\nNASDAQ:SYNB does not buy from NYSE:SYNA.\nNYSE:SYNC may supply NASDAQ:SYNB."};
+  examples["workspace-financial-dependency-stress"] = {operation: "dependency-stress", path_record_id: null, removed_mentions: []};
   examples["workspace-financial-dependency-changes"] = {operation: "dependency-changes",
     base_record_id: "0".repeat(64), comparison_record_id: "0".repeat(64)};
   examples["workspace-financial-paths"] = {operation: "dependency-paths", document_ids: ["0".repeat(64)],
@@ -1136,6 +1137,10 @@
       base_context_id: workflowReferences.xbrl_base_duration || "", comparison_context_id: workflowReferences.xbrl_latest_duration || "",
       as_of: new Date().toISOString()});
     if (kind === "workspace-financial-xbrl-compare" && workflowReferences.xbrl_base_record_id) Object.assign(example, { base_record_id: workflowReferences.xbrl_base_record_id, comparison_record_id: workflowReferences.xbrl_latest_record_id });
+    if (kind === "workspace-financial-dependency-stress") {
+      example.path_record_id = workflowReferences.latest_path_id;
+      example.removed_mentions = (workflowReferences.path_candidates || []).slice(0, 1);
+    }
     if (kind === "workspace-financial-dependency-changes") Object.assign(example, {
       base_record_id: workflowReferences.earlier_path_id || example.base_record_id,
       comparison_record_id: workflowReferences.latest_path_id || example.comparison_record_id});
@@ -1452,6 +1457,7 @@
       "workspace-financial-compare": "Compare two admitted documents passage by passage: added, removed, reworded and number-only changes with citations, plus statement values that differ. Differences are between texts, not verified restatements; a moved passage shows as removed and added.",
       "workspace-financial-mention-diff": "Compare parsed percent, money, event and entity mentions in the first 20 passages of two admitted documents. A difference is a mention present on one side, not a verified restatement. v1 is the default parser; v2 is only used when nlp_profile is v2. Symbols stay source text.",
       "workspace-financial-supply-document": "Save the authored synthetic example or your own original text. Each line should contain one complete supplier or customer declaration.",
+      "workspace-financial-dependency-stress": "Remove one to four named mentions from a saved path study. The first reachable mention is preselected. Review alternatives within the same hop bound.",
       "workspace-financial-dependency-changes": "Compare the last two saved path studies of the same sources, focal mention, direction and depth. Replayed reports do not change the selection.",
       "workspace-financial-paths": "Trace up to four steps from an exchange-qualified mention. Use UPSTREAM for suppliers or DOWNSTREAM for customers. Only unopposed assertions in the selected documents contribute paths.",
       "workspace-financial-supply-claims": "Compare explicit statements from up to 16 authored text or HTML documents available at the selected time. Exchange-qualified symbols are source mentions only.",
@@ -1627,6 +1633,7 @@
           if (result.data.operation === "dependency-paths" && !result.data.replay_state && result.data.record_id !== workflowReferences.latest_path_id) {
             workflowReferences.earlier_path_id = workflowReferences.latest_path_id;
             workflowReferences.latest_path_id = result.data.record_id;
+            workflowReferences.path_candidates = result.data.witnesses.map(item => item.mention);
           }
           if (result.data.operation === "xbrl-instance" && !result.data.replay_state && result.data.record_id !== workflowReferences.xbrl_latest_record_id) {
             const durations = Object.entries(result.data.contexts).filter(([, c]) => c.declaration.period.kind === "DURATION");
@@ -2032,7 +2039,17 @@
           entries.push([row.path.join(arrow), row.shortest_path_count + " shortest · cited through " + row.latest_cited_knowledge]);
         }
       }
-      if (["supply-claims", "dependency-paths"].includes(data.operation)) {
+      if (data.operation === "dependency-stress") {
+        const arrow = data.direction === "UPSTREAM" ? " ← " : " → ";
+        const route = row => row ? row.path.join(arrow) + " · " + row.shortest_path_count + " shortest" : "No route within bound";
+        entries.push(["Hypothetical exclusion", data.removed_mentions.join(" · ")],
+          ["Reachable mentions", data.metrics.reachable_before + " before / " + data.metrics.reachable_after + " after"],
+          ["Indirect losses", data.metrics.indirect_losses], ["Financial impact", "Unknown · " + data.scope]);
+        for (const item of data.effects) {
+          entries.push([item.mention + " · " + item.effect.replaceAll("_", " "), route(item.before) + "\n" + route(item.after)]);
+        }
+      }
+      if (["supply-claims", "dependency-paths", "dependency-stress"].includes(data.operation)) {
         entries.push(["Supply declarations", data.claim_state], ["Knowledge cutoff", data.as_of],
           ["Evidence scope", "Authored synthetic text. Issuer identities and actual supply relationships are unknown."]);
         for (const row of data.rows) {
