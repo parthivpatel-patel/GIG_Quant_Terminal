@@ -1786,6 +1786,11 @@
         ["Pending attempt clock", data.attempt_clock || "None"], ["Worker liveness", data.writer_liveness],
         ["Verified result", data.result_id || "None"],
         ["OMS reconciliation", "Unconfirmed · inspection cannot release the execution fence"]);
+      if (data.action === "watch") {
+        entries.push(["Local watch scope", "Pinned signals only · explicit process required · no execution cycles"]);
+        if (data.last_watch) entries.push(["Last committed watch", data.last_watch.watch_id],
+          ["Signal consumed", data.last_watch.signal_id], ["Last evaluation", data.last_watch.as_of]);
+      }
       if (data.local_candidate) {
         const candidate = data.local_candidate;
         entries.push(["Local cycle only", candidate.cycle_id], ["Strategy evidence", candidate.strategy_id],

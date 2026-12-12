@@ -1385,7 +1385,18 @@ class ResearchStrategyWorkspace:
         stopped = plan.get("alpha_decayed") or plan.get("factor_breached")
         budget_remaining = plan["max_ticks"] - plan["ticks_completed"]
         schedule_state = "STOPPED_BY_RISK_POLICY" if stopped else "BUDGET_EXHAUSTED" if budget_remaining == 0 else "OPEN"
-        data = {"schedule_id": identity, "recovery_status": status, "schedule_state": schedule_state, "action": plan["action"],
+        watch_receipt = None
+        if plan["action"] == "watch" and plan.get("last_tick_id"):
+            last = self._schedule_tick_document(plan["last_tick_id"])
+            if last["schedule_id"] != identity or last["action"] != "watch" or last["tick_index"] != plan["ticks_completed"]:
+                raise ValueError("watch receipt differs from committed schedule")
+            last_watch = self.load_watch(last["watch_id"])
+            if last_watch["screen_id"] != last["screen_id"]:
+                raise ValueError("watch selection differs from committed screen")
+            watch_receipt = {"watch_id": last["watch_id"], "screen_id": last["screen_id"],
+                             "size_id": last["size_id"], "as_of": last_watch["as_of"],
+                             "signal_id": self.screens.load(last["screen_id"])["signal_id"]}
+        data = {"schedule_id": identity, "last_watch": watch_receipt, "recovery_status": status, "schedule_state": schedule_state, "action": plan["action"],
                 "committed_ticks": plan["ticks_completed"], "last_committed_tick_id": plan.get("last_tick_id"),
                 "tick_budget": plan["max_ticks"], "next_sequence": sequence if schedule_state == "OPEN" or has_intent else None, "attempt_clock": attempt_clock,
                 "next_due": plan["next_due"], "result_id": result_id, "receipt_present": has_receipt,
@@ -1402,7 +1413,7 @@ class ResearchStrategyWorkspace:
                               scope="workspace.research-strategy", model_identity=identity,
                               evidence_state="SCHEDULE_CHANGED_DURING_INSPECTION")
 
-    def tick_schedule(self, payload: dict[str, Any]) -> Contract:
+    def tick_schedule(self, payload: dict[str, Any], *, _watch_after: int | None = None) -> Contract:
         """Run one due schedule action and persist a tick receipt.
 
         If ``now`` is before ``next_due``, returns STALE without executing.
@@ -1426,7 +1437,17 @@ class ResearchStrategyWorkspace:
                 if (getattr(exc, "sqlite_errorcode", 0) & 255) != sqlite3.SQLITE_BUSY:
                     raise
                 return self._uncertain_tick(identity, clock, "SCHEDULE_TICK_IN_PROGRESS")
-            return self._tick_locked(self.load_schedule_state(identity), clock, connection)
+            plan = self.load_schedule_state(identity)
+            if _watch_after is not None:
+                # Additional fence for the opt-in local watch process. Never
+                # resume an ambiguous attempt or switch to an offline cycle.
+                if plan["action"] != "watch" or plan["ticks_completed"] != _watch_after:
+                    return self._uncertain_tick(identity, clock, "WATCH_PROGRESS_CHANGED")
+                stem = f"schedule-attempts/{identity}/{_watch_after + 1}"
+                if any(self._path(stem + suffix).exists() for suffix in (
+                        ".intent.json", ".result.json", ".candidate.json")):
+                    return self._uncertain_tick(identity, clock, "INSPECTION_REQUIRED")
+            return self._tick_locked(plan, clock, connection)
 
     @staticmethod
     def _uncertain_tick(identity: str, clock: pd.Timestamp, reason: str) -> Contract:

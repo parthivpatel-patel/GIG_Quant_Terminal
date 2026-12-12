@@ -281,6 +281,10 @@ def main():
                           inspection["last_committed_tick_id"] == tick["data"]["tick_id"]
                           and inspection["recovery_status"] == "NO_PENDING_MARKER" and inspection["committed_ticks"] == 1
                           and inspection["oms_effects_reconciled"] is False and inspection["writer_liveness"] == "UNKNOWN")
+                    check("watch receipt displays the latest committed signal without implying a running process",
+                          inspection["last_watch"]["watch_id"] == tick["data"]["watch_id"]
+                          and inspection["last_watch"]["signal_id"] == signal_ids[0]
+                          and "Signal consumed" in page.locator("#analysis-summary").inner_text())
                     check("execution recovery summary labels uncertainty", "Worker liveness" in page.locator("#analysis-summary").inner_text())
                     check("recovery does not equate local results with reconciled effects",
                           inspection["local_candidate"] is None and "cannot release the execution fence" in page.locator("#analysis-summary").inner_text())
