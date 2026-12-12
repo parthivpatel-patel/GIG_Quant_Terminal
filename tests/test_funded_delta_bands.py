@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 import tempfile
 import unittest
+from decimal import Decimal
 from pathlib import Path
 from statistics import NormalDist
 
@@ -75,3 +76,69 @@ class FundedDeltaBandTests(unittest.TestCase):
         empty = self.risk.delta_bands({"report_id": self.report([])}).to_dict()
         self.assertEqual(empty["state"], "AVAILABLE")
         self.assertEqual(empty["data"]["rows"], [])
+
+    def test_lot_minimax_matches_exhaustive_integer_reference(self):
+        from fractions import Fraction
+
+        from gig.risk.delta_offset import minimax_lots
+
+        for lo in range(-18, 19):
+            for hi in range(lo, 19, 3):
+                low, high = Fraction(lo, 2), Fraction(hi, 2)
+                for lot in (1, 2, 5):
+                    for buy, sell in ((0, 0), (2, 8), (6, 3), (10, 10)):
+                        feasible = [q for q in range(-sell, buy + 1) if q % lot == 0]
+                        expected = min(feasible, key=lambda x: (max(abs(low + x), abs(high + x)), abs(x)))
+                        self.assertEqual(minimax_lots(low, high, lot, buy, sell), expected)
+
+    def test_sell_cap_rechecks_working_reservation_and_exact_fee(self):
+        self.reserve("stock", "A", 10)
+        self.fill("stock", 10, 100)
+        self.reserve("working-sale", "A", 4, side="sell")
+        query = {"report_id": self.report([]), "offset": dict(underlying_id="A", lot_size=4,
+                 max_shares=100, fee_per_share_usd="0.025")}
+        result = self.risk.delta_bands(query).to_dict()
+        lots = result["data"]["lot_comparison"]
+        self.assertEqual(lots["unreserved_settled_shares"], "6")
+        self.assertEqual(lots["signed_shares"], -4)
+        self.assertEqual(lots["cash_required_usd"], "0.100")
+        self.assertEqual(lots["after_worst_abs_delta_shares"], 6)
+        self.assertEqual(lots["orders_submitted"], 0)
+        self.assertFalse(lots["trading_approved"])
+        self.assertEqual(FundedRiskWorkspace(self.base).delta_bands(query).to_dict(), result)
+        for bad in ({"lot_size": True}, {"max_shares": 1}, {"fee_per_share_usd": 0.1},
+                    {"underlying_id": "BP"}, {"fee_per_share_usd": "-1"}, {"execute": True}):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                self.risk.delta_bands({**query, "offset": {**query["offset"], **bad}})
+
+    def test_fee_floor_and_pending_buy_cash_cannot_fund_a_second_use(self):
+        ids = [model_run(self.base, "B", "BP", "PUT")]
+        self.reserve("put", "BP", 1)
+        self.fill("put", 1, 1)
+        self.reserve("stock", "A", 2)
+        request = risk_request(ids)
+        request["limits"]["min_available_cash"] = 9500
+        self.book.run({"operation": "mark", "now": NOW.isoformat(), "marks": request["marks"], "max_age_seconds": 60})
+        identity = self.risk.run(request).to_dict()["data"]["report_id"]
+        query = {"report_id": identity, "offset": dict(underlying_id="B", lot_size=1, max_shares=50, fee_per_share_usd="0")}
+        lots = self.risk.delta_bands(query).to_dict()["data"]["lot_comparison"]
+        self.assertEqual(lots["signed_shares"], 2)
+        self.assertEqual(Decimal(lots["cash_remaining_above_floor_usd"]), Decimal(0))
+        query["offset"]["fee_per_share_usd"] = "0.000000000001"
+        limited = self.risk.delta_bands(query).to_dict()["data"]["lot_comparison"]
+        self.assertEqual(limited["signed_shares"], 1)
+        self.assertEqual(limited["cash_remaining_above_floor_usd"], "99.999999999999")
+
+    def test_breached_report_withholds_lot_comparison(self):
+        self.reserve("stock", "A", 5)
+        self.fill("stock", 5, 100)
+        request = risk_request([])
+        request["limits"]["max_name_notional"] = 10
+        self.book.run({"operation": "mark", "now": NOW.isoformat(), "marks": request["marks"], "max_age_seconds": 60})
+        breached = self.risk.run(request).to_dict()
+        self.assertEqual(breached["state"], "ERROR")
+        identity = breached["provenance"]["model_identity"]
+        lots = self.risk.delta_bands({"report_id": identity, "offset": dict(
+            underlying_id="A", lot_size=1, max_shares=5, fee_per_share_usd="0")}).to_dict()["data"]["lot_comparison"]
+        self.assertEqual(lots["state"], "UNAVAILABLE")
+        self.assertNotIn("signed_shares", lots)

@@ -237,6 +237,18 @@ def main():
         status, reviewed, _ = run("record-replay")
         check("saved supplier declarations replay their original evidence", status == 200
               and reviewed["data"]["record_id"] == claims["record_id"] and reviewed["data"]["rows"] == claims["rows"])
+        status, chain, _ = run("supply-document", {"source_id": "authored-dependency-graph",
+            "text": "NYSE:SYNA supplies NASDAQ:SYNB.\nNYSE:SYNC supplies NYSE:SYNA.\nNYSE:SYND may supply NYSE:SYNA."})
+        status, traced, summary = run("paths")
+        check("upstream paths preserve source citations and exclude tentative wording",
+              status == 200 and traced["data"]["metrics"]["reachable_mentions"] == 2
+              and "NASDAQ:SYNB ← NYSE:SYNA ← NYSE:SYNC" in summary and "bytes [" in summary
+              and "POSSIBLE" in summary and traced["data"]["document_ids"] == [chain["data"]["document_id"]])
+        page.locator("#analysis-summary").screenshot(path=str(args.evidence_dir / "dependency-paths.png"))
+        status, saved, _ = run("record-replay")
+        check("saved paths retain their source and witness identities",
+              status == 200 and saved["data"]["record_id"] == traced["data"]["record_id"]
+              and saved["data"]["witnesses"] == traced["data"]["witnesses"])
         for theme in ("dark", "light"):
             page.evaluate("theme=>document.documentElement.dataset.theme=theme", arg=theme)
             if args.axe:

@@ -78,3 +78,36 @@ class SupplyClaimsTests(unittest.TestCase):
         many = self.admit("NYSE:A supplies NYSE:B.\n"*65, LATE)
         with self.assertRaisesRegex(ValueError, "64"):
             self.claims([many], LATE)
+
+    def test_path_direction_shortest_alternatives_and_opposed_wording(self):
+        first = self.admit("NYSE:A supplies NYSE:B.\nNYSE:A supplies NYSE:C.\nNYSE:B supplies NYSE:D.")
+        second = self.admit("NYSE:D buys from NYSE:C.\nNYSE:D supplies NYSE:A.\n"
+                            "NYSE:E supplies NYSE:A.\nNYSE:E does not supply NYSE:A.\n"
+                            "NYSE:F may supply NYSE:A.", LATE, source="second")
+        request = dict(operation="dependency-paths", as_of=LATE, focus="NYSE:D", direction="UPSTREAM",
+                       document_ids=[second, first], max_hops=4)
+        report = self.workspace.run(request).to_dict()["data"]
+        self.assertEqual([w["mention"] for w in report["witnesses"]], ["NYSE:B", "NYSE:C", "NYSE:A"])
+        witness = report["witnesses"][-1]
+        self.assertEqual(witness["shortest_path_count"], 2)
+        self.assertEqual(witness["path"], ["NYSE:D", "NYSE:B", "NYSE:A"])
+        self.assertEqual(witness["latest_cited_knowledge"], EARLY.replace("Z", "+00:00"))
+        self.assertEqual(witness["relationship_truth"], "UNKNOWN")
+        self.assertEqual([report["rows"][i]["supplier_mention"] for i in witness["claim_indices"]], ["NYSE:B", "NYSE:A"])
+        self.assertEqual(report["metrics"]["excluded_pairs"], 2)
+        self.assertFalse(report["trading_approved"])
+        direct = self.workspace.run({**request, "direction": "DOWNSTREAM", "max_hops": 1}).to_dict()["data"]
+        self.assertEqual([w["mention"] for w in direct["witnesses"]], ["NYSE:A"])
+        self.assertEqual(direct["witnesses"][0]["latest_cited_knowledge"], LATE.replace("Z", "+00:00"))
+        self.assertEqual(self.workspace.run({**request, "focus": "NYSE:VOID"}).to_dict()["data"]["path_state"],
+                         "NO_UNOPPOSED_PATH")
+        for change in ({"as_of": EARLY}, {"focus": "D"}, {"direction": "BOTH"}, {"max_hops": 5}, {"max_hops": True}):
+            with self.subTest(change), self.assertRaises(ValueError):
+                self.workspace.run({**request, **change})
+        reopened = FinancialIntelligenceWorkspace(self.base)
+        replay = {"operation": "research-replay", "record_id": report["record_id"]}
+        self.assertEqual(reopened.run(replay).to_dict()["data"]["witnesses"], report["witnesses"])
+        with sqlite3.connect(reopened.corpus.path) as db:
+            db.execute("UPDATE documents SET raw=? WHERE id=?", (b"changed", second))
+        with self.assertRaisesRegex(ValueError, "integrity"):
+            reopened.run(replay)

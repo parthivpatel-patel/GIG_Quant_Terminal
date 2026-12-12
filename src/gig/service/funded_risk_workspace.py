@@ -16,6 +16,7 @@ from gig.artifacts import write_immutable
 from gig.execution.oms import TERMINAL, OfflineOMS, _decimal
 from gig.options import black_scholes
 from gig.risk.analytics import historical_loss_risk
+from gig.risk.delta_offset import assess_offset
 from gig.service.contracts import Contract, State
 from gig.service.execution_workspace import _stamp
 from gig.service.funded_publications import latest_publications, record_publication
@@ -647,7 +648,7 @@ class FundedRiskWorkspace:
 
     def delta_bands(self, payload):
         """Signed share-equivalent delta ranges at the saved spot and model Greeks."""
-        _fields(payload, {"report_id"}, {"report_id"})
+        _fields(payload, {"report_id", "offset"}, {"report_id"})
         provenance = {"source": "funded-scoped-risk", "scope": "workspace.funded-delta-bands"}
         try:
             report = self.load(payload["report_id"])
@@ -686,9 +687,11 @@ class FundedRiskWorkspace:
                 "as_of": report["as_of"], "source_risk_state": report["state"], "rows": rows,
                 "scope": "FIXED_GREEKS_INDEPENDENT_WORKING_ORDER_FILLS", "units": "UNDERLYING_SHARES",
                 "funding_assessed_for_offset": False, "trading_approved": False}
+        if "offset" in payload:
+            data["lot_comparison"] = assess_offset(report, payload["offset"], lower, upper)
         return Contract.admit(State.AVAILABLE, data, classification="MODEL_ESTIMATE", as_of=report["as_of"],
                               source_identity=report["report_id"], model_identity=_hash(data),
-                              model_version="funded-delta-bands-v1", evidence_state="REPLAYED_SIMULATED_ACCOUNT",
+                              model_version="funded-delta-lots-v1" if "offset" in payload else "funded-delta-bands-v1", evidence_state="REPLAYED_SIMULATED_ACCOUNT",
                               readiness="RESEARCH_ONLY", **provenance)
 
     def section(self, section, as_of, max_age_seconds):

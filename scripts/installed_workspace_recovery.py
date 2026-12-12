@@ -1,6 +1,6 @@
 """Bounded POSIX loopback crash/restart acceptance for an independently installed wheel.
 
-Uses authored synthetic XML only. The output directory must be new. No provider,
+Uses authored synthetic XML and text only. The output directory must be new. No provider,
 broker, public listener, external proxy, schema or production state is accessed.
 """
 from __future__ import annotations
@@ -89,6 +89,14 @@ def verify(prefix: Path, out: Path, dependency_paths: list[Path]) -> dict:
             saved = post(base, {"operation": "xbrl-instance", "document_id": document["document_id"]})
             assert [row["decimal_value"] for row in saved["rows"]] == ["1234.50", None]
             assert saved["classification"] == "SYNTHETIC" and not saved["trading_approved"]
+            text = {**admission, "source_id": "installed-supply-fixture", "title": "Authored synthetic dependency trace",
+                    "text": "NYSE:AAA supplies NYSE:BBB.\nNASDAQ:CCC buys from NYSE:BBB.\nNYSE:DDD may supply NYSE:AAA."}
+            source = post(base, text)
+            graph = post(base, {"operation": "dependency-paths", "focus": "NASDAQ:CCC", "direction": "UPSTREAM",
+                                "as_of": source["metadata"]["known_at"], "document_ids": [source["document_id"]],
+                                "max_hops": 3})
+            assert graph["witnesses"][-1]["path"] == ["NASDAQ:CCC", "NYSE:BBB", "NYSE:AAA"]
+            assert graph["metrics"]["excluded_pairs"] == 1 and not graph["trading_approved"]
             assert process is not None
             process.kill()
             process.wait(timeout=10)
@@ -100,7 +108,12 @@ def verify(prefix: Path, out: Path, dependency_paths: list[Path]) -> dict:
             assert corrected["document_id"] != document["document_id"]
             repeated = post(base, replay)
             assert repeated["record_id"] == saved["record_id"] and repeated["rows"] == saved["rows"]
-            report = {"state": "PASS", "installed_prefix": str(prefix), "host_process_starts": starts,
+            revision = post(base, {**text, "text": "NYSE:AAA does not supply NYSE:BBB."})
+            assert revision["document_id"] != source["document_id"]
+            original = post(base, {"operation": "research-replay", "record_id": graph["record_id"]})
+            assert original["record_id"] == graph["record_id"] and original["witnesses"] == graph["witnesses"]
+            assert original["rows"] == graph["rows"]
+            report = {"state": "PASS", "dependency_replay_after_revision": True, "dependency_id": graph["record_id"], "installed_prefix": str(prefix), "host_process_starts": starts,
                       "sigkill_after_acknowledgment": True, "restart_replay_identical": True,
                       "later_revision_preserves_pinned_record": True, "record_id": saved["record_id"],
                       "classification": "AUTHORED_SYNTHETIC", "network_scope": "LOOPBACK_ONLY_PROXY_DISABLED",

@@ -236,3 +236,49 @@ def test_progress_index_prevents_restarting_exhausted_schedule_without_pointer(t
             ws.tick_schedule(request)
         with pytest.raises(ValueError, match="committed tick index"):
             ws.schedule_recovery({"schedule_id": request["schedule_id"]})
+
+
+def test_rotating_limit_one_preserves_uncertainty_and_cannot_starve_other_plans(tmp_path):
+    ws, ready = _plan(tmp_path)
+    query = {"now": ready["now"], "limit": 1}
+    bad = [ws.schedule({"action": "cycle", "cadence_seconds": cadence, "max_ticks": 1,
+                        "now": ready["now"], "request": {}}).to_dict()["data"]["schedule_id"]
+           for cadence in (65, 70, 75)]
+    expected = sorted([*bad, ready["schedule_id"]])
+    ledger = ws._path("batch-rotation.sqlite")
+    assert not ledger.exists()
+    for identity in expected:
+        ws = ResearchStrategyWorkspace(tmp_path)
+        preview = ws.due_schedules(query).to_dict()["data"]
+        assert preview["rows"][0]["schedule_id"] == identity
+        assert not preview["selection"]["advanced"]
+        assert preview == ws.due_schedules(query).to_dict()["data"]
+        batch = ws.tick_due_schedules(query).to_dict()["data"]
+        assert batch["selection"]["advanced"]
+        assert batch["ticks"][0]["schedule_id"] == identity
+        assert batch["ticks"][0]["state"] == ("AVAILABLE" if identity == ready["schedule_id"] else "UNKNOWN")
+    with patch.object(ws, "cycle", side_effect=AssertionError("attempt would repeat an uncertain cycle")):
+        for identity in sorted(bad):
+            row = ws.tick_due_schedules(query).to_dict()["data"]["ticks"][0]
+            assert row["schedule_id"] == identity
+            assert row["evidence_state"] == "OFFLINE_CYCLE_RECONCILIATION_REQUIRED"
+    with sqlite3.connect(ledger) as db:
+        db.execute("UPDATE batch_cursor SET checksum='invalid'")
+    with pytest.raises(ValueError, match="checksum"):
+        ws.tick_due_schedules(query)
+
+
+def test_concurrent_batch_selection_and_crash_before_action(tmp_path):
+    ws, ready = _plan(tmp_path)
+    query = {"now": ready["now"], "limit": 1}
+    other = ws.schedule({"action": "cycle", "cadence_seconds": 65, "max_ticks": 1,
+                         "now": ready["now"], "request": {}}).to_dict()["data"]["schedule_id"]
+    assert not ws.due_schedules(query).to_dict()["data"]["selection"]["advanced"]
+    assert not ws._path("batch-rotation.sqlite").exists()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        batches = list(pool.map(lambda _: ResearchStrategyWorkspace(tmp_path)._select_batch(
+            pd.Timestamp(ready["now"]), 1, advance=True), range(2)))
+    ids = sorted([ready["schedule_id"], other])
+    assert sorted(batch[0][0]["schedule_id"] for batch in batches) == ids
+    assert all(ws.load_schedule_state(identity)["ticks_completed"] == 0 for identity in ids)
+    assert ws.due_schedules(query).to_dict()["data"]["rows"][0]["schedule_id"] == ids[0]

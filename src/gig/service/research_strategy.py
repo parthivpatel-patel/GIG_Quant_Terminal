@@ -1909,11 +1909,11 @@ class ResearchStrategyWorkspace:
         fields = _fields(payload, {"now", "limit"}, {"now"})
         clock = aware_timestamp(fields["now"])
         limit = integer(fields.get("limit", 32), "limit", 1, 128)
-        rows = self._due_schedule_rows(clock, limit)
+        rows, selection = self._select_batch(clock, limit, advance=False)
         body = {
             "schema_version": "gig.research-strategy.due-schedules.v1",
             "as_of": clock.isoformat(),
-            "dataset_id": "due-schedules",
+            "dataset_id": "due-schedules", "selection": selection,
             "source": "persisted-research-strategy-schedule",
             "input_classification": "MODEL_ESTIMATE",
             "broker_connected": False,
@@ -1932,42 +1932,71 @@ class ResearchStrategyWorkspace:
             classification="MODEL_ESTIMATE", as_of=clock.isoformat(),
             scope="workspace.research-strategy",
             source_identity="due-schedules",
-            model_identity=_hash({"as_of": clock.isoformat(), "rows": rows}),
+            model_identity=_hash({"as_of": clock.isoformat(), "rows": rows, "selection": selection}),
             model_version="gig.research-strategy.due-schedules.v1",
             evidence_state="HASH_VERIFIED_RESEARCH_STRATEGY_DUE_SCHEDULES",
             readiness="RESEARCH_ONLY",
         )
 
-    def _due_schedule_rows(self, clock, limit: int) -> list[dict[str, Any]]:
+    def _select_batch(self, clock: pd.Timestamp, limit: int, *, advance: bool
+                      ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """Rotate bounded batches without marking any schedule action complete.
+
+        Commit selection before processing. After a crash a skipped schedule is
+        revisited on wraparound. Tick progress and attempt fences remain authoritative.
+        """
         directory = self._path("schedules")
-        rows: list[dict[str, Any]] = []
+        cursor = self._path("batch-rotation.sqlite")
+        empty: dict[str, Any] = {"policy": "PERSISTENT_ROUND_ROBIN_V1", "after": None, "last_selected": None,
+                 "advanced": False, "inspection_errors": 0, "preview": not advance}
         if not directory.is_dir():
-            return rows
-        for path in sorted(directory.glob("*.json")):
-            if path.name.endswith(".pointer.json"):
-                continue
+            return [], empty
+        if not advance and not cursor.is_file():
+            return self._rotating_rows(clock, limit, None, empty)
+        target = cursor.as_uri() + ("?mode=rwc" if advance else "?mode=ro")
+        with closing(sqlite3.connect(target, uri=True)) as db:
+            if advance:
+                db.execute("PRAGMA synchronous=FULL")
+                db.execute("BEGIN IMMEDIATE")
+                db.execute("CREATE TABLE IF NOT EXISTS batch_cursor(slot INTEGER PRIMARY KEY CHECK(slot=1), "
+                           "last_id TEXT NOT NULL, checksum TEXT NOT NULL)")
+            elif not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='batch_cursor'").fetchone():
+                return self._rotating_rows(clock, limit, None, empty)
+            record = db.execute("SELECT last_id,checksum FROM batch_cursor WHERE slot=1").fetchone()
+            previous = sha256(record[0]) if record else None
+            if record and record[1] != _hash({"last_selected": previous}):
+                raise ValueError("schedule rotation checksum failed")
+            rows, selection = self._rotating_rows(clock, limit, previous, empty)
+            if advance:
+                if rows:
+                    last = rows[-1]["schedule_id"]
+                    db.execute("INSERT OR REPLACE INTO batch_cursor VALUES(1,?,?)",
+                               (last, _hash({"last_selected": last})))
+                    selection["advanced"] = True
+                db.commit()
+            return rows, selection
+
+    def _rotating_rows(self, clock: pd.Timestamp, limit: int, previous: str | None,
+                       selection: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        selection["after"] = previous
+        paths = (p for p in self._path("schedules").glob("*.json") if not p.name.endswith(".pointer.json"))
+        for path in sorted(paths, key=lambda p: (p.stem <= (previous or ""), p.stem)):
             try:
                 plan = self.load_schedule_state(path.stem)
-            except (FileNotFoundError, ValueError):
+                due = aware_timestamp(plan["next_due"])
+            except (FileNotFoundError, ValueError, sqlite3.DatabaseError):
+                selection["inspection_errors"] += 1
                 continue
-            if int(plan["ticks_completed"]) >= int(plan["max_ticks"]):
+            if (plan["ticks_completed"] >= plan["max_ticks"] or plan.get("alpha_decayed")
+                    or plan.get("factor_breached") or clock < due):
                 continue
-            if plan.get("alpha_decayed") or plan.get("factor_breached"):
-                continue
-            due = aware_timestamp(plan["next_due"])
-            if clock < due:
-                continue
-            rows.append({
-                "schedule_id": plan["schedule_id"],
-                "action": plan["action"],
-                "next_due": plan["next_due"],
-                "ticks_completed": plan["ticks_completed"],
-                "max_ticks": plan["max_ticks"],
-                "dataset_id": plan["dataset_id"],
-            })
+            rows.append({key: plan[key] for key in ("schedule_id", "action", "next_due", "ticks_completed",
+                                                      "max_ticks", "dataset_id")})
+            selection["last_selected"] = path.stem
             if len(rows) >= limit:
                 break
-        return rows
+        return rows, selection
 
     def tick_due_schedules(self, payload: dict[str, Any]) -> Contract:
         """Execute one tick for each due schedule under an explicit agent clock.
@@ -1978,7 +2007,7 @@ class ResearchStrategyWorkspace:
         fields = _fields(payload, {"now", "limit"}, {"now"})
         clock = aware_timestamp(fields["now"])
         limit = integer(fields.get("limit", 8), "limit", 1, 32)
-        due = self._due_schedule_rows(clock, limit)
+        due, selection = self._select_batch(clock, limit, advance=True)
         ticks: list[dict[str, Any]] = []
         for row in due:
             try:
@@ -2009,7 +2038,7 @@ class ResearchStrategyWorkspace:
         body = {
             "schema_version": "gig.research-strategy.tick-due.v1",
             "as_of": clock.isoformat(),
-            "dataset_id": "tick-due",
+            "dataset_id": "tick-due", "selection": selection,
             "source": "persisted-research-strategy-schedule",
             "input_classification": "MODEL_ESTIMATE",
             "broker_connected": False,
@@ -2033,7 +2062,7 @@ class ResearchStrategyWorkspace:
             classification="MODEL_ESTIMATE", as_of=clock.isoformat(),
             scope="workspace.research-strategy",
             source_identity="tick-due",
-            model_identity=_hash({"as_of": clock.isoformat(), "ticks": ticks}),
+            model_identity=_hash({"as_of": clock.isoformat(), "ticks": ticks, "selection": selection}),
             model_version="gig.research-strategy.tick-due.v1",
             evidence_state="HASH_VERIFIED_RESEARCH_STRATEGY_TICK_DUE",
             readiness="RESEARCH_ONLY",
