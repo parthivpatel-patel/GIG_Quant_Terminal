@@ -258,6 +258,16 @@ def main():
                     page.locator("#analysis-summary").screenshot(path=str(output / "rank-overlap.png"))
                     check("overlap abstention replays from the same pinned models",
                           action("signals-replay")["data"] == dissimilar)
+                    challenge = action("model-holdout", "research-signals")["data"]
+                    comparison = challenge["model_budget"]["heldout"]
+                    check("two-name panel withholds held-out validation and allocations",
+                          comparison["state"] == "UNKNOWN" and not challenge["rows"] and not challenge["usable_for_portfolio"]
+                          and "Held-out vote test" in page.locator("#analysis-summary").inner_text())
+                    check("round-trip stress has no fabricated returns when held-out breadth is missing",
+                          comparison["round_trips"]["state"] == "UNKNOWN" and not comparison["round_trips"]["scenarios"]
+                          and "Round-trip stress" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "heldout-votes.png"))
+                    check("saved challenge replays exactly", action("signals-replay")["data"] == challenge)
                     pinned = action("ensemble-schedule", "research-strategy")["data"]
                     check("ensemble schedule pins saved estimators and panel without requesting fills",
                           pinned["request"]["run_ids"] == sorted(budget["run_ids"]) and
@@ -334,6 +344,19 @@ def main():
                     page.locator("#analysis-summary").screenshot(path=str(output / "sized-attribution.png"))
                     check("attribution replays the same systematic and specific contributions",
                           action("factor-attribution-replay", "research-strategy")["data"] == factors)
+                    exposure = action("research-factor-exposure", "research-strategy", change={
+                        "size_id": outcome["size_id"], "now": decision, "n_factors": 1, "min_obs": 30,
+                        "annualization": 63, "max_systematic_share": 1})["data"]
+                    check("saved PCA estimate identifies the requested volatility clock",
+                          exposure["report"]["annualization"] == 63 and
+                          "Periods per year" in page.locator("#analysis-summary").inner_text())
+                    proposed = action("research-factor-rebalance", "research-strategy", change={
+                        "now": decision, "max_ex_ante_vol": "0.000001"})["data"]
+                    check("proposal inherits the saved exposure clock and retains research-only status",
+                          proposed["request"]["annualization"] == 63 and not proposed["trading_approved"]
+                          and proposed["exposure_id"] == exposure["exposure_id"]
+                          and "Proposed volatility" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "factor-clock.png"))
                     other = action("research-schedule", "research-strategy", change={
                         "action": "watch", "now": decision, "request": plan["data"]["request"],
                         "stop_loss_pct": "0.0001", "take_profit_pct": "0.0001", "exit_eval": True,

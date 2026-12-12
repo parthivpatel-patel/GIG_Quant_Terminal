@@ -77,3 +77,88 @@ def test_ttl_and_screen_availability_reject_coercion_and_lookahead(setup):
     with pytest.raises(ValueError):
         ws.screens.run({"signal_id": screen["signal_id"], "ttl_seconds": 5,
                         "now": (decision - pd.Timedelta(1, unit="ns")).isoformat()})
+
+
+def test_invalidated_preparation_cannot_dispatch_after_restart(setup, tmp_path):
+    ws, decision, screen, params = setup
+    now = decision.isoformat()
+    plan = ws.allocations.build(params).to_dict()["data"]
+    ws.allocations.prepare({"allocation_id": plan["allocation_id"], "now": now})
+    ws.invalidate({"screen_id": screen["screen_id"], "reason": "MANUAL", "now": now})
+    after = ResearchStrategyWorkspace(tmp_path)
+    with pytest.raises(ValueError, match="no longer eligible"):
+        after.execution.run({"operation": "dispatch", "now": now})
+    status = after.execution.run({"operation": "status", "now": now}).to_dict()["data"]
+    assert all(row["state"] == "READY" and row["attempts"] == 0 for row in status["outbox"])
+    assert not status["positions"]
+
+
+def test_strategy_never_dispatches_unrelated_concurrent_order(setup, monkeypatch):
+    ws, decision, _, params = setup
+    prepare = ws.allocations.prepare
+    def concurrent(payload):
+        contract = prepare(payload)
+        now = decision.isoformat()
+        ws.execution.run({"operation": "prepare", "now": now, "client_id": "other-study",
+                          "symbol": "US:OTHER", "side": "buy", "quantity": "1", "reference_price": "1",
+                          "price_asof": now, "max_notional": "2", "max_position_quantity": "2"})
+        return contract
+    monkeypatch.setattr(ws.allocations, "prepare", concurrent)
+    result = ws.run({**params, "fill": True}).to_dict()
+    assert result["state"] == "AVAILABLE" and result["data"]["fills"]
+    status = ws.execution.run({"operation": "status", "now": decision.isoformat()}).to_dict()["data"]
+    other, = [row for row in status["outbox"] if row["client_id"] == "other-study"]
+    assert other["state"] == "READY" and other["attempts"] == 0
+
+
+def test_dispatch_rechecks_shorter_score_lifetime_and_protects_receipt(setup, tmp_path):
+    ws, decision, screen, params = setup
+    now = decision.isoformat()
+    params["max_age_seconds"] = int((decision - pd.Timestamp(screen["signal_as_of"])).total_seconds())
+    plan = ws.allocations.build(params).to_dict()["data"]
+    request = {"allocation_id": plan["allocation_id"], "now": now}
+    prepared = ws.allocations.prepare(request).to_dict()["data"]
+    with pytest.raises(ValueError, match="no longer eligible"):
+        ws.execution.run({**request, "operation": "dispatch", "now": (decision+pd.Timedelta(microseconds=1)).isoformat()})
+    with sqlite3.connect(tmp_path / "execution-engine/oms.sqlite") as db:
+        db.execute("DELETE FROM allocation_preparations")
+    with pytest.raises(ValueError, match="receipt"):
+        ws.execution.run({"operation": "dispatch", "now": now})
+    client = prepared["prepared_client_ids"][0]
+    # Claim rejection must leave cancellation of an unsent intent available.
+    result = ws.execution.run({"operation": "cancel", "now": now, "client_id": client}).to_dict()
+    assert result["data"]["operation_result"]["state"] == "CANCELLED"
+
+
+def test_ready_wire_cannot_change_even_with_a_recomputed_hash(setup, tmp_path):
+    import hashlib
+    import json
+
+    ws, decision, _, params = setup
+    now = decision.isoformat()
+    plan = ws.allocations.build(params).to_dict()["data"]
+    ws.allocations.prepare({"allocation_id": plan["allocation_id"], "now": now})
+    with sqlite3.connect(tmp_path / "execution-engine/oms.sqlite") as db:
+        for identity, payload in db.execute("SELECT identity,payload FROM transport_outbox").fetchall():
+            altered = json.dumps({**json.loads(payload), "quantity": "3.25"}, sort_keys=True, separators=(",", ":"))
+            db.execute("UPDATE transport_outbox SET payload=?,intent_hash=? WHERE identity=?",
+                       (altered, hashlib.sha256(altered.encode()).hexdigest(), identity))
+    with pytest.raises(ValueError, match="differs from approved order"):
+        ws.execution.run({"operation": "dispatch", "now": now})
+    status = ws.execution.run({"operation": "status", "now": now}).to_dict()["data"]
+    assert all(row["attempts"] == 0 for row in status["outbox"])
+
+
+def test_every_prepared_row_checked_before_any_transport(setup, tmp_path):
+    ws, decision, _, params = setup
+    now = decision.isoformat()
+    plan = ws.allocations.build(params).to_dict()["data"]
+    request = {"allocation_id": plan["allocation_id"], "now": now}
+    clients = ws.allocations.prepare(request).to_dict()["data"]["prepared_client_ids"]
+    assert len(clients) == 2
+    with sqlite3.connect(tmp_path / "execution-engine/oms.sqlite") as db:
+        db.execute("UPDATE orders SET symbol='OTHER' WHERE client_id=?", (clients[1],))
+    with pytest.raises(ValueError, match="differs from the saved allocation"):
+        ws.execution.run({"operation": "dispatch", **request})
+    status = ws.execution.run({"operation": "status", "now": now}).to_dict()["data"]
+    assert all(row["attempts"] == 0 for row in status["outbox"])

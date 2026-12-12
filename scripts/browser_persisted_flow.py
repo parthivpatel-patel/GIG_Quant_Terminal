@@ -18,6 +18,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--evidence-dir", type=Path, required=True)
     parser.add_argument("--axe", type=Path)
+    parser.add_argument("--executable")
     args = parser.parse_args()
     evidence = args.evidence_dir.absolute()
     evidence.mkdir(parents=True, exist_ok=True)
@@ -43,7 +44,7 @@ def main():
             try:
                 wait_ready(url, server)
                 with sync_playwright() as playwright:
-                    browser = playwright.chromium.launch(headless=True, args=["--no-sandbox"], env=env)
+                    browser = playwright.chromium.launch(executable_path=args.executable, headless=True, args=["--no-sandbox"], env=env)
                     report["chromium_version"] = browser.version
                     context = browser.new_context(viewport={"width": 1440, "height": 1000}, reduced_motion="reduce")
                     context.route("**/*", lambda route: route.continue_() if route.request.url.startswith(url + "/") else route.abort())
@@ -67,6 +68,20 @@ def main():
                               {"status": exchange.value.status, "state": response["state"]})
                         if response["state"] != "AVAILABLE":
                             raise AssertionError("Offline analyst action failed: " + action)
+                        if action == "research-allocate":
+                            bounds = response["data"]["risk"]["partial_fills"]
+                            check("PCA partial fill budget covers initial and rounded target volatility",
+                                  max(bounds["initial_vol"], bounds["target_vol"]) <= bounds["vol_upper_bound"]
+                                  <= bounds["max_annual_vol"] and bounds["vertices_tested"] == 4 and
+                                  "Partial-fill bound" in page.locator("#analysis-summary").inner_text())
+                            page.locator("#analysis-summary").screenshot(path=str(evidence / "fill-volatility.png"))
+                        if action == "offline-dispatch":
+                            result = response["data"]["operation_result"]
+                            check("dispatch pins one saved allocation", result["allocation_id"] ==
+                                  responses["research-prepare"]["data"]["allocation_id"] and
+                                  result["sent"] == len(responses["research-prepare"]["data"]["prepared_client_ids"])
+                                  and "One simulated allocation" in page.locator("#analysis-summary").inner_text())
+                            page.locator("#analysis-summary").screenshot(path=str(evidence / "dispatch-scope.png"))
                     ids = page.locator("#workflow-identities").inner_text()
                     check("returned dataset run and allocation identities connected", all(responses[k]["data"][field] in ids for k, field in
                           [("research-dataset", "dataset_id"), ("research-model", "run_id"), ("research-allocate", "allocation_id")]))

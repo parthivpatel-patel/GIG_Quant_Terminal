@@ -17,6 +17,7 @@ from gig.execution.oms import TERMINAL, OfflineOMS, _decimal
 from gig.options import black_scholes
 from gig.risk.analytics import historical_loss_risk
 from gig.risk.delta_offset import assess_offset
+from gig.risk.scenario_attribution import attribute_scenario, order_reserves
 from gig.service.contracts import Contract, State
 from gig.service.execution_workspace import _stamp
 from gig.service.funded_publications import latest_publications, record_publication
@@ -447,13 +448,9 @@ class FundedRiskWorkspace:
             measures[metric] = sum(worst_quantity[s]*abs(units[s][field]) for s in required)
         scenarios = []
         entry_cost = 0.
-        for order in orders:
-            symbol = order["symbol"]
-            remaining = float(Decimal(order["quantity"])-Decimal(order["filled"]))
-            direction = 1 if order["side"] == "buy" else -1
-            paid = sum((Decimal(f["fee"]) for f in snapshot["executions"] if f["client_id"] == order["client_id"]), Decimal(0))
-            entry_cost += max(0., direction*(float(order["funded_limit_price"])*units[symbol]["multiplier"]-units[symbol]["mark_value"]))*remaining
-            entry_cost += max(0., float(Decimal(order["fee_budget"])-paid))
+        for _, _, concession, fees in order_reserves(snapshot, orders, units):
+            entry_cost += concession
+            entry_cost += fees
         for scenario in request["scenarios"]:
             name = scenario["name"]
             current = sum(quantities.get(s, 0.)*units[s]["scenario_pnl"][name] for s in required)
@@ -610,7 +607,7 @@ class FundedRiskWorkspace:
     def screen_losses(self, payload):
         """Find authored scenarios reaching a USD loss target in a verified saved report."""
         keys = {"report_id", "loss_target_usd"}
-        _fields(payload, keys | {"reverse_stress"}, keys)
+        _fields(payload, keys | {"reverse_stress", "attribute_scenario"}, keys)
         target = _number(payload["loss_target_usd"], positive=True)
         if target > 1e15:
             raise ValueError("loss target exceeds the supported USD range")
@@ -641,6 +638,9 @@ class FundedRiskWorkspace:
             data["reverse_stress"] = self._reverse_stress(report, payload["reverse_stress"], target)
             data["scope"] = "SAVED_SCENARIOS_AND_MODELED_REPRICING_GRID"
             version = "funded-loss-screen-v2"
+        if "attribute_scenario" in payload:
+            data["attribution"] = attribute_scenario(report, payload["attribute_scenario"])
+            version = "funded-loss-screen-v3"
         return Contract.admit(State.AVAILABLE, data, classification="MODEL_ESTIMATE", as_of=report["as_of"],
                               source_identity=report["report_id"], model_version=version,
                               model_identity=_hash(data), evidence_state="REPLAYED_SIMULATED_ACCOUNT_SCENARIOS",

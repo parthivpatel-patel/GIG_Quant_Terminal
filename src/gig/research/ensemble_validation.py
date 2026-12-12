@@ -1,0 +1,153 @@
+"""Frozen earlier rank votes versus equal votes on matched held-out predictions."""
+from __future__ import annotations
+
+import hashlib
+from fractions import Fraction
+
+import numpy as np
+import pandas as pd
+from scipy.stats import rankdata
+
+from gig.research.ic import newey_west_tstat
+from gig.timestamps import aware_timestamp
+
+
+def _legs(ranks, targets, names):
+    # One gross dollar, half on each side. Split exact ties equally.
+    result = {}
+    change, turnover = Fraction(0), Fraction(1)
+    for side, sign, best in (("long", 1, max(ranks)), ("short", -1, min(ranks))):
+        indices = np.flatnonzero(ranks == best)
+        result[side] = [names[int(i)] for i in indices]
+        weight = Fraction(1, 2 * len(indices))
+        for i in indices:
+            ret = Fraction(str(targets[int(i)]))
+            change += sign * weight * ret
+            turnover += weight * (1 + ret)
+    return result, change, turnover
+
+
+def _score_round_trips(trials, grid):
+    paths = []
+    for key in ("frozen", "equal"):
+        gross = sum(t[key][1] for t in trials) / len(trials)
+        turnover = sum(t[key][2] for t in trials) / len(trials)
+        paths.append([gross - turnover*cost/10000 for cost in grid])
+    rows = [{"one_way_bps": cost, "frozen_net": float(a), "equal_net": float(b),
+             "difference": float(a-b), "beats_flat_and_equal": a > max(0, b)}
+            for cost, a, b in zip(grid, *paths, strict=True)]
+    return {"state": "PASS" if all(row["beats_flat_and_equal"] for row in rows) else "ABSTAIN",
+            "scenarios": rows, "positions": [{"timestamp": t["timestamp"], "end": t["end"],
+                **{key: {**t[key][0], "gross": float(t[key][1]), "turnover": float(t[key][2])}
+                   for key in ("frozen", "equal")}} for t in trials],
+            "scope": "Nonoverlapping adjusted-return labels. Half long and half short, fully closed each window. "
+                     "Fixed gross entry. No financing, borrow, execution evidence, or compounding.",
+            "economically_validated": False, "trading_approved": False}
+
+
+def heldout_votes(runs, labels, cutoff, dates, weights_at, *, round_trip_bps=None):
+    """Leave one prediction date out for target maturity. Never move a missing date."""
+    panel = {}
+    for index, run in enumerate(runs):
+        for row in run["rows"]:
+            stamp = row["timestamp"]
+            if aware_timestamp(stamp) >= cutoff:
+                continue
+            cross = panel.setdefault(stamp, {}).setdefault(index, {})
+            name = row["instrument_id"]
+            if name in cross:
+                raise ValueError("duplicate model prediction for held-out instrument")
+            cross[name] = row
+    times = sorted(panel, key=aware_timestamp)
+    test = times[-dates-1:-1]
+    report = {"method": "FROZEN_OOS_RANK_VOTES_V1", "state": "UNKNOWN", "requested_dates": dates,
+              "reason": None, "embargo_date": times[-1] if times else None, "rows": [],
+              "mean_ic": None, "equal_mean_ic": None, "mean_difference": None, "nw_tstat": None,
+              "scope": "Retrospective weight-policy diagnostic. OOS estimators may refit. No economic or selection-bias validation."}
+
+    trips = []
+    if round_trip_bps is not None:
+        report["round_trips"] = {"state": "UNKNOWN", "scenarios": [], "one_way_bps": round_trip_bps}
+
+    def missing(reason, stamp=None):
+        return {**report, "reason": reason, "unavailable_at": stamp}
+
+    if len(test) != dates:
+        return missing("INSUFFICIENT_DATES")
+    if any(len(panel[time]) != len(runs) for time in test):
+        return missing("INCOMPLETE_MODEL_DATES")
+    first = test[0]
+    report["weight_cutoff"] = first
+    # Reuse the exact vote, overlap and trial policy, resolving each label
+    # against the earlier clock, before the first held-out outcome is known.
+    trained = weights_at(first)
+    diagnostics = trained["diagnostics"]
+    if trained["signal_as_of"] != first or trained["model_budget"]["state"] != "AVAILABLE":
+        return missing("NO_ELIGIBLE_PRIOR_WEIGHTS", first)
+    frozen = [d["adaptive_weight"] for d in diagnostics]
+    if not np.isclose(sum(frozen), 1.):
+        return missing("NO_ELIGIBLE_PRIOR_WEIGHTS", first)
+    report["frozen_votes"] = [{key: d[key] for key in ("run_id", "model", "adaptive_weight",
+                                                        "selected_label_evidence_hash")} for d in diagnostics]
+    for stamp, next_stamp in zip(test, times[-dates:], strict=True):
+        block = panel[stamp]
+        names = sorted(block[0])
+        if len(names) < 3 or any(sorted(predictions) != names for predictions in block.values()):
+            return missing("INSUFFICIENT_MATCHED_BREADTH", stamp)
+        target, evidence = [], []
+        for name in names:
+            source = labels.get((name, stamp))
+            vintages = source.get("label_vintages", []) if source else []
+            eligible = [v for v in vintages if aware_timestamp(v["knowledge_at"]) < cutoff
+                        and aware_timestamp(v["label_end"]) < cutoff]
+            if not eligible:
+                return missing("MISSING_MATURE_TARGET", stamp)
+            chosen = max(eligible, key=lambda v: (aware_timestamp(v["knowledge_at"]), aware_timestamp(v["label_end"])))
+            if not aware_timestamp(stamp) < aware_timestamp(chosen["label_end"]) <= aware_timestamp(chosen["knowledge_at"]):
+                raise ValueError("invalid held-out target clock")
+            target.append(chosen["target"])
+            evidence.append([name, chosen])
+        votes = []
+        for i in range(len(runs)):
+            rows = [block[i][name] for name in names]
+            if any(row.get("fit_state", "CONVERGED") != "CONVERGED" for row in rows):
+                return missing("INCOMPLETE_FIT", stamp)
+            ranks = rankdata([row["prediction"] for row in rows], method="average")
+            votes.append((ranks - ranks.mean()) / max(1., float(np.ptp(ranks))))
+        actual = rankdata(target)
+        blend = rankdata(np.average(votes, axis=0, weights=frozen))
+        equal = rankdata(np.mean(votes, axis=0))
+        if any(not np.isfinite(series).all() or np.ptp(series) == 0 for series in (actual, blend, equal)):
+            return missing("UNIDENTIFIED_RANK_IC", stamp)
+        if round_trip_bps is not None:
+            ends = {aware_timestamp(v["label_end"]) for _, v in evidence}
+            if len(ends) != 1 or next(iter(ends)) > aware_timestamp(next_stamp):
+                return missing("UNMATCHED_OR_OVERLAPPING_TARGET_WINDOWS", stamp)
+            if not np.isfinite(target).all() or min(target) < -1:
+                return missing("INVALID_LONG_RETURN", stamp)
+            trips.append({"timestamp": stamp, "end": next(iter(ends)).isoformat(),
+                          "frozen": _legs(blend, target, names), "equal": _legs(equal, target, names)})
+        left, right = (float(np.corrcoef(series, actual)[0, 1]) for series in (blend, equal))
+        report["rows"].append({"timestamp": stamp, "names": len(names), "ic": left, "equal_ic": right,
+                               "difference": left-right, "target_sha256": _digest(evidence)})
+    diff = pd.Series([r["difference"] for r in report["rows"]])
+    _, tstat, _ = newey_west_tstat(diff)
+    mean = float(np.mean([r["ic"] for r in report["rows"]]))
+    gain = float(diff.mean())
+    passed = mean > 0 and gain > 1e-12
+    reason = None if passed else "NO_POSITIVE_EDGE_OVER_EQUAL_RANKS"
+    if round_trip_bps is not None:
+        report["round_trips"] = _score_round_trips(trips, round_trip_bps)
+        if passed and report["round_trips"]["state"] != "PASS":
+            passed = False
+            reason = "NO_ROBUST_NET_EDGE_OVER_FLAT_AND_EQUAL"
+    return {**report, "state": "PASS" if passed else "ABSTAIN", "mean_ic": mean, "mean_difference": gain,
+            "equal_mean_ic": float(np.mean([r["equal_ic"] for r in report["rows"]])),
+            "nw_tstat": float(tstat) if np.isfinite(tstat) else None,
+            "reason": reason}
+
+
+def _digest(rows):
+    from gig.service.serialization import dumps
+
+    return hashlib.sha256(dumps(rows).encode()).hexdigest()

@@ -25,7 +25,7 @@
   Object.assign(workspaceActions, { "workspace-pipeline-bars": "bars", "workspace-pipeline-universe": "universe", "workspace-research-dataset": "research-dataset", "workspace-research-model": "research-model", "workspace-research-gpr": "research-model", "workspace-research-rf": "research-model", "workspace-research-xt": "research-model", "workspace-research-svr": "research-model", "workspace-research-knn": "research-model", "workspace-research-bayes": "research-model", "workspace-research-gam": "research-model", "workspace-research-glm": "research-model", "workspace-research-predict": "research-predict", "workspace-research-allocate": "research-allocate", "workspace-research-prepare": "research-prepare", "workspace-portfolio-accounting": "portfolio-accounting", "workspace-offline-dispatch": "execution-engine", "workspace-offline-fill": "execution-engine", "workspace-schedule-twap": "execution-engine", "workspace-advance-clock": "execution-engine" });
   Object.assign(workspaceActions, { "workspace-pairs-research": "pairs-research", "workspace-pairs-replay": "pairs-replay", "workspace-options-admit": "options-admit", "workspace-options-research": "options-research", "workspace-options-replay": "options-replay", "workspace-research-signals": "research-signals", "workspace-research-signals-pairs": "research-signals", "workspace-signals-replay": "signals-replay", "workspace-research-screen": "research-screen", "workspace-research-discover": "research-screen", "workspace-research-factor": "research-screen", "workspace-research-pairs": "research-screen", "workspace-research-options": "research-screen", "workspace-research-options-scan": "research-screen", "workspace-research-options-structures": "research-screen", "workspace-research-monitor": "research-screen", "workspace-research-enrich": "research-screen", "workspace-research-fi-findings": "research-screen", "workspace-fi-findings-replay": "research-screen", "workspace-monitor-replay": "research-screen", "workspace-enrich-replay": "research-screen", "workspace-options-scan-replay": "research-screen", "workspace-options-structures-replay": "research-screen", "workspace-options-link-replay": "research-screen", "workspace-screen-replay": "screen-replay", "workspace-allocate-signals": "research-allocate", "workspace-allocate-screen": "research-allocate", "workspace-allocate-pairs": "research-allocate", "workspace-research-strategy": "research-strategy", "workspace-research-size": "research-strategy", "workspace-size-from-rebalance": "research-strategy", "workspace-research-cycle": "research-strategy", "workspace-research-watch": "research-strategy", "workspace-research-exit-eval": "research-strategy", "workspace-research-feedback": "research-strategy", "workspace-research-invalidate": "research-strategy", "workspace-research-schedule": "research-strategy", "workspace-research-schedule-tick": "research-strategy", "workspace-research-due-schedules": "research-strategy", "workspace-research-tick-due": "research-strategy", "workspace-research-estimate-cost": "research-strategy", "workspace-research-cost-rebalance": "research-strategy", "workspace-cost-rebalance-replay": "research-strategy", "workspace-research-factor-exposure": "research-strategy", "workspace-factor-exposure-replay": "research-strategy", "workspace-research-factor-rebalance": "research-strategy", "workspace-factor-rebalance-replay": "research-strategy", "workspace-research-factor-attribution": "research-strategy", "workspace-factor-attribution-replay": "research-strategy", "workspace-estimate-cost-replay": "research-strategy", "workspace-strategy-replay": "research-strategy", "workspace-size-replay": "research-strategy", "workspace-cycle-replay": "research-strategy", "workspace-watch-replay": "research-strategy", "workspace-exit-eval-replay": "research-strategy", "workspace-feedback-replay": "research-strategy", "workspace-invalidate-replay": "research-strategy" });
   Object.assign(workspaceActions, { "workspace-financial-reference": "financial-intelligence", "workspace-financial-wti": "financial-intelligence", "workspace-financial-search": "financial-intelligence", "workspace-financial-answer": "financial-intelligence", "workspace-financial-replay": "financial-intelligence", "workspace-financial-verify": "financial-intelligence", "workspace-financial-latent": "financial-intelligence", "workspace-financial-hybrid": "financial-intelligence", "workspace-financial-facts": "financial-intelligence", "workspace-financial-entity-protocol": "financial-intelligence", "workspace-financial-entities": "financial-intelligence" });
-  const financialResearchKinds = ["workspace-financial-dependency-stress", "workspace-financial-dependency-changes", "workspace-financial-paths", "workspace-financial-supply-document", "workspace-financial-supply-claims", "workspace-financial-ocr", "workspace-financial-pdf", "workspace-financial-xbrl-period", "workspace-financial-html", "workspace-financial-statements", "workspace-financial-digest", "workspace-financial-watch", "workspace-financial-watch-check", "workspace-financial-watch-history", "workspace-financial-investigate", "workspace-financial-call", "workspace-financial-transcript", "workspace-financial-compare", "workspace-financial-mention-diff", "workspace-financial-entity-graph", "workspace-financial-record-replay", "workspace-financial-source-review", "workspace-financial-xbrl-admit", "workspace-financial-xbrl", "workspace-financial-xbrl-compare"];
+  const financialResearchKinds = ["workspace-financial-call-revision", "workspace-financial-guidance", "workspace-financial-dependency-stress", "workspace-financial-dependency-changes", "workspace-financial-paths", "workspace-financial-supply-document", "workspace-financial-supply-claims", "workspace-financial-ocr", "workspace-financial-pdf", "workspace-financial-xbrl-period", "workspace-financial-html", "workspace-financial-statements", "workspace-financial-digest", "workspace-financial-watch", "workspace-financial-watch-check", "workspace-financial-watch-history", "workspace-financial-investigate", "workspace-financial-call", "workspace-financial-transcript", "workspace-financial-compare", "workspace-financial-mention-diff", "workspace-financial-entity-graph", "workspace-financial-record-replay", "workspace-financial-source-review", "workspace-financial-xbrl-admit", "workspace-financial-xbrl", "workspace-financial-xbrl-compare"];
   const calculatorJournalKinds = ["workspace-calculator-save", "workspace-calculator-replay", "workspace-calculator-dataset", "workspace-calculator-covariance", "workspace-calculator-factor-neutral", "workspace-calculator-panel-beta", "workspace-calculator-size", "workspace-calculator-screen", "workspace-calculator-options", "workspace-calculator-size-record", "workspace-calculator-local-vol"];
   for (const kind of financialResearchKinds) workspaceActions[kind] = "financial-intelligence";
   workspaceActions["workspace-engine-book-comparison"] = "calculator-journal";
@@ -129,6 +129,9 @@
   workspaceActions["workspace-schedule-recovery"] = "research-strategy";
   workspaceActions["workspace-schedule-outcome"] = "research-strategy";
   workspaceActions["workspace-ensemble-schedule"] = "research-strategy";
+  workspaceActions["workspace-funded-fx-rates"] = "observed-reference";
+  workspaceActions["workspace-funded-translation"] = "funded-account";
+  workspaceActions["workspace-model-holdout"] = "research-signals";
   workspaceActions["workspace-model-overlap"] = "research-signals";
   workspaceActions["workspace-model-trials"] = "research-signals";
   workspaceActions["workspace-model-budget"] = "research-signals";
@@ -916,6 +919,10 @@
   examples["workspace-financial-investigate"] = { operation: "investigate", title: "Northwind synthetic fixture review", questions: ["revenue", "capital expenditures", "net income"], as_of: new Date().toISOString() };
   examples["workspace-financial-call"] = {"operation": "admit-authored", "source_id": "gig-authored-northwind-q4-call", "title": "Northwind Synthetic Co Q4 2024 earnings call (GIG authored fixture)", "license": "GIG-AUTHORED", "text": "Northwind Synthetic Co fourth quarter 2024 earnings call (GIG authored synthetic fixture)\nPrepared Remarks\nOperator: Good morning and welcome to the Northwind Synthetic fourth quarter call.\nJane Doe - Chief Executive Officer: Thank you. Revenue grew 12% to 1,120 million. We expect full-year 2025 revenue growth of approximately 8% to 10%.\nMargins improved on mix. We will keep investing in the platform.\nRaj Patel, Chief Financial Officer: Operating income was 190.5 million. Capital expenditures could rise if demand holds. Free cash flow was 135 million.\nQuestion-and-Answer Session\nOperator: Our first question comes from Alex Kim.\nAlex Kim (Analyst, Example Securities): Can you size the 2025 capital expenditures? And what drives the margin outlook?\nRaj Patel: We plan to spend roughly 120 million. Pricing is stable.\nJane Doe: Mix should continue to help.\nOperator: The next question comes from Maria Silva.\nMaria Silva (Analyst, Sample Bank): Is there any change to the dividend?\nOperator: That concludes the call.\n"};
   examples["workspace-financial-transcript"] = { operation: "transcript", document_id: "0".repeat(64) };
+  examples["workspace-financial-call-revision"] = { ...examples["workspace-financial-call"],
+    text: examples["workspace-financial-call"].text.replace("8% to 10%", "6.25% to 8.75%") };
+  examples["workspace-financial-guidance"] = { operation: "guidance-change", base_document_id: "0".repeat(64),
+    revised_document_id: "0".repeat(64), as_of: null };
   examples["workspace-financial-compare"] = { operation: "compare", base_document_id: "0".repeat(64), revised_document_id: "0".repeat(64) };
   examples["workspace-financial-mention-diff"] = { operation: "mention-diff", base_document_id: "0".repeat(64), revised_document_id: "0".repeat(64), nlp_profile: "v1" };
   examples["workspace-financial-supply-document"] = {operation: "admit-authored", license: "GIG-AUTHORED",
@@ -955,7 +962,7 @@
   examples["workspace-research-gpr"] = { dataset_id: "0".repeat(64), model: "gaussian_process", min_train: 20, test_size: 10, embargo: 1, seed: 17 };
   examples["workspace-research-model"] = { dataset_id: "0".repeat(64), model: "ridge", min_train: 20, test_size: 10, embargo: 1, seed: 17 };
   examples["workspace-research-predict"] = { run_id: "0".repeat(64), dataset_id: "0".repeat(64) };
-  examples["workspace-research-allocate"] = { run_id: "0".repeat(64), now: pipelineStamp(79), initial_cash: "100000", n_long: 1, n_short: 1, gross_leverage: .2, max_name_weight: .1, lot_size: "1", price_tick: "0.01", max_age_seconds: 3600, annualization: 98280, metadata: pipelineMetadata, limits: pipelineLimits, commission_bps: 5, slippage_bps: 5 };
+  examples["workspace-research-allocate"] = { fill_risk: { max_annual_vol: 0.5, n_factors: 1, min_obs: 40, shrinkage: 0.15 }, run_id: "0".repeat(64), now: pipelineStamp(79), initial_cash: "100000", n_long: 1, n_short: 1, gross_leverage: .2, max_name_weight: .1, lot_size: "1", price_tick: "0.01", max_age_seconds: 3600, annualization: 98280, metadata: pipelineMetadata, limits: pipelineLimits, commission_bps: 5, slippage_bps: 5 };
   examples["workspace-research-prepare"] = { allocation_id: "0".repeat(64), now: pipelineStamp(79) };
   const pipelineMarks = Object.fromEntries(examples["workspace-pipeline-bars"].rows.slice(-2).map(row => [row.instrument_id, { price: row.close.toFixed(2), as_of: row.timestamp }]));
   examples["workspace-portfolio-accounting"] = { operation: "reconcile", initial_cash: "100000", now: pipelineStamp(79), marks: pipelineMarks, max_age_seconds: 60, metadata: pipelineMetadata, limits: pipelineLimits };
@@ -967,6 +974,8 @@
   examples["workspace-pairs-replay"] = { run_id: "0".repeat(64) };
   examples["workspace-model-budget"] = { run_ids: [], now: pipelineStamp(79), lookback: 20, min_ic_observations: 5,
     model_budget: { max_model_weight_bps: 6000, min_active_models: 2 } };
+  examples["workspace-model-holdout"] = { ...examples["workspace-model-budget"], lookback: 40,
+    model_budget: { ...examples["workspace-model-budget"].model_budget, validation_dates: 8, one_way_cost_bps: [0, 5, 25, 100] } };
   examples["workspace-model-overlap"] = { ...examples["workspace-model-budget"],
     model_budget: { ...examples["workspace-model-budget"].model_budget, overlap: { min_dates: 10, max_mean_absolute_rank_bps: 8000 } } };
   examples["workspace-model-trials"] = { ...examples["workspace-model-budget"], lookback: 60,
@@ -1036,7 +1045,7 @@
   examples["workspace-size-from-rebalance"] = { operation: "size-from-rebalance", rebalance_id: "0".repeat(64), now: pipelineStamp(77), lot_size: 1 };
   examples["workspace-research-factor-exposure"] = { operation: "factor-exposure", size_id: "0".repeat(64), now: pipelineStamp(79), n_factors: 3, min_obs: 40, lookback: 40, shrinkage: 0.15, max_ex_ante_vol: "0.35", max_systematic_share: 0.9, annualization: 252 };
   examples["workspace-factor-exposure-replay"] = { operation: "factor-exposure-replay", exposure_id: "0".repeat(64) };
-  examples["workspace-research-factor-rebalance"] = { operation: "factor-rebalance", size_id: "0".repeat(64), now: pipelineStamp(78), mode: "SHRINK_TO_VOL", n_factors: 3, min_obs: 40, lookback: 40, shrinkage: 0.15, max_ex_ante_vol: "0.25", annualization: 252 };
+  examples["workspace-research-factor-rebalance"] = { operation: "factor-rebalance", size_id: "0".repeat(64), now: pipelineStamp(79), mode: "SHRINK_TO_VOL", n_factors: 3, min_obs: 40, lookback: 40, shrinkage: 0.15, max_ex_ante_vol: "0.25", annualization: 252 };
   examples["workspace-factor-rebalance-replay"] = { operation: "factor-rebalance-replay", factor_rebalance_id: "0".repeat(64) };
   examples["workspace-research-factor-attribution"] = { operation: "factor-attribution", size_id: "0".repeat(64), now: pipelineStamp(76), horizon_bars: 5, n_factors: 3, min_obs: 40, lookback: 40, shrinkage: 0.15, annualization: 252 };
   examples["workspace-factor-attribution-replay"] = { operation: "factor-attribution-replay", attribution_id: "0".repeat(64) };
@@ -1060,6 +1069,11 @@
   examples["workspace-funded-mark"] = { operation: "mark", now: fundedNow, marks: { SYN101: { price: "110", as_of: fundedNow }, [fundedOption]: { price: "2.924497", as_of: fundedNow } }, max_age_seconds: 3600 };
   examples["workspace-funded-settle"] = { operation: "settle", now: "2026-12-02T15:49:00Z", settlement_id: "authored-funded-expiry-1", instrument_id: fundedOption, spot: "100", observed_at: "2026-12-02T15:49:00Z", available_at: "2026-12-02T15:49:00Z", fee: "0" };
   examples["workspace-funded-state"] = { operation: "state", now: fundedNow };
+  examples["workspace-funded-fx-rates"] = { operation: "admit", provider: "ECB_REFERENCE_FX", currencies: ["USD", "GBP"],
+    start: "2026-11-02", end: "2026-12-02", acquired_at: "2026-12-02T18:00:00Z",
+    csv_text: "Date,USD,GBP\n2026-11-02,1.25,0.70\n2026-12-02,1.00,0.80\n" };
+  examples["workspace-funded-translation"] = { operation: "period-translation", now: "2026-12-02T18:00:00Z", currency: "GBP",
+    reference_id: "0".repeat(64), opening_snapshot_id: "0".repeat(64), closing_snapshot_id: "0".repeat(64) };
   examples["workspace-funded-period"] = { operation: "period-attribution", group_by: "UNDERLYING", now: fundedNow, opening_snapshot_id: "0".repeat(64), closing_snapshot_id: "0".repeat(64) };
   examples["workspace-funded-replay"] = { operation: "replay", now: fundedNow, snapshot_id: "0".repeat(64) };
   examples["workspace-economic-research"] = { kind: "CPU", run_ids: ["0".repeat(64)], now: pipelineStamp(79), annualization: 98280, cost_bps_grid: [0, 10], slippage_bps_grid: [0, 5], notional: 10000, participation_limit: .1, declared_trials: 4, bootstrap_repetitions: 100, block_size: 5, seed: 17 };
@@ -1082,6 +1096,7 @@
   examples["workspace-route-second-book"] = { ...examples["workspace-microstructure-admit"], source: "authored-venue-b",
     events: [{...microEvents[22], event_id: "venue-b-quote", bid: 100.12, ask: 100.31, ask_size: 12}] };
   examples["workspace-route-simulate"] = { operation: "route", feed: "AUTHORED_PRINT_AND_QUOTE_FIXTURE", instrument_id: "SYN101",
+    stress: {retained_depth_bps: 7500, parent_cap_per_venue_bps: 6000},
     as_of: microStamp(11500), max_quote_age_ns: 1000000000, side: "BUY", quantity: 32, limit_usd: "100.35",
     venues: [{source: "authored-sprint6-events", fee_usd_per_unit: "0.001"}, {source: "authored-venue-b", fee_usd_per_unit: "0.02"}] };
   examples["workspace-microstructure-replay"] = { report_id: "0".repeat(64) };
@@ -1149,7 +1164,8 @@
       if (workflowReferences.financial_document_id) example.document_ids = [workflowReferences.financial_document_id];
     }
     if (kind === "workspace-financial-entity-graph" && workflowReferences.financial_document_id) example.document_ids = [workflowReferences.financial_document_id];
-    if (["workspace-financial-compare", "workspace-financial-mention-diff"].includes(kind) && workflowReferences.financial_base_document_id) Object.assign(example, { base_document_id: workflowReferences.financial_base_document_id, revised_document_id: workflowReferences.financial_document_id });
+    if (kind === "workspace-financial-guidance") example.as_of = new Date().toISOString();
+    if (["workspace-financial-compare", "workspace-financial-mention-diff", "workspace-financial-guidance"].includes(kind) && workflowReferences.financial_base_document_id) Object.assign(example, { base_document_id: workflowReferences.financial_base_document_id, revised_document_id: workflowReferences.financial_document_id });
     if (kind === "workspace-financial-watch-history" && workflowReferences.watch_check_ids?.length) example.check_ids = [...workflowReferences.watch_check_ids];
     if (kind === "workspace-research-cycle" && workflowReferences.financial_watch_id) {
       example.financial_watch_id = workflowReferences.financial_watch_id;
@@ -1188,7 +1204,7 @@
     if (kind === "workspace-pairs-replay" && workflowReferences.pair_run_id) example.run_id = workflowReferences.pair_run_id;
     if (kind === "workspace-options-replay" && workflowReferences.options_run_id) example.run_id = workflowReferences.options_run_id;
     if (kind === "workspace-ensemble-schedule") example.request.run_ids = [...nominatedRuns.values()];
-    if (["workspace-model-budget", "workspace-model-trials", "workspace-model-overlap"].includes(kind)) example.run_ids = [...nominatedRuns.values()];
+    if (["workspace-model-budget", "workspace-model-holdout", "workspace-model-trials", "workspace-model-overlap"].includes(kind)) example.run_ids = [...nominatedRuns.values()];
     if (kind === "workspace-research-signals" && workflowReferences.run_id) example.run_ids = [workflowReferences.run_id];
     if (kind === "workspace-signals-replay" && workflowReferences.signal_id) example.signal_id = workflowReferences.signal_id;
     if (kind === "workspace-allocate-signals" && workflowReferences.signal_id) example.signal_id = workflowReferences.signal_id;
@@ -1225,7 +1241,10 @@
     if (kind === "workspace-research-factor-exposure" && workflowReferences.size_id) example.size_id = workflowReferences.size_id;
     if (kind === "workspace-factor-exposure-replay" && workflowReferences.exposure_id) example.exposure_id = workflowReferences.exposure_id;
     if (kind === "workspace-research-factor-rebalance" && workflowReferences.size_id) example.size_id = workflowReferences.size_id;
-    if (kind === "workspace-research-factor-rebalance" && workflowReferences.exposure_id) example.exposure_id = workflowReferences.exposure_id;
+    if (kind === "workspace-research-factor-rebalance" && workflowReferences.exposure_id) {
+      example.exposure_id = workflowReferences.exposure_id;
+      for (const key of ["annualization", "n_factors", "min_obs", "lookback", "shrinkage"]) delete example[key];
+    }
     if (kind === "workspace-factor-rebalance-replay" && workflowReferences.factor_rebalance_id) example.factor_rebalance_id = workflowReferences.factor_rebalance_id;
     if (kind === "workspace-research-factor-attribution" && workflowReferences.size_id) example.size_id = workflowReferences.size_id;
     if (kind === "workspace-factor-attribution-replay" && workflowReferences.attribution_id) example.attribution_id = workflowReferences.attribution_id;
@@ -1271,20 +1290,25 @@
     if (kind === "workspace-economic-research" && workflowReferences.run_id) example.run_ids = [workflowReferences.run_id];
     if (kind === "workspace-economic-replay" && workflowReferences.economic_report_id) example.report_id = workflowReferences.economic_report_id;
     if (kind === "workspace-funded-loss-screen" && workflowReferences.funded_risk_id) {
-      if (workflowReferences.funded_scenario) example.reverse_stress.scenario = workflowReferences.funded_scenario;
+      if (workflowReferences.funded_scenario) {
+        example.reverse_stress.scenario = workflowReferences.funded_scenario;
+        example.attribute_scenario = workflowReferences.funded_scenario;
+      }
       else delete example.reverse_stress;
     }
     if (kind === "workspace-route-replay" && workflowReferences.route_report_id) example.report_id = workflowReferences.route_report_id;
     if (kind === "workspace-microstructure-replay" && workflowReferences.microstructure_report_id) example.report_id = workflowReferences.microstructure_report_id;
-    if (kind === "workspace-funded-period") {
+    if (["workspace-funded-period", "workspace-funded-translation"].includes(kind)) {
+      if (kind === "workspace-funded-translation" && workflowReferences.observed_snapshot_id) example.reference_id = workflowReferences.observed_snapshot_id;
       if (workflowReferences.funded_period_open_id) example.opening_snapshot_id = workflowReferences.funded_period_open_id;
       if (workflowReferences.funded_snapshot_id) example.closing_snapshot_id = workflowReferences.funded_snapshot_id;
-      if (workflowReferences.funded_snapshot_at) example.now = workflowReferences.funded_snapshot_at;
+      if (kind === "workspace-funded-period" && workflowReferences.funded_snapshot_at) example.now = workflowReferences.funded_snapshot_at;
     }
     if (kind === "workspace-funded-replay" && workflowReferences.funded_snapshot_id) example.snapshot_id = workflowReferences.funded_snapshot_id;
     if (["workspace-funded-risk", "workspace-funded-factor-risk"].includes(kind) && workflowReferences.options_run_id) example.options_run_ids = [workflowReferences.options_run_id];
     if (["workspace-funded-risk-replay", "workspace-funded-loss-screen", "workspace-funded-delta-lots", "workspace-funded-delta-bands"].includes(kind) && workflowReferences.funded_risk_id) example.report_id = workflowReferences.funded_risk_id;
     if (kind === "workspace-research-prepare" && workflowReferences.allocation_id) example.allocation_id = workflowReferences.allocation_id;
+    if (kind === "workspace-offline-dispatch" && workflowReferences.prepared_allocation_id) example.allocation_id = workflowReferences.prepared_allocation_id;
     if (kind === "workspace-offline-fill" && workflowReferences.prepared_client_ids.length) example.client_id = workflowReferences.prepared_client_ids[0];
     $("analytics-input").value = JSON.stringify(example, null, 2);
     $("run-analysis").textContent = workspaceActions[kind] ? (kind === "workspace-simulate" ? "Run offline simulation" : kind === "workspace-research" ? "Run and save research" : "Admit and save locally") : "Run local calculation";
@@ -1316,7 +1340,7 @@
     if (kind === "workspace-research-allocate") $("run-analysis").textContent = "Construct offline targets";
     if (kind === "workspace-research-prepare") $("run-analysis").textContent = "Prepare offline target intents";
     if (kind === "workspace-portfolio-accounting") $("run-analysis").textContent = "Reconcile simulated account";
-    if (kind === "workspace-offline-dispatch") $("run-analysis").textContent = "Acknowledge in offline counterparty";
+    if (kind === "workspace-offline-dispatch") $("run-analysis").textContent = example.allocation_id ? "Dispatch this allocation offline" : "Dispatch all ready offline intents";
     if (kind === "workspace-offline-fill") $("run-analysis").textContent = "Apply explicit simulated fill";
     if (kind === "workspace-schedule-twap") $("run-analysis").textContent = "Save offline TWAP schedule";
     if (kind === "workspace-advance-clock") $("run-analysis").textContent = "Advance explicit simulation clock";
@@ -1332,6 +1356,8 @@
       "workspace-funded-mark": "Reconcile SIMULATED positions, exact cash, premium and fee flows using explicit fresh marks. Missing liabilities and unsupported financing remain unknown; no global funding certification is implied.",
       "workspace-funded-settle": "Apply the declared European CASH-settlement assumption using an explicit underlying observation at exact expiry. No physical delivery, American early exercise or observed broker assignment is inferred.",
       "workspace-funded-state": "Inspect the separate SIMULATED cash-account lifecycle and funding evidence. This does not fetch quotes, place orders or replace missing marks.",
+      "workspace-funded-fx-rates": "Save two synthetic daily rates for the simulated reporting example. No external fetch.",
+      "workspace-funded-translation": "Select a saved daily FX vintage and two reconciled USD snapshots. Both dates must match exactly. Reporting only, no cash conversion.",
       "workspace-funded-period": "Compare two chronological, reconciled USD account snapshots. Changes in cash, market value and dividend receivables must agree with realized and unrealized P&L, dividend income and fees.",
       "workspace-funded-replay": "Verify and reload an immutable SIMULATED account snapshot. Historical replay does not reapprove a current portfolio or reset its capital.",
       "workspace-economic-research": "Evaluate saved admitted out-of-sample research under explicit cost, slippage, capacity and multiple-trial assumptions. Bootstrap/statistical diagnostics do not establish validated profitability, alpha or production suitability.",
@@ -1389,6 +1415,7 @@
       "workspace-research-watch": "Explicit watch pass: monitor successive saved signals, optional FI enrich, size the latest screen, optionally scan options. Not a live subscription; broker stays off.",
       "workspace-watch-replay": "Reload a saved research watch pass by identity. Replay does not approve trading.",
       "workspace-ensemble-schedule": "Pin nominated saved model runs and their shared panel. Check the clock and weight budget. One explicit offline tick is required. The default requests no fills.",
+      "workspace-model-holdout": "Freeze prior estimator weights. Compare 8–32 held-out dates against equal votes, leaving one date for target maturity. The optional one_way_cost_bps grid charges entry and exit. Each scenario must beat equal votes and staying flat. Missing or inferior evidence blocks the current research vote.",
       "workspace-model-overlap": "Require dissimilar ranks across shared earlier dates. At least three names per date are needed. Missing evidence blocks that pairing. A limit of 8000 means a mean absolute rank correlation of 0.80.",
       "workspace-model-trials": "Enter the full trial count, including discarded candidates. This approximate two-sided Newey–West IC test requires at least 20 dates with three or more names. It does not control repeated monitoring.",
       "workspace-model-budget": "Nominate one saved forecasting or ranking run per estimator from a common dataset. A positive prior rank IC and the requested evidence gates determine eligibility. Rank dispersion measures disagreement. Trading approval stays disabled.",
@@ -1454,6 +1481,8 @@
       "workspace-financial-investigate": "Run up to eight explicit questions against documents known by the cutoff and file one immutable report of extractive cited findings, unanswered questions and statement checks. This is a single explicit request, not an autonomous agent; document text is never executed as an instruction.",
       "workspace-financial-call": "Explicitly admit one GIG-authored SYNTHETIC earnings-call transcript as exact text lines. It is an authored fixture, not an issuer's call; nothing is fetched from a network.",
       "workspace-financial-transcript": "Read speaker turns, prepared remarks, question-and-answer exchanges and forward-looking sentences from one admitted document, each cited to its source bytes. Roles come only from speaker labels and cues are fixed word lists; nothing is interpreted, scored for sentiment or verified.",
+      "workspace-financial-call-revision": "Admit a second GIG-authored SYNTHETIC revision after the example call. Only the full-year guidance wording changes.",
+      "workspace-financial-guidance": "Compare explicit full-year growth and margin ranges from two saved revisions of the same authored transcript. Each management label is local to its line. Publication time is unknown.",
       "workspace-financial-compare": "Compare two admitted documents passage by passage: added, removed, reworded and number-only changes with citations, plus statement values that differ. Differences are between texts, not verified restatements; a moved passage shows as removed and added.",
       "workspace-financial-mention-diff": "Compare parsed percent, money, event and entity mentions in the first 20 passages of two admitted documents. A difference is a mention present on one side, not a verified restatement. v1 is the default parser; v2 is only used when nlp_profile is v2. Symbols stay source text.",
       "workspace-financial-supply-document": "Save the authored synthetic example or your own original text. Each line should contain one complete supplier or customer declaration.",
@@ -1477,10 +1506,10 @@
       "workspace-research-gpr": "Fixed-RBF Gaussian process research on a saved admitted dataset. CPU only; at most 128 training rows and 16 total fits. Train-only scaling and purged labels; posterior spread is assumption-dependent, not calibrated confidence. No allocation or trading approval.",
       "workspace-research-model": "Train real CPU research on a saved admitted dataset with purged chronological folds. Available choices include ridge, LightGBM ranking, BiLSTM, HMM, GARCH and Kalman. Source classification and uncertainty remain explicit; research results are not approved signals.",
       "workspace-research-predict": "Reload a saved model/run and admitted dataset by hash. IDs come from this session's last successful research actions, or can be edited explicitly. Zero placeholders are unavailable, not trained models.",
-      "workspace-research-allocate": "Construct modeled offline targets from saved research scores, admitted marks and explicit limits. Worst-case asynchronous fills must fit the policy. This does not prepare, dispatch or fill an order.",
+      "workspace-research-allocate": "Construct modeled offline targets from saved research scores, admitted marks and explicit limits. The optional fill_risk policy caps annualized volatility across independent partial fills at frozen marks. Worst-case asynchronous fills must fit the policy. This does not prepare, dispatch or fill an order.",
       "workspace-research-prepare": "Prepare durable intents for the selected allocation in the offline OMS. Preparation does not acknowledge or fill them. No broker connection, paper order or live order is available.",
       "workspace-portfolio-accounting": "Reconcile actual stored SIMULATED fills, exact cash and positions against explicitly supplied marks. Missing/stale values remain explicit. Risk estimates and simulated NAV are not broker-observed account values.",
-      "workspace-offline-dispatch": "Send durable intents only to the local SYNTHETIC counterparty. An acknowledgement is not a fill. No network, account or broker order is involved.",
+      "workspace-offline-dispatch": "A prepared allocation pins its own submissions. Omitting allocation_id dispatches all ready offline intents, including queued cancellations. Local SYNTHETIC counterparty only. Acknowledgement creates no fill.",
       "workspace-offline-fill": "Record one explicitly requested SIMULATED partial fill. Check the selected client ID, price, quantity and fee before submission. No broker activity occurs.",
       "workspace-schedule-twap": "Persist an exact offline TWAP plan under an explicit simulation clock. Scheduling never dispatches or fills a child order.",
       "workspace-advance-clock": "Advance the durable offline clock with explicitly fresh reference marks. Due children become idempotent intents; this does not dispatch or fill them. Backward time and stale marks are rejected."
@@ -1653,7 +1682,10 @@
         }
         rememberExperiment(action, result);
         if (action === "research-allocate" && identity(result.data.allocation_id)) { workflowReferences.allocation_id = result.data.allocation_id; workflowReferences.prepared_client_ids = []; }
-        if (action === "research-prepare" && Array.isArray(result.data.prepared_client_ids)) workflowReferences.prepared_client_ids = result.data.prepared_client_ids.filter(value => typeof value === "string" && value.length <= 128);
+        if (action === "research-prepare" && Array.isArray(result.data.prepared_client_ids)) {
+          workflowReferences.prepared_client_ids = result.data.prepared_client_ids.filter(value => typeof value === "string" && value.length <= 128);
+          if (identity(result.data.allocation_id)) workflowReferences.prepared_allocation_id = result.data.allocation_id;
+        }
         if (action === "depth" && typeof result.data.instrument_id === "string") $("depth-instrument").value = result.data.instrument_id;
         $("workflow-identities").textContent = ["calculator_record_id", "calculator_covariance_id", "financial_investigation_id", "financial_snapshot_id", "financial_passage_id", "financial_verification_id", "financial_document_id", "financial_base_document_id", "financial_record_id", "financial_watch_id", "equity_snapshot_id", "dataset_id", "run_id", "pair_run_id", "options_snapshot_id", "options_run_id", "signal_id", "screen_id", "link_id", "scan_id", "basis_structures_id", "structures_id", "strategy_id", "schedule_id", "allocation_id", "checkpoint_id", "overlay_id", "funded_snapshot_id", "funded_risk_id", "economic_report_id", "microstructure_snapshot_id", "route_report_id", "microstructure_report_id", "lifecycle_action_hash", "statement_hash", "statement_report_id", "observed_snapshot_id", "observed_report_id", "observed_evaluation_id"].map(key => `${human(key)}: ${workflowReferences[key] || "No successful result selected"}`).join("\n");
       }
@@ -1738,6 +1770,17 @@
           " displayed · " + book.all_in_usd + " USD including fees · " + (book.age_ns / 1000000) + " ms old"]);
       }
     }
+    if (data.stress?.version === "displayed-single-outage-v1") {
+      const stress = data.stress;
+      entries.push(["Displayed depth stress", stress.retained_depth_bps / 100 + "% retained · cap of " + stress.venue_cap_units + " units per venue"],
+        ["Worst single exclusion", stress.worst_proposed_units == null ? "No eligible venue" : stress.worst_proposed_units + " proposed units"]);
+      for (const row of [stress.all_venues, ...stress.outages]) {
+        entries.push([row.unavailable_source ? "Without " + row.unavailable_source : "All eligible venues",
+          row.proposed_units + " proposed · " + row.residual_units + " residual · " +
+          (row.matched_disadvantage_usd == null ? "No matched units" : row.matched_disadvantage_usd + " USD disadvantage on matched units")]);
+      }
+      entries.push(["Unmatched cost", "Unknown · " + stress.scope]);
+    }
     if (Array.isArray(data.fills) && data.version === "executed-cost-evidence-v4") {
       for (const fill of data.fills.filter(f => f.spread_attribution).slice(0, 12)) {
         const spread = fill.spread_attribution;
@@ -1789,6 +1832,16 @@
         ["Source risk state", data.source_risk_state]);
       for (const row of data.scenarios) {
         entries.push([row.name, `Held loss ${dollars.format(row.current_loss_usd)} · With working orders ${dollars.format(row.worst_working_loss_usd)}`]);
+      }
+      if (data.attribution) {
+        const breakdown = data.attribution;
+        const signed = row => [row.held_pnl, row.adverse_working_pnl, row.limit_cost, row.fee_reserve, row.bound_pnl].map(n => dollars.format(n)).join(" / ");
+        entries.push(["Loss attribution", breakdown.scenario],
+          ["USD components", "Held P&L / adverse change / limit cost / fee reserve / bound P&L"],
+          ["Book total", signed(breakdown.totals)]);
+        for (const group of breakdown.underlyings) entries.push(["Underlying · " + group.underlying_id, signed(group)]);
+        for (const leg of breakdown.instruments) entries.push([leg.instrument_id + " · " + leg.working_orders + " working", signed(leg)]);
+        entries.push(["Modeled exposure", breakdown.scope]);
       }
       if (data.reverse_stress) {
         const path = data.reverse_stress;
@@ -1869,6 +1922,24 @@
       entries.push(["Model budget", data.model_budget.state], ["Eligible estimators", data.model_budget.eligible_model_names.join(", ") || "None"],
         ["Effective model count", data.model_budget.effective_model_count ?? "Unknown"],
         ["Maximum weight per estimator", data.request.model_budget.max_model_weight_bps / 100 + "%"]);
+      const held = data.model_budget.heldout;
+      if (held) {
+        const number = x => x == null ? "Unknown" : Number(x).toFixed(4);
+        entries.push(["Held-out vote test", held.state + " · " + held.rows.length + " of " + held.requested_dates + " dates"],
+          ["Freeze weights before", held.weight_cutoff ?? "Unknown"], ["Embargo date", held.embargo_date ?? "Unknown"],
+          ["Mean rank IC · frozen / equal", number(held.mean_ic) + " / " + number(held.equal_mean_ic)],
+          ["Paired difference", number(held.mean_difference)], ["Newey–West t-statistic", number(held.nw_tstat)],
+          ["Scope", held.scope]);
+        const rounds = held.round_trips;
+        if (rounds) {
+          entries.push(["Round-trip stress", rounds.state], ["Cost scope", rounds.scope || held.reason]);
+          for (const scenario of rounds.scenarios) entries.push([scenario.one_way_bps + " bps each way",
+            number(100 * scenario.frozen_net) + "% frozen · " + number(100 * scenario.equal_net) +
+            "% equal · " + (scenario.beats_flat_and_equal ? "Above both" : "Abstain")]);
+        }
+        for (const vote of held.frozen_votes ?? []) entries.push([vote.model + " · frozen", number(100 * vote.adaptive_weight) + "%"]);
+        for (const date of held.rows) entries.push([date.timestamp, number(date.ic) + " / " + number(date.equal_ic) + " · " + date.names + " names"]);
+      }
       const overlap = data.model_budget.overlap;
       if (overlap) {
         entries.push(["Rank overlap", overlap.state], ["Selected estimators", overlap.selected_models.join(", ") || "None"],
@@ -1942,6 +2013,39 @@
           " · gross path return " + (row.path_return * 100).toFixed(2) + "%") +
           (row.best_close_return == null ? "" : " · range " + (100 * row.worst_close_return).toFixed(2) +
             "% to " + (100 * row.best_close_return).toFixed(2) + "% · " + row.last_observed_at)]);
+    }
+    if (data.exposure_id && data.report?.annualization) {
+      entries.push(["Periods per year", data.report.annualization], ["PCA volatility", data.report.ex_ante_vol],
+        ["Realized volatility", data.report.realized_vol ?? "Unavailable"], ["Systematic variance share", data.report.systematic_share ?? "Unknown"],
+        ["Research threshold breaches", data.breaches.length ? data.breaches.join(", ") : "None"]);
+    }
+    if (data.factor_rebalance_id && data.request?.shrink_scale) {
+      entries.push(["Periods per year", data.request.annualization], ["Input volatility", data.metrics.input_ex_ante_vol],
+        ["Proposed volatility", data.metrics.proposed_ex_ante_vol], ["Gross scale", data.request.shrink_scale],
+        ["Risk scope", "Pre-rounding proposal. Uniform scaling preserves systematic variance share."]);
+    }
+    const partial = data.partial_fills || data.risk?.partial_fills;
+    if (partial?.version === "fixed-mark-pca-fill-box-v1") {
+      const percent = v => (v * 100).toFixed(4) + "%";
+      entries.push(["Initial volatility", percent(partial.initial_vol)], ["Target volatility", percent(partial.target_vol)],
+        ["Partial-fill bound", percent(partial.vol_upper_bound)], ["Annual volatility limit", percent(partial.max_annual_vol)],
+        ["Method", partial.vertices_tested ? partial.vertices_tested + " fill combinations" : "Conservative factor intervals"],
+        ["Worst completed legs", partial.worst_filled_instruments?.join(", ") || (partial.vertices_tested ? "Opening positions" : "Unknown")],
+        ["Estimation", partial.observations + " complete returns · " + partial.periods_per_year + " periods/year"],
+        ["Risk scope", partial.scope]);
+    }
+    if (data.operation_result?.scope === "ALLOCATION_SUBMISSIONS_ONLY") {
+      const receipt = data.operation_result;
+      entries.push(["Dispatch scope", "One simulated allocation"], ["Allocation", receipt.allocation_id],
+        ["Prepared clients", receipt.prepared_clients], ["Sent this run", receipt.sent],
+        ["Ambiguous", receipt.ambiguous], ["Event errors", receipt.event_errors]);
+    }
+    if (data.version === "usd-period-translation-v1") {
+      const unit = " (" + data.currency + ")";
+      entries.push(["Opening NAV" + unit, data.opening_translated.display], ["Closing NAV" + unit, data.closing_translated.display],
+        ["Change" + unit, data.change_translated.display], ["USD P&L at closing rate" + unit, data.usd_change_at_closing_rate.display],
+        ["Currency effect" + unit, data.currency_effect_on_opening.display], ["Reference vintage", data.reference_classification + " · " + data.reference_acquired_at],
+        ["Reference source", data.attribution], ["Reporting limits", data.scope]);
     }
     if (data.period_id && Array.isArray(data.rows)) {
       entries.push(["Opening NAV (USD)", data.opening_nav], ["Closing NAV (USD)", data.closing_nav],
@@ -2077,6 +2181,22 @@
         if (unresolved.length) entries.push(["Agreement unknown", unresolved.map(row => `${row.item} ${row.period} · conflicting rows within a source`).join("\n")]);
         const differ = data.statement_comparison.filter(row => row.state === "DIFFER");
         if (differ.length) entries.push(["Values that differ across documents", differ.map(row => `${row.item} ${row.period}: ${row.reports.map(report => report.decimal_value).join(" vs ")}`).join("\n")]);
+      }
+      if (data.operation === "guidance-change") {
+        entries.push(["Range evidence", data.range_evidence], ["Matched year and metric", data.metrics.comparable],
+          ["Source limits", data.scope], ["Publication / financial truth", data.publication_state + " / " + data.content_truth_state]);
+        for (const row of data.rows.slice(0, 16)) {
+          const name = row.full_year_label + " · " + row.metric;
+          entries.push([name, row.state === "COMPARABLE"
+            ? "Midpoint " + row.midpoint_change_pp + " pp · width " + row.width_change_pp + " pp" : row.state]);
+          for (const [when, mentions] of [["Earlier", row.earlier], ["Later", row.later]]) {
+            for (const mention of mentions) {
+              const c = mention.citation;
+              entries.push([when + " · " + mention.speaker_label + " · " + mention.role_label, mention.text +
+                " · bytes [" + c.source_start + ", " + c.source_end + ") · " + c.document_id.slice(0, 12) + " · " + c.known_at]);
+            }
+          }
+        }
       }
       if (data.operation === "transcript") {
         entries.push(["Transcript state", data.transcript_state], ["Speaker identity", "Label text only · not verified"], ["Turns", data.turn_count], ["Management share of words", data.management_word_share ?? "UNAVAILABLE"]);

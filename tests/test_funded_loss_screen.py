@@ -97,3 +97,40 @@ class FundedLossScreenTests(unittest.TestCase):
             db.execute("UPDATE funded_risk_reports SET as_of='2001-01-01T00:00:00Z'")
         with self.assertRaisesRegex(ValueError, "index"):
             self.risk.screen_losses({"report_id": report_id, "loss_target_usd": 1})
+
+    def test_signed_loss_bridge_disaggregates_holdings_and_unfilled_reserves(self):
+        report_id = self.save()
+        query = {"report_id": report_id, "loss_target_usd": 75, "attribute_scenario": "down"}
+        result = self.risk.screen_losses(query).to_dict()
+        self.assertEqual(FundedRiskWorkspace(self.base).screen_losses(query).to_dict(), result)
+        bridge = result["data"]["attribution"]
+        self.assertEqual(bridge["totals"], {"held_pnl": -50., "adverse_working_pnl": -20.,
+                                           "fee_reserve": 1., "limit_cost": 4., "bound_pnl": -75.})
+        self.assertEqual(bridge["instruments"][0]["working_orders"], 1)
+        self.assertEqual(bridge["underlyings"][0]["bound_pnl"], -75.)
+        up = self.risk.screen_losses({**query, "attribute_scenario": "up"}).to_dict()["data"]["attribution"]
+        self.assertEqual(up["totals"]["bound_pnl"], 45.)
+        self.assertEqual(up["totals"]["adverse_working_pnl"], 0.)
+        with self.assertRaisesRegex(ValueError, "unknown saved"):
+            self.risk.screen_losses({**query, "attribute_scenario": "new"})
+
+    def test_offsetting_legs_and_partial_sell_fee_are_never_double_counted(self):
+        from gig.risk.scenario_attribution import attribute_scenario
+
+        report = {"account_snapshot": {"orders": [
+            {"client_id": "p", "symbol": "PA", "side": "sell", "quantity": "3", "filled": "1",
+             "funded_limit_price": "1.9", "fee_budget": "3", "state": "PARTIALLY_FILLED"}],
+            "executions": [{"client_id": "p", "fee": "1.2"}, {"client_id": "p", "fee": "0.8"}]},
+            "units": {"A": {"underlying_id": "A", "scenario_pnl": {"shock": -10.}},
+                      "PA": {"underlying_id": "A", "scenario_pnl": {"shock": 25.}, "multiplier": 100, "mark_value": 200}},
+            "scenarios": [{"name": "shock", "current_model_pnl": 0., "worst_async_model_pnl": -71.}],
+            "rows": [{"instrument_id": "A", "actual_quantity": 5}, {"instrument_id": "PA", "actual_quantity": 2}]}
+        view = attribute_scenario(report, "shock")
+        self.assertEqual(len(view["underlyings"]), 1)
+        self.assertEqual(view["underlyings"][0]["instruments"], 2)
+        self.assertEqual(view["totals"]["fee_reserve"], 1.)
+        self.assertEqual(view["totals"]["limit_cost"], 20.)
+        self.assertEqual(view["totals"]["bound_pnl"], -71.)
+        report["scenarios"][0]["worst_async_model_pnl"] = -70.
+        with self.assertRaisesRegex(ValueError, "differ"):
+            attribute_scenario(report, "shock")

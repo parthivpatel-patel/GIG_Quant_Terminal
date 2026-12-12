@@ -1,0 +1,121 @@
+{
+  "profile": "Authored synthetic five-name return panel",
+  "source_test": "tests/test_vote_overlap.py",
+  "run_ids": [
+    "25429459b25e598a9640d8af3796dea2d1946ed4e8a5a93eeed13e278924edb4",
+    "b94546a017a24df7c48fb59e6688762cc24cf884fdf34084eeac54c7f7c06ed0",
+    "d19cd21404b35b7edd97f0e6c77860e6acf52be9d984abcdc352a29f048843de"
+  ],
+  "signal_id": "a3c18c7a806d76d73cb30de520452fa32e3f7ac100f098b3108bdaee483e40cc",
+  "model_budget": {
+    "effective_model_count": 2.2372191920125726,
+    "eligible_model_names": [
+      "kalman",
+      "lightgbm",
+      "ridge"
+    ],
+    "eligible_models": 3,
+    "heldout": {
+      "embargo_date": "2026-03-13T20:00:00.000000123+00:00",
+      "equal_mean_ic": 0.1776074212631111,
+      "frozen_votes": [
+        {
+          "adaptive_weight": 0.27397260273972607,
+          "model": "kalman",
+          "run_id": "25429459b25e598a9640d8af3796dea2d1946ed4e8a5a93eeed13e278924edb4",
+          "selected_label_evidence_hash": "c6e310abda32d767cc50291f82dc30b28ed2c43b7a9078786685d3fd58d8e879"
+        },
+        {
+          "adaptive_weight": 0.15981735159817348,
+          "model": "ridge",
+          "run_id": "b94546a017a24df7c48fb59e6688762cc24cf884fdf34084eeac54c7f7c06ed0",
+          "selected_label_evidence_hash": "68d3d6f9de12858ee98a4ecfed26ddf9dbded04ae4dee9bbf30316191b5a087d"
+        },
+        {
+          "adaptive_weight": 0.5662100456621004,
+          "model": "lightgbm",
+          "run_id": "d19cd21404b35b7edd97f0e6c77860e6acf52be9d984abcdc352a29f048843de",
+          "selected_label_evidence_hash": "9cfe5df3670186e7658f118b2f0e05ca12912c1c2c6388543d8c1453d5c86750"
+        }
+      ],
+      "mean_difference": 0.38489257873688887,
+      "mean_ic": 0.5625,
+      "method": "FROZEN_OOS_RANK_VOTES_V1",
+      "nw_tstat": 4.726209073675675,
+      "reason": null,
+      "requested_dates": 8,
+      "rows": [
+        {
+          "difference": -0.1905694150420948,
+          "equal_ic": 0.7905694150420948,
+          "ic": 0.6,
+          "names": 5,
+          "target_sha256": "f06835b6f6746d8bfd17771ab0cb90ab0f08413fc13be62ac031492cdf9196ef",
+          "timestamp": "2026-03-05T20:00:00.000000123+00:00"
+        },
+        {
+          "difference": 0.7236067977499789,
+          "equal_ic": -0.22360679774997894,
+          "ic": 0.49999999999999994,
+          "names": 5,
+          "target_sha256": "0c7b770aa9c7d839ca97719c5b75306d45a82e4a3126b21d1458c78922966943",
+          "timestamp": "2026-03-06T20:00:00.000000123+00:00"
+        },
+        {
+          "difference": 0.6,
+          "equal_ic": -0.3,
+          "ic": 0.3,
+          "names": 5,
+          "target_sha256": "0cfd49f3a5cbbf6c1ad05ac714f15520371e3d2ec96780a3a39efb7e52483dc2",
+          "timestamp": "2026-03-07T20:00:00.000000123+00:00"
+        },
+        {
+          "difference": 0.0,
+          "equal_ic": 0.8999999999999998,
+          "ic": 0.8999999999999998,
+          "names": 5,
+          "target_sha256": "80d9a30b95257345ca39477d39007a6637b746d1236a66645ccd5662eb32f311",
+          "timestamp": "2026-03-08T20:00:00.000000123+00:00"
+        },
+        {
+          "difference": 0.9668859288553502,
+          "equal_ic": -0.6668859288553501,
+          "ic": 0.3,
+          "names": 5,
+          "target_sha256": "a522eaa2e37b9a661f74d7fafa56788bad9c5c12cbd7f28172747e7159ad86b0",
+          "timestamp": "2026-03-09T20:00:00.000000123+00:00"
+        },
+        {
+          "difference": 0.7,
+          "equal_ic": 0.09999999999999999,
+          "ic": 0.7999999999999999,
+          "names": 5,
+          "target_sha256": "c1d5cad99d28d184a5b168659e40e73e420c43fd75e2889fe73fdfd3e47e8525",
+          "timestamp": "2026-03-10T20:00:00.000000123+00:00"
+        },
+        {
+          "difference": -0.12078268166812334,
+          "equal_ic": 0.8207826816681233,
+          "ic": 0.7,
+          "names": 5,
+          "target_sha256": "421e72922230a642b7a1ba8c8a7b3743868980a917db25571de78b66c98afffe",
+          "timestamp": "2026-03-11T20:00:00.000000123+00:00"
+        },
+        {
+          "difference": 0.39999999999999997,
+          "equal_ic": 0.0,
+          "ic": 0.39999999999999997,
+          "names": 5,
+          "target_sha256": "b81f3257e5e5e6cec2acc59ad03e985104dccc9da856bf8d4a69aaae009d566a",
+          "timestamp": "2026-03-12T20:00:00.000000123+00:00"
+        }
+      ],
+      "scope": "Retrospective weight-policy diagnostic. OOS estimators may refit. No economic or selection-bias validation.",
+      "state": "PASS",
+      "weight_cutoff": "2026-03-05T20:00:00.000000123+00:00"
+    },
+    "reason": null,
+    "state": "AVAILABLE"
+  },
+  "trading_approved": false
+}

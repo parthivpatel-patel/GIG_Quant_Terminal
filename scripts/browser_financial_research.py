@@ -278,6 +278,20 @@ def main():
         check("replayed changes preserve both dependency witnesses", status == 200
               and recalled["data"]["path_changes"] == changes["data"]["path_changes"]
               and recalled["data"]["wording_changes"] == changes["data"]["wording_changes"])
+        run("call")
+        status, revision, _ = run("call-revision")
+        pair = select("guidance")
+        check("guidance comparison pins two revisions of the same authored call", status == 200
+              and pair["base_document_id"] == call["data"]["document_id"]
+              and pair["revised_document_id"] == revision["data"]["document_id"])
+        status, guidance, summary = run("guidance")
+        check("annual range changes retain exact management wording and provenance", status == 200
+              and "Midpoint -1.50 pp · width 0.50 pp" in summary and "bytes [" in summary
+              and "approximately 6.25% to 8.75%" in summary and "UNKNOWN / UNKNOWN" in summary)
+        page.locator("#analysis-summary").screenshot(path=str(args.evidence_dir / "guidance.png"))
+        status, recalled, _ = run("record-replay")
+        check("saved guidance changes reverify the two source spans",
+              status == 200 and recalled["data"]["rows"] == guidance["data"]["rows"])
         for theme in ("dark", "light"):
             page.evaluate("theme=>document.documentElement.dataset.theme=theme", arg=theme)
             if args.axe:

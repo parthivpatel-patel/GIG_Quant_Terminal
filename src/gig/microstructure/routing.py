@@ -16,9 +16,14 @@ def _money(text):
 
 
 def request_for_route(payload):
-    if set(payload) != {"operation", "instrument_id", "feed", "side", "quantity", "limit_usd",
+    if set(payload) - {"stress"} != {"operation", "instrument_id", "feed", "side", "quantity", "limit_usd",
                         "venues", "as_of", "max_quote_age_ns"} or payload["operation"] != "route":
         raise ValueError("explicit bounded routing assumptions required")
+    if "stress" in payload:
+        policy = payload["stress"]
+        if (not isinstance(policy, dict) or set(policy) != {"retained_depth_bps", "parent_cap_per_venue_bps"}
+                or any(type(v) is not int or not 0 <= v <= 10000 for v in policy.values())):
+            raise ValueError("explicit depth and venue caps in whole basis points required")
     venues = payload["venues"]
     if not isinstance(venues, list) or not 2 <= len(venues) <= 8:
         raise ValueError("two to eight independent synthetic sources required")
@@ -85,7 +90,8 @@ def displayed_route(request, quotes):
             gross += units*Decimal(row["price_usd"])
             fees += units*Decimal(row["fee_usd_per_unit"])
         allocated = request["quantity"] - remaining
-        return {"schema_version": VERSION, "request": request, "instrument_id": request["instrument_id"],
+        stress = _outages(request, candidates) if "stress" in request else None
+        return {**({"stress": stress} if stress is not None else {}), "schema_version": VERSION, "request": request, "instrument_id": request["instrument_id"],
                 "source": "authored-venue-simulation", "input_classification": "SYNTHETIC",
                 "as_of": request["as_of"], "observed_at": min((q["event_at"] for q in quotes), key=aware_timestamp),
                 "event_hashes": sorted(q["event_hash"] for q in quotes), "venues": candidates,
@@ -95,3 +101,49 @@ def displayed_route(request, quotes):
                 "route_state": "COMPLETE" if not remaining else "PARTIAL" if allocated else "UNAVAILABLE",
                 "fill_probability": None, "executable_liquidity": "UNKNOWN", "orders_submitted": 0,
                 "trading_approved": False, "economically_validated": False}
+
+
+def _outages(request, books):
+    """Reallocate the original parent independently under each counterfactual."""
+    policy = request["stress"]
+    target = request["quantity"]
+    buy = request["side"] == "BUY"
+    cap = target * policy["parent_cap_per_venue_bps"] // 10000
+
+    def scenario(outage):
+        remaining = target
+        legs = []
+        for quote in books:
+            if quote["source"] == outage or quote["status"] != "ELIGIBLE":
+                continue
+            retained = quote["displayed_units"] * policy["retained_depth_bps"] // 10000
+            units = min(retained, cap, remaining)
+            if units:
+                legs.append({"source": quote["source"], "units": units, "all_in_usd": quote["all_in_usd"],
+                             "event_hash": quote["event_hash"]})
+                remaining -= units
+        # Compare only the same first Q units from the unrestricted plan.
+        # Unmatched remainder has unknown opportunity cost, never a saving.
+        matched = target - remaining
+        original = Decimal(0)
+        needed = matched
+        for quote in books:
+            count = min(quote["proposed_units"], needed)
+            original += count * Decimal(quote["all_in_usd"])
+            needed -= count
+        if needed:
+            raise ValueError("counterfactual exceeds original displayed capacity")
+        amount = sum((leg["units"] * Decimal(leg["all_in_usd"]) for leg in legs), Decimal(0))
+        penalty = (amount - original) if buy else (original - amount)
+        return {"unavailable_source": outage, "proposed_units": matched, "residual_units": remaining,
+                "legs": legs, "modeled_cash_change_usd": format(-amount if buy else amount, "f"),
+                "matched_disadvantage_usd": format(penalty, "f") if matched else None,
+                "unmatched_opportunity_cost_usd": None}
+
+    full = scenario(None)
+    outages = [scenario(q["source"]) for q in books if q["status"] == "ELIGIBLE"]
+    return {"version": "displayed-single-outage-v1", "venue_cap_units": cap,
+            "retained_depth_bps": policy["retained_depth_bps"], "all_venues": full, "outages": outages,
+            "worst_proposed_units": min((row["proposed_units"] for row in outages), default=None),
+            "scope": "Independent pre-dispatch exclusions. No queue, replenishment, latency or observed fills.",
+            "fill_probability": None, "orders_submitted": 0}

@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 from contextlib import closing
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -26,6 +26,7 @@ from gig.research.matched_costs import compare_paths
 from gig.research.model_pipeline import sha256
 from gig.research.path_costs import cost_grid, path_costs
 from gig.risk.analytics import portfolio_risk
+from gig.risk.partial_fills import fill_policy
 from gig.service.allocation_workspace import ResearchAllocationWorkspace
 from gig.service.contracts import Contract, State
 from gig.service.dataset_workspace import PersistedDatasetWorkspace
@@ -63,10 +64,36 @@ def _hash(value: Any) -> str:
 def _positive(value: Any, name: str) -> Decimal:
     if isinstance(value, bool) or not isinstance(value, (int, float, str, Decimal)):
         raise ValueError(f"{name} must be a positive decimal")
-    number = Decimal(str(value))
-    if number <= 0 or not number.is_finite():
+    try:
+        number = Decimal(str(value))
+    except InvalidOperation as exc:
+        raise ValueError(f"{name} must be a positive decimal") from exc
+    if not number.is_finite() or number <= 0:
         raise ValueError(f"{name} must be a positive decimal")
     return number
+
+
+def _cycle_factor_policy(fields: dict) -> bool:
+    if "fill_risk" in fields:
+        fill_policy(fields["fill_risk"])
+    rebalance = fields.get("factor_rebalance", False)
+    if not isinstance(rebalance, bool):
+        raise ValueError("factor_rebalance must be a boolean")
+    if not rebalance and {"exposure_id", "max_ex_ante_vol", "max_systematic_share",
+                          "factor_rebalance_mode"}.intersection(fields):
+        raise ValueError("cycle factor controls require factor_rebalance")
+    if rebalance:
+        if "max_ex_ante_vol" not in fields:
+            raise ValueError("factor_rebalance requires max_ex_ante_vol")
+        if _positive(fields["max_ex_ante_vol"], "max_ex_ante_vol") > 5:
+            raise ValueError("max_ex_ante_vol exceeds the research bound")
+        if fields.get("factor_rebalance_mode", "SHRINK_TO_VOL") != "SHRINK_TO_VOL":
+            raise ValueError("invalid factor_rebalance_mode")
+        if "max_systematic_share" in fields and _positive(fields["max_systematic_share"], "max_systematic_share") > 1:
+            raise ValueError("max_systematic_share exceeds one")
+    if "annualization" in fields:
+        integer(fields["annualization"], "annualization", 1, 1000000)
+    return rebalance
 
 
 def _evidence_clock(now: Any, *records: dict[str, Any] | None) -> pd.Timestamp:
@@ -137,7 +164,7 @@ class ResearchStrategyWorkspace:
         )
 
     def run(self, payload: dict[str, Any]) -> Contract:
-        allowed = {"screen_id", "size_id", "rebalance_id", "factor_rebalance_id", "now", "initial_cash", "n_long", "n_short", "gross_leverage",
+        allowed = {"fill_risk", "screen_id", "size_id", "rebalance_id", "factor_rebalance_id", "now", "initial_cash", "n_long", "n_short", "gross_leverage",
                    "max_name_weight", "lot_size", "max_age_seconds", "annualization", "metadata",
                    "limits", "commission_bps", "slippage_bps", "price_tick", "max_turnover",
                    "max_transaction_cost", "fill"}
@@ -183,7 +210,14 @@ class ResearchStrategyWorkspace:
         prep = prepared["data"]
         fills: list[dict[str, Any]] = []
         if fill and prep["rows"]:
-            self.execution.run({"operation": "dispatch", "now": fields["now"]})
+            dispatched = self.execution.run({"operation": "dispatch", "now": fields["now"],
+                                             "allocation_id": plan["allocation_id"]}).to_dict()
+            evidence = dispatched.get("data") or {}
+            acknowledged = {row["client_id"] for row in evidence.get("rows", [])
+                            if row["state"] == "ACKNOWLEDGED"}
+            if (dispatched["state"] != State.AVAILABLE.value or evidence.get("metrics", {}).get("kill_switch")
+                    or not set(prep["prepared_client_ids"]) <= acknowledged):
+                raise ValueError("offline allocation lacks complete acknowledgement")
             for client, row in zip(prep["prepared_client_ids"], prep["rows"], strict=True):
                 filled = self.execution.run({
                     "operation": "fill", "client_id": client, "quantity": row["quantity"],
@@ -194,7 +228,10 @@ class ResearchStrategyWorkspace:
                 fills.append({"client_id": client, "instrument_id": row["instrument_id"],
                               "side": row["side"], "quantity": row["quantity"],
                               "price": row["reference_price"]})
-            self.execution.run({"operation": "reconcile", "now": fields["now"]})
+            reconciled = self.execution.run({"operation": "reconcile", "now": fields["now"]}).to_dict()
+            if (reconciled["state"] != State.AVAILABLE.value
+                    or not reconciled["data"]["operation_result"]["positions"]["matched"]):
+                raise ValueError("offline simulation requires reconciled positions")
         body = {
             "schema_version": IMPLEMENTATION,
             "as_of": aware_timestamp(fields["now"]).isoformat(),
@@ -224,6 +261,8 @@ class ResearchStrategyWorkspace:
                 "No trading approval or funded certification is established.",
             ],
         }
+        if "partial_fills" in plan["risk"]:
+            body["partial_fills"] = plan["risk"]["partial_fills"]
         identity = _hash(body)
         document = {**body, "strategy_id": identity}
         self._path("runs").mkdir(parents=True, exist_ok=True)
@@ -259,6 +298,10 @@ class ResearchStrategyWorkspace:
                     break
         factor = plan.get("factor_exposure_request") or {}
         limits = {"max_ex_ante_vol": "ex_ante_vol", "max_systematic_share": "systematic_share"}
+        # Older schedule receipts may have omitted a nonstandard cycle clock.
+        if (reason is None and limits.keys() & factor.keys()
+                and factor.get("annualization", 252) != request.get("annualization", 252)):
+            reason = "FACTOR_CLOCK_MISMATCH"
         if reason is None and limits.keys() & factor.keys():
             response = self.factor_exposure({"size_id": book["size_id"], "now": request["now"], **factor}).to_dict()
             exposure = response.get("data") or {}
@@ -290,7 +333,7 @@ class ResearchStrategyWorkspace:
         (including ``market_neutral_momentum``), or a ``pair_run_id``. Broker
         connectivity stays disabled. The cycle never grants trading approval.
         """
-        allowed = {"run_ids", "dataset_id", "pair_run_id", "model_budget", "mode", "momentum_lookback",
+        allowed = {"fill_risk", "run_ids", "dataset_id", "pair_run_id", "model_budget", "mode", "momentum_lookback",
                    "reversion_lookback", "momentum_weight", "reversion_weight", "now", "lookback",
                    "min_ic_observations", "ttl_seconds", "buy_threshold", "sell_threshold", "previous_screen_id",
                    "portfolio_notional", "max_name_notional", "vol_scale", "target_volatility",
@@ -309,6 +352,7 @@ class ResearchStrategyWorkspace:
                                             "initial_cash", "n_long", "n_short", "gross_leverage",
                                             "max_name_weight", "lot_size", "max_age_seconds",
                                             "annualization", "metadata", "limits"})
+        do_factor_reb = _cycle_factor_policy(fields)
         watch_policy = fields.get("financial_watch_policy", "annotate")
         if watch_policy not in {"annotate", "gate-hold", "weight-adjust"}:
             raise ValueError("unknown financial watch policy")
@@ -456,9 +500,6 @@ class ResearchStrategyWorkspace:
                                       error=rebalanced.get("error"),
                                       readiness="RESEARCH_ONLY")
             rebalance_data = rebalanced["data"]
-        do_factor_reb = fields.get("factor_rebalance", False)
-        if not isinstance(do_factor_reb, bool):
-            raise ValueError("factor_rebalance must be a boolean")
         factor_reb_data = None
         if do_factor_reb:
             factor_payload: dict[str, Any] = {
@@ -470,8 +511,6 @@ class ResearchStrategyWorkspace:
                         "max_systematic_share", "annualization", "exposure_id"):
                 if key in fields:
                     factor_payload[key] = fields[key]
-            if "max_ex_ante_vol" not in factor_payload:
-                raise ValueError("factor_rebalance requires max_ex_ante_vol")
             factor_rebalanced = self.factor_rebalance(factor_payload).to_dict()
             if (factor_rebalanced["state"] != State.AVAILABLE.value
                     or not isinstance(factor_rebalanced.get("data"), dict)):
@@ -578,6 +617,8 @@ class ResearchStrategyWorkspace:
             }
         if isinstance(payload, _ScheduledRequest):
             body["schedule_dispatch"] = payload.evidence()
+        if "partial_fills" in strategy:
+            body["partial_fills"] = strategy["partial_fills"]
         identity = _hash(body)
         document = {**body, "cycle_id": identity}
         self._path("cycles").mkdir(parents=True, exist_ok=True)
@@ -1118,6 +1159,14 @@ class ResearchStrategyWorkspace:
         request = fields["request"]
         if not isinstance(request, dict) or "now" in request:
             raise ValueError("schedule request must be an object without a now clock")
+        if action == "cycle":
+            _cycle_factor_policy(request)
+        if "annualization" in request:
+            integer(request["annualization"], "annualization", 1, 1000000)
+            if "annualization" in fields and fields["annualization"] != request["annualization"]:
+                raise ValueError("factor and cycle annualization must agree")
+        if "annualization" in fields:
+            integer(fields["annualization"], "annualization", 1, 1000000)
         if "ttl_seconds" in request:
             integer(request["ttl_seconds"], "ttl_seconds", 1, 366 * 86400)
         do_exit = fields.get("exit_eval", False)
@@ -1161,6 +1210,8 @@ class ResearchStrategyWorkspace:
         factor_request: dict[str, Any] | None = None
         if do_factor:
             factor_request = {}
+            if "annualization" in request:
+                factor_request["annualization"] = request["annualization"]
             for key in ("n_factors", "min_obs", "lookback", "shrinkage",
                         "max_ex_ante_vol", "max_systematic_share", "annualization"):
                 if key in fields:
@@ -1198,6 +1249,8 @@ class ResearchStrategyWorkspace:
                     "factor_attribution requires attribution_horizon_bars or horizon_bars")
             attr_horizon = integer(horizon_raw, "attribution_horizon_bars", 1, 252)
             attribution_request = {"horizon_bars": attr_horizon}
+            if "annualization" in request:
+                attribution_request["annualization"] = request["annualization"]
             for key in ("n_factors", "min_obs", "lookback", "shrinkage", "annualization"):
                 if key in fields:
                     attribution_request[key] = fields[key]
@@ -1213,6 +1266,8 @@ class ResearchStrategyWorkspace:
             if "max_ex_ante_vol" not in fields:
                 raise ValueError("factor_rebalance requires max_ex_ante_vol")
             factor_reb_request = {"mode": mode, "max_ex_ante_vol": fields["max_ex_ante_vol"]}
+            if "annualization" in request:
+                factor_reb_request["annualization"] = request["annualization"]
             for key in ("n_factors", "min_obs", "lookback", "shrinkage",
                         "max_systematic_share", "annualization"):
                 if key in fields:
@@ -2359,9 +2414,7 @@ class ResearchStrategyWorkspace:
         maximum = int(fields.get("max_age_seconds", 86_400))
         if maximum < 0:
             raise ValueError("max_age_seconds must be non-negative")
-        annualization = int(fields.get("annualization", 252))
-        if annualization < 1:
-            raise ValueError("annualization must be a positive integer")
+        annualization = integer(fields.get("annualization", 252), "annualization", 1, 1000000)
         scale = Decimal("1")
         scale_source = "IDENTITY"
         risk_metrics: dict[str, Any] | None = None
@@ -3586,21 +3639,11 @@ class ResearchStrategyWorkspace:
                                   classification="UNAVAILABLE", scope="workspace.research-strategy",
                                   error=public_error("DATA_UNAVAILABLE"))
         at = _evidence_clock(fields["now"], sized)
-        n_factors = int(fields.get("n_factors", 3))
-        if not 1 <= n_factors <= 8:
-            raise ValueError("n_factors must lie between 1 and 8")
-        min_obs = int(fields.get("min_obs", 40))
-        if not 20 <= min_obs <= 252:
-            raise ValueError("min_obs must lie between 20 and 252")
-        lookback = int(fields.get("lookback", min(63, min_obs)))
-        if not 5 <= lookback <= 252:
-            raise ValueError("lookback must lie between 5 and 252")
-        shrinkage = float(fields.get("shrinkage", 0.15))
-        if not 0.0 <= shrinkage <= 1.0:
-            raise ValueError("shrinkage must lie between 0 and 1")
-        annualization = int(fields.get("annualization", 252))
-        if annualization < 1:
-            raise ValueError("annualization must be a positive integer")
+        n_factors = integer(fields.get("n_factors", 3), "n_factors", 1, 8)
+        min_obs = integer(fields.get("min_obs", 40), "min_obs", 20, 252)
+        lookback = integer(fields.get("lookback", min(63, min_obs)), "lookback", 5, 252)
+        shrinkage = number(fields.get("shrinkage", 0.15), "shrinkage", low=0, high=1)
+        annualization = integer(fields.get("annualization", 252), "annualization", 1, 1000000)
         portfolio = Decimal(sized["request"]["portfolio_notional"])
         if portfolio <= 0:
             raise ValueError("sized portfolio_notional must be positive")
@@ -3628,7 +3671,7 @@ class ResearchStrategyWorkspace:
                                   error=public_error("DATA_UNAVAILABLE"))
         from gig.risk.exposures import factor_exposures
         from gig.risk.factor_model import fit_statistical_risk_model, risk_report
-        report = risk_report(weights, complete, n_factors=n_factors, shrinkage=shrinkage)
+        report = risk_report(weights, complete, n_factors=n_factors, shrinkage=shrinkage, annualization=annualization)
         if not report.get("available"):
             # Fallback with explicit min_obs for shorter research panels.
             model = fit_statistical_risk_model(
@@ -3638,7 +3681,7 @@ class ResearchStrategyWorkspace:
                                       classification="UNAVAILABLE",
                                       scope="workspace.research-strategy",
                                       error=public_error("DATA_UNAVAILABLE"))
-            decomposition = model.decompose(weights)
+            decomposition = model.decompose(weights, annualization=annualization)
             book_exposure = model.factor_exposure(weights)
             report = {
                 "available": True,
@@ -3652,6 +3695,7 @@ class ResearchStrategyWorkspace:
                 "shrinkage": shrinkage,
                 "equation": "Σ = BB′ + D",
             }
+        report["annualization"] = annualization
         window = min(lookback, len(complete))
         trailing = factor_exposures(weights, complete, pd.Series(dtype=object), window=window)
         breaches: list[str] = []
@@ -3662,7 +3706,7 @@ class ResearchStrategyWorkspace:
             if report.get("ex_ante_vol") is not None and Decimal(str(report["ex_ante_vol"])) > bound:
                 breaches.append("MAX_EX_ANTE_VOL")
         if "max_systematic_share" in fields:
-            share_bound = float(fields["max_systematic_share"])
+            share_bound = float(_positive(fields["max_systematic_share"], "max_systematic_share"))
             if not 0 < share_bound <= 1:
                 raise ValueError("max_systematic_share must lie in (0, 1]")
             sys_share = report.get("systematic_share")
@@ -3821,6 +3865,24 @@ class ResearchStrategyWorkspace:
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
                                   classification="UNAVAILABLE", scope="workspace.research-strategy",
                                   error=public_error("DATA_UNAVAILABLE"))
+        saved = exposure["request"]
+        clock = integer(fields.get("annualization", saved["annualization"]), "annualization", 1, 1000000)
+        if report.get("annualization", 252) != clock or saved["annualization"] != clock:
+            raise ValueError("saved exposure annualization mismatch, refit the exposure")
+        for key in ("n_factors", "min_obs", "lookback", "shrinkage"):
+            if key in fields and (isinstance(fields[key], bool) or fields[key] != saved[key]):
+                raise ValueError(f"saved exposure {key} mismatch")
+        share_limit = fields.get("max_systematic_share", saved.get("max_systematic_share"))
+        if share_limit is not None:
+            bound = _positive(share_limit, "max_systematic_share")
+            if bound > 1:
+                raise ValueError("max_systematic_share exceeds one")
+            observed = report.get("systematic_share")
+            # Uniform gross scaling cannot repair a variance share violation.
+            if observed is None or not np.isfinite(observed) or Decimal(str(observed)) > bound:
+                return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
+                                      classification="UNAVAILABLE", scope="workspace.research-strategy",
+                                      error=public_error("DATA_UNAVAILABLE"))
         input_vol = Decimal(str(report["ex_ante_vol"]))
         if input_vol < 0 or not input_vol.is_finite():
             raise ValueError("ex_ante_vol from exposure must be a finite non-negative decimal")
@@ -3872,7 +3934,7 @@ class ResearchStrategyWorkspace:
             "request": {
                 "mode": mode,
                 "max_ex_ante_vol": str(max_vol),
-                "max_systematic_share": exposure["request"].get("max_systematic_share"),
+                "max_systematic_share": None if share_limit is None else str(share_limit),
                 "shrink_scale": str(scale),
                 "portfolio_notional": str(portfolio),
                 "n_factors": exposure["request"].get("n_factors"),
@@ -4066,7 +4128,7 @@ class ResearchStrategyWorkspace:
                 "cumulative_specific": cum_specific,
                 "trading_approved": False,
             })
-        decomposition = model.decompose(weights)
+        decomposition = model.decompose(weights, annualization=annualization)
         body = {
             "schema_version": FACTOR_ATTRIBUTION,
             "attribution_basis": "SIZED_LOTS_ON_INITIAL_CAPITAL_V2",

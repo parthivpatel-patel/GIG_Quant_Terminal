@@ -169,6 +169,11 @@ def main():
                           and route["orders_submitted"] == 0 and not route["trading_approved"]
                           and "Offline venue comparison" in page.locator("#analysis-summary").inner_text()
                           and "-3210.317 USD" in page.locator("#analysis-summary").inner_text())
+                    check("venue stress reuses the fee-ranked books under whole-unit caps",
+                          route["stress"]["venue_cap_units"] == 19 and len(route["stress"]["outages"]) == 2
+                          and route["stress"]["all_venues"]["legs"][0]["units"] == 19
+                          and "Worst single exclusion" in page.locator("#analysis-summary").inner_text()
+                          and "disadvantage on matched units" in page.locator("#analysis-summary").inner_text())
                     page.locator("#analysis-summary").screenshot(path=str(output / "synthetic-route.png"))
                     check("saved route replays with pinned source quotes", routed == action("route-replay", "microstructure-replay"))
                     action("options-admit")
@@ -211,6 +216,13 @@ def main():
                         check("rendered loss screen includes both scenarios and the held-position loss target",
                               summary.is_visible() and "Loss target" in summary.inner_text()
                               and all(row["name"] in summary.inner_text() for row in screen["scenarios"]))
+                        bridge = screen["attribution"]
+                        check("option book scenario contributions reconcile to the saved working loss",
+                              len(bridge["instruments"]) == len(bridge["underlyings"]) == 1
+                              and bridge["instruments"][0]["bound_pnl"] == bridge["totals"]["bound_pnl"]
+                              and any(row["name"] == bridge["scenario"] and
+                                      row["worst_working_loss_usd"] == max(0., -bridge["totals"]["bound_pnl"])
+                                      for row in screen["scenarios"]) and "Loss attribution" in summary.inner_text())
                         path = screen["reverse_stress"]
                         original = next(row for row in screen["scenarios"] if row["name"] == path["scenario"])
                         check("reverse stress reprices the saved option book through the authored shock",
@@ -250,6 +262,17 @@ def main():
                           group["underlying_id"] == "SYN101" and Decimal(group["net_pnl_change"]) == Decimal(period["data"]["nav_change"])
                           and "SYN101 net P&L (USD)" in page.locator("#analysis-summary").inner_text())
                     page.locator("#analysis-summary").screenshot(path=str(output / "funded-period.png"))
+                    rates = action("funded-fx-rates", "observed-reference")
+                    translated = action("funded-translation", "funded-account")["data"]
+                    check("translation binds both saved NAVs and an explicit simulated reference vintage",
+                          translated["reference_id"] == rates["data"]["snapshot_id"]
+                          and translated["opening_snapshot_id"] == marked["data"]["snapshot_id"]
+                          and translated["closing_snapshot_id"] == settled["data"]["snapshot_id"]
+                          and translated["reference_classification"] == "SYNTHETIC" and not translated["cash_converted"])
+                    check("period attribution separates currency effect and USD profit",
+                          Decimal(translated["usd_change_at_closing_rate"]["display"]) == Decimal("1132.08048")
+                          and "Currency effect (GBP)" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "fx-period.png"))
                     replay = action("funded-replay", "funded-account", change={"now": "2026-12-02T15:49:00Z"})
                     check("funded immutable replay preserves complete lifecycle snapshot", settled == replay)
                     check("funded simulation leaves legacy account untouched", legacy_before == context.request.get(legacy_url).json())

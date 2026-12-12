@@ -27,6 +27,8 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+from gig.checks import integer
+
 TRADING_DAYS = 252
 
 
@@ -68,8 +70,9 @@ class RiskModel:
         vol = float(np.sqrt(max(var, 0.0)))
         return vol * np.sqrt(TRADING_DAYS) if annualized else vol
 
-    def decompose(self, weights: pd.Series) -> dict[str, float]:
-        """Split portfolio variance into common-factor and specific parts."""
+    def decompose(self, weights: pd.Series, *, annualization: int = TRADING_DAYS) -> dict[str, float]:
+        """Split variance by source and scale volatility to the explicit clock."""
+        integer(annualization, "annualization", 1, 1_000_000)
         w = self._align(weights)
         b = self.exposures.to_numpy(dtype=float)
         factor_part = float(np.square(b.T @ w).sum())
@@ -82,7 +85,7 @@ class RiskModel:
                 "specific_share": float("nan"),
             }
         return {
-            "ex_ante_vol": float(np.sqrt(total) * np.sqrt(TRADING_DAYS)),
+            "ex_ante_vol": float(np.sqrt(total) * np.sqrt(annualization)),
             "systematic_share": factor_part / total,
             "specific_share": specific_part / total,
         }
@@ -190,6 +193,7 @@ def risk_report(
     n_factors: int = 5,
     top_n: int = 8,
     shrinkage: float | None = None,
+    *, annualization: int = TRADING_DAYS,
 ) -> dict:
     """
     Ex-ante risk summary for a book: predicted vol, systematic vs specific
@@ -208,7 +212,7 @@ def risk_report(
         return {"available": False}
 
     held = weights[weights.abs() > 0]
-    decomposition = model.decompose(weights)
+    decomposition = model.decompose(weights, annualization=annualization)
     mctr = model.marginal_contributions(weights)
     sigma_daily = np.sqrt(max(model.variance(weights), 0.0))
 
@@ -229,7 +233,7 @@ def risk_report(
 
     aligned = returns.reindex(columns=weights.index).fillna(0.0)
     book = aligned.mul(weights.reindex(aligned.columns).fillna(0.0), axis=1).sum(axis=1)
-    realized = float(book.std(ddof=1) * np.sqrt(TRADING_DAYS)) if len(book) > 2 else float("nan")
+    realized = float(book.std(ddof=1) * np.sqrt(annualization)) if len(book) > 2 else float("nan")
 
     eigs = (
         [float(x) for x in np.asarray(model.eigenvalues).tolist()]

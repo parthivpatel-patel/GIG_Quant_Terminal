@@ -94,3 +94,44 @@ class VenueRoutingTests(unittest.TestCase):
         self.book("a")
         self.book("b", classification="HISTORICAL")
         self.assertIsNone(self.route())
+
+    def test_outage_charges_only_comparable_units_and_replays_original_books(self):
+        self.book("a", ask_size=10, bid_size=10)
+        self.book("b", ask_size=8, bid_size=8)
+        policy = {"retained_depth_bps": 7500, "parent_cap_per_venue_bps": 6000}
+        for side, limit in (("BUY", "102"), ("SELL", "98")):
+            route = self.route(side=side, limit_usd=limit, stress=policy)
+            stress = route["stress"]
+            self.assertEqual(stress["venue_cap_units"], 7)
+            self.assertEqual(stress["worst_proposed_units"], 6)
+            base = stress["all_venues"]
+            self.assertEqual([leg["units"] for leg in base["legs"]], [6, 6])
+            self.assertEqual(Decimal(base["matched_disadvantage_usd"]), Decimal("0.038"))
+            outages = {r["unavailable_source"]: r for r in stress["outages"]}
+            self.assertEqual(Decimal(outages["b"]["matched_disadvantage_usd"]), Decimal("0.133"))
+            self.assertEqual(Decimal(outages["a"]["matched_disadvantage_usd"]), 0)
+            for missing, row in outages.items():
+                self.assertEqual(row["residual_units"] + row["proposed_units"], 12)
+                self.assertNotIn(missing, [leg["source"] for leg in row["legs"]])
+                self.assertIsNone(row["unmatched_opportunity_cost_usd"])
+            self.assertEqual(stress["orders_submitted"], 0)
+        self.book("a", knowledge=LATE, bid=97)
+        replayed = MicrostructureWorkspace(self.root).replay({"report_id": route["report_id"]}).to_dict()
+        self.assertEqual(replayed["data"], route)
+        self.assertFalse((self.root / "execution-engine/oms.sqlite").exists())
+
+    def test_no_matched_quantity_has_unknown_cost_and_no_synthetic_fallback(self):
+        self.book("a")
+        self.book("b")
+        policy = {"retained_depth_bps": 1, "parent_cap_per_venue_bps": 10000}
+        stress = self.route(stress=policy)["stress"]
+        self.assertEqual(stress["worst_proposed_units"], 0)
+        self.assertIsNone(stress["all_venues"]["matched_disadvantage_usd"])
+        stale = self.route(as_of=LATE, max_quote_age_ns=1, stress=policy)["stress"]
+        self.assertEqual(stale["outages"], [])
+        self.assertIsNone(stale["worst_proposed_units"])
+        for invalid in (True, "100", 1.0, 10001, -1):
+            with self.subTest(value=invalid), self.assertRaises(ValueError):
+                self.route(stress={**policy, "parent_cap_per_venue_bps": invalid})
+        with self.assertRaises(ValueError):
+            self.route(stress={**policy, "submit": True})

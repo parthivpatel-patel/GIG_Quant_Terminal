@@ -23,6 +23,7 @@ from gig.execution.scheduler import DurableTWAPScheduler
 from gig.portfolio.construct import dollar_neutral_quantiles
 from gig.research.model_pipeline import integer, sha256
 from gig.risk.analytics import portfolio_risk
+from gig.risk.partial_fills import fill_policy, partial_fill_risk
 from gig.service.contracts import Contract, State
 from gig.service.execution_workspace import _stamp
 from gig.service.serialization import dumps, loads, public_error
@@ -111,7 +112,7 @@ class ResearchAllocationWorkspace:
 
     @_exact
     def build(self, payload: dict[str, Any]) -> Contract:
-        _fields(payload, {"run_id", "signal_id", "screen_id", "size_id", "rebalance_id", "factor_rebalance_id", "pair_run_id", "max_turnover", "max_transaction_cost", "now", "initial_cash", "n_long", "n_short", "gross_leverage",
+        _fields(payload, {"fill_risk", "run_id", "signal_id", "screen_id", "size_id", "rebalance_id", "factor_rebalance_id", "pair_run_id", "max_turnover", "max_transaction_cost", "now", "initial_cash", "n_long", "n_short", "gross_leverage",
                           "max_name_weight", "lot_size", "max_age_seconds", "annualization",
                           "metadata", "limits", "commission_bps", "slippage_bps", "price_tick"},
                 {"now", "initial_cash", "n_long", "n_short", "gross_leverage",
@@ -183,6 +184,7 @@ class ResearchAllocationWorkspace:
         proposal_keys = [key for key in ("rebalance_id", "factor_rebalance_id") if key in request]
         if proposal_keys and "size_id" not in request:
             raise ValueError("rebalance limits require their saved size")
+        fill_limits = fill_policy(request["fill_risk"]) if "fill_risk" in request else None
         size_caps = None
         skip_trades = set()
         if "size_id" in request:
@@ -208,6 +210,17 @@ class ResearchAllocationWorkspace:
                     return self._contract(None, at.isoformat(), state=State.UNAVAILABLE)
                 if proposal["size_id"] != sized["size_id"] or aware_timestamp(proposal["as_of"]) != at:
                     raise ValueError("rebalance limits require the same saved size and decision time")
+                if key == "factor_rebalance_id":
+                    saved = proposal["request"]
+                    if saved["annualization"] != annualization:
+                        raise ValueError("allocation and factor clocks must agree")
+                    inherited = fill_policy({"max_annual_vol": float(saved["max_ex_ante_vol"]),
+                        **{field: saved[field] for field in ("n_factors", "min_obs", "shrinkage")}})
+                    if fill_limits is not None:
+                        if any(fill_limits[field] != inherited[field] for field in ("n_factors", "min_obs", "shrinkage")):
+                            raise ValueError("conflicting partial-fill model settings")
+                        inherited["max_annual_vol"] = min(inherited["max_annual_vol"], fill_limits["max_annual_vol"])
+                    fill_limits = inherited
                 limits_by_name = {r["instrument_id"]: r for r in proposal["rows"]}
                 for symbol, cap in size_caps.items():
                     row = limits_by_name.get(symbol)
@@ -369,6 +382,13 @@ class ResearchAllocationWorkspace:
             if len(complete) >= 20:
                 risk = {"state": "AVAILABLE", "data": portfolio_risk(complete.to_numpy(),
                     [float(target_weights[s]) for s in symbols], annualization=annualization)}
+        if fill_limits is not None:
+            bounds = partial_fill_risk(panel, prior_weights, target_weights, annualization, fill_limits)
+            if bounds is None:
+                return self._contract(None, at.isoformat(), state=State.UNAVAILABLE)
+            if not bounds["within_limit"]:
+                return self._contract(None, at.isoformat(), state=State.ERROR)
+            risk["partial_fills"] = bounds
         body = {"schema_version": "1", "as_of": at.isoformat(), "run_id": source_id if source_key == "run_id" else None,
                 "source_kind": source_key, "research_source_identity": source_id, "dataset_id": run["dataset_id"],
                 "request": request, "model_ids": run["model_ids"], "score_as_of": latest.isoformat(),
@@ -391,6 +411,50 @@ class ResearchAllocationWorkspace:
             connection.execute("INSERT OR IGNORE INTO allocations VALUES(?,?)", (identity, at.isoformat()))
         return contract
 
+    def _eligible(self, document, at):
+        decision, maximum = _age(at, document["request"]["max_age_seconds"])
+        if (maximum is None or decision < aware_timestamp(document["as_of"])
+                or not _fresh_at(decision, document["score_as_of"], maximum)
+                or any(not _fresh_at(decision, mark["as_of"], maximum) for mark in document["marks"].values())):
+            return False
+        if document.get("source_kind") == "screen_id":
+            from gig.service.research_screen import ResearchScreenWorkspace
+            screen = ResearchScreenWorkspace(self.base_dir).load(document["research_source_identity"])
+            return _screen_allowed(self.base_dir, screen, decision, document["request"].get("size_id"))
+        return True
+
+    def dispatch_clients(self, oms: OfflineOMS, identity: str, at) -> list[str]:
+        """Resolve an immutable allocation against its committed OMS receipt."""
+        document = self.load(identity)
+        if not self._eligible(document, at):
+            raise ValueError("prepared allocation is no longer eligible")
+        if not oms.connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='allocation_preparations'"
+        ).fetchone():
+            raise ValueError("allocation preparation receipt required")
+        receipt = oms.connection.execute(
+            "SELECT wire FROM allocation_preparations WHERE identity=?", (identity,)
+        ).fetchone()
+        if not receipt:
+            raise ValueError("allocation preparation receipt required")
+        saved = Contract(bytes(receipt[0])).to_dict()
+        data = saved.get("data") or {}
+        expected = [f"allocation:{identity}:{i}" for i in range(len(document["rows"]))]
+        if (saved["state"] != "AVAILABLE" or data.get("allocation_id") != identity
+                or data.get("prepared_client_ids") != expected or data.get("rows") != document["rows"]
+                or data.get("broker_connected") is not False or data.get("trading_approved") is not False
+                or aware_timestamp(saved["provenance"]["as_of"]) > aware_timestamp(at)):
+            raise ValueError("allocation preparation receipt mismatch")
+        for client, row in zip(expected, document["rows"], strict=True):
+            order = oms.order(client)
+            if (order["symbol"] != row["instrument_id"] or order["side"] != row["side"]
+                    or order["limit_price"] is not None or Decimal(order["quantity"]) != Decimal(row["quantity"])
+                    or Decimal(order["risk"]["reference_price"]) != Decimal(row["reference_price"])
+                    or aware_timestamp(order["risk"]["price_asof"]) != aware_timestamp(row["price_asof"])
+                    or Decimal(order["risk"]["max_position_quantity"]) != Decimal(row["max_position_quantity"])):
+                raise ValueError("prepared order differs from the saved allocation")
+        return expected
+
     @_exact
     def prepare(self, payload: dict[str, Any]) -> Contract:
         _fields(payload, {"allocation_id", "now"}, {"allocation_id", "now"})
@@ -408,15 +472,8 @@ class ResearchAllocationWorkspace:
                     return Contract(bytes(prior[0]))
                 # A replay returns the original receipt above. New intents
                 # must still satisfy the saved freshness policy at dispatch.
-                decision, maximum = _age(at, document["request"]["max_age_seconds"])
-                if (maximum is None or not _fresh_at(decision, document["score_as_of"], maximum)
-                        or any(not _fresh_at(decision, mark["as_of"], maximum) for mark in document["marks"].values())):
+                if not self._eligible(document, at):
                     return self._contract(None, at.isoformat(), state=State.UNAVAILABLE)
-                if document.get("source_kind") == "screen_id":
-                    from gig.service.research_screen import ResearchScreenWorkspace
-                    screen = ResearchScreenWorkspace(self.base_dir).load(document["research_source_identity"])
-                    if not _screen_allowed(self.base_dir, screen, decision, document["request"].get("size_id")):
-                        return self._contract(None, at.isoformat(), state=State.UNAVAILABLE)
                 DurableTWAPScheduler(oms, outbox, create=False).ensure_not_before(at)
                 if oms.kill_switch:
                     raise ValueError("offline kill switch is engaged")

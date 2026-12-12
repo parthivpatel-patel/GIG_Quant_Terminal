@@ -165,3 +165,16 @@ def test_risk_report_ranks_contributors_and_compares_to_realized():
 def test_risk_report_unavailable_without_history():
     tiny = pd.DataFrame(np.random.default_rng(0).normal(size=(5, 3)))
     assert risk_report(pd.Series([0.1, -0.1, 0.0]), tiny)["available"] is False
+
+
+def test_nondefault_volatility_clock_matches_weighted_return_standard_deviation():
+    panel, _ = _one_factor_panel(seed=88)
+    weights = pd.Series(1 / panel.shape[1], index=panel.columns)
+    quarter = risk_report(weights, panel, annualization=63)
+    full = risk_report(weights, panel)
+    assert quarter["realized_vol"] == pytest.approx((panel @ weights).std(ddof=1) * np.sqrt(63))
+    assert quarter["ex_ante_vol"] * 2 == pytest.approx(full["ex_ante_vol"])
+    assert quarter["systematic_share"] == pytest.approx(full["systematic_share"])
+    for invalid in (True, 365.1, 0, 1000001):
+        with pytest.raises(ValueError, match="annualization"):
+            risk_report(weights, panel, annualization=invalid)
