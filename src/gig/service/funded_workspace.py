@@ -321,6 +321,28 @@ class FundedWorkspace:
         at = _stamp(request["now"])
         request["now"] = at.isoformat()
         operation = request["operation"]
+        if operation == "period-translation":
+            from gig.portfolio.translation import translate_period
+            from gig.service.observed_workspace import ObservedWorkspace
+
+            keys = {"operation", "now", "opening_snapshot_id", "closing_snapshot_id", "reference_id", "currency"}
+            _fields(request, keys, keys)
+            period = self.period_attribution(request["opening_snapshot_id"], request["closing_snapshot_id"], at)
+            if period.to_dict()["state"] != "AVAILABLE":
+                return period
+            source = ObservedWorkspace(self.base_dir)
+            try:
+                reference = source.snapshot(request["reference_id"])
+                raw = source._path("raw/" + reference["raw_sha256"] + ".bin").read_bytes()
+            except FileNotFoundError:
+                return self._missing()
+            translated = translate_period(period.to_dict()["data"], reference, raw, request["currency"], aware_timestamp(at))
+            if translated is None:
+                return self._missing()
+            return Contract.admit(State.AVAILABLE, {**translated, "title": "Simulated reporting currency attribution"},
+                                  source="funded-offline-account", classification="SYNTHETIC", as_of=at.isoformat(),
+                                  source_identity=_hash(translated), scope="workspace.funded-account",
+                                  evidence_state="RECONCILED_PERIOD_AND_REFERENCE_SNAPSHOT")
         allowed = {"initialize": {"initial_cash"}, "register": {"instruments"},
             "reserve": {"client_id", "instrument_id", "side", "quantity", "limit_price", "price_asof", "fee_budget"},
             "dispatch": set(), "event": {"event"}, "settle": {"settlement_id", "instrument_id", "spot", "observed_at", "available_at", "fee"},

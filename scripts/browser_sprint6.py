@@ -262,6 +262,17 @@ def main():
                           group["underlying_id"] == "SYN101" and Decimal(group["net_pnl_change"]) == Decimal(period["data"]["nav_change"])
                           and "SYN101 net P&L (USD)" in page.locator("#analysis-summary").inner_text())
                     page.locator("#analysis-summary").screenshot(path=str(output / "funded-period.png"))
+                    rates = action("funded-fx-rates", "observed-reference")
+                    translated = action("funded-translation", "funded-account")["data"]
+                    check("translation binds both saved NAVs and an explicit simulated reference vintage",
+                          translated["reference_id"] == rates["data"]["snapshot_id"]
+                          and translated["opening_snapshot_id"] == marked["data"]["snapshot_id"]
+                          and translated["closing_snapshot_id"] == settled["data"]["snapshot_id"]
+                          and translated["reference_classification"] == "SYNTHETIC" and not translated["cash_converted"])
+                    check("period attribution separates currency effect and USD profit",
+                          Decimal(translated["usd_change_at_closing_rate"]["display"]) == Decimal("1132.08048")
+                          and "Currency effect (GBP)" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "fx-period.png"))
                     replay = action("funded-replay", "funded-account", change={"now": "2026-12-02T15:49:00Z"})
                     check("funded immutable replay preserves complete lifecycle snapshot", settled == replay)
                     check("funded simulation leaves legacy account untouched", legacy_before == context.request.get(legacy_url).json())

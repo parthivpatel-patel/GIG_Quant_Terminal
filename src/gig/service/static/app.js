@@ -129,6 +129,8 @@
   workspaceActions["workspace-schedule-recovery"] = "research-strategy";
   workspaceActions["workspace-schedule-outcome"] = "research-strategy";
   workspaceActions["workspace-ensemble-schedule"] = "research-strategy";
+  workspaceActions["workspace-funded-fx-rates"] = "observed-reference";
+  workspaceActions["workspace-funded-translation"] = "funded-account";
   workspaceActions["workspace-model-holdout"] = "research-signals";
   workspaceActions["workspace-model-overlap"] = "research-signals";
   workspaceActions["workspace-model-trials"] = "research-signals";
@@ -1063,6 +1065,11 @@
   examples["workspace-funded-mark"] = { operation: "mark", now: fundedNow, marks: { SYN101: { price: "110", as_of: fundedNow }, [fundedOption]: { price: "2.924497", as_of: fundedNow } }, max_age_seconds: 3600 };
   examples["workspace-funded-settle"] = { operation: "settle", now: "2026-12-02T15:49:00Z", settlement_id: "authored-funded-expiry-1", instrument_id: fundedOption, spot: "100", observed_at: "2026-12-02T15:49:00Z", available_at: "2026-12-02T15:49:00Z", fee: "0" };
   examples["workspace-funded-state"] = { operation: "state", now: fundedNow };
+  examples["workspace-funded-fx-rates"] = { operation: "admit", provider: "ECB_REFERENCE_FX", currencies: ["USD", "GBP"],
+    start: "2026-11-02", end: "2026-12-02", acquired_at: "2026-12-02T18:00:00Z",
+    csv_text: "Date,USD,GBP\n2026-11-02,1.25,0.70\n2026-12-02,1.00,0.80\n" };
+  examples["workspace-funded-translation"] = { operation: "period-translation", now: "2026-12-02T18:00:00Z", currency: "GBP",
+    reference_id: "0".repeat(64), opening_snapshot_id: "0".repeat(64), closing_snapshot_id: "0".repeat(64) };
   examples["workspace-funded-period"] = { operation: "period-attribution", group_by: "UNDERLYING", now: fundedNow, opening_snapshot_id: "0".repeat(64), closing_snapshot_id: "0".repeat(64) };
   examples["workspace-funded-replay"] = { operation: "replay", now: fundedNow, snapshot_id: "0".repeat(64) };
   examples["workspace-economic-research"] = { kind: "CPU", run_ids: ["0".repeat(64)], now: pipelineStamp(79), annualization: 98280, cost_bps_grid: [0, 10], slippage_bps_grid: [0, 5], notional: 10000, participation_limit: .1, declared_trials: 4, bootstrap_repetitions: 100, block_size: 5, seed: 17 };
@@ -1283,10 +1290,11 @@
     }
     if (kind === "workspace-route-replay" && workflowReferences.route_report_id) example.report_id = workflowReferences.route_report_id;
     if (kind === "workspace-microstructure-replay" && workflowReferences.microstructure_report_id) example.report_id = workflowReferences.microstructure_report_id;
-    if (kind === "workspace-funded-period") {
+    if (["workspace-funded-period", "workspace-funded-translation"].includes(kind)) {
+      if (kind === "workspace-funded-translation" && workflowReferences.observed_snapshot_id) example.reference_id = workflowReferences.observed_snapshot_id;
       if (workflowReferences.funded_period_open_id) example.opening_snapshot_id = workflowReferences.funded_period_open_id;
       if (workflowReferences.funded_snapshot_id) example.closing_snapshot_id = workflowReferences.funded_snapshot_id;
-      if (workflowReferences.funded_snapshot_at) example.now = workflowReferences.funded_snapshot_at;
+      if (kind === "workspace-funded-period" && workflowReferences.funded_snapshot_at) example.now = workflowReferences.funded_snapshot_at;
     }
     if (kind === "workspace-funded-replay" && workflowReferences.funded_snapshot_id) example.snapshot_id = workflowReferences.funded_snapshot_id;
     if (["workspace-funded-risk", "workspace-funded-factor-risk"].includes(kind) && workflowReferences.options_run_id) example.options_run_ids = [workflowReferences.options_run_id];
@@ -1339,6 +1347,8 @@
       "workspace-funded-mark": "Reconcile SIMULATED positions, exact cash, premium and fee flows using explicit fresh marks. Missing liabilities and unsupported financing remain unknown; no global funding certification is implied.",
       "workspace-funded-settle": "Apply the declared European CASH-settlement assumption using an explicit underlying observation at exact expiry. No physical delivery, American early exercise or observed broker assignment is inferred.",
       "workspace-funded-state": "Inspect the separate SIMULATED cash-account lifecycle and funding evidence. This does not fetch quotes, place orders or replace missing marks.",
+      "workspace-funded-fx-rates": "Save two synthetic daily rates for the simulated reporting example. No external fetch.",
+      "workspace-funded-translation": "Select a saved daily FX vintage and two reconciled USD snapshots. Both dates must match exactly. Reporting only, no cash conversion.",
       "workspace-funded-period": "Compare two chronological, reconciled USD account snapshots. Changes in cash, market value and dividend receivables must agree with realized and unrealized P&L, dividend income and fees.",
       "workspace-funded-replay": "Verify and reload an immutable SIMULATED account snapshot. Historical replay does not reapprove a current portfolio or reset its capital.",
       "workspace-economic-research": "Evaluate saved admitted out-of-sample research under explicit cost, slippage, capacity and multiple-trial assumptions. Bootstrap/statistical diagnostics do not establish validated profitability, alpha or production suitability.",
@@ -1982,6 +1992,13 @@
           " · gross path return " + (row.path_return * 100).toFixed(2) + "%") +
           (row.best_close_return == null ? "" : " · range " + (100 * row.worst_close_return).toFixed(2) +
             "% to " + (100 * row.best_close_return).toFixed(2) + "% · " + row.last_observed_at)]);
+    }
+    if (data.version === "usd-period-translation-v1") {
+      const unit = " (" + data.currency + ")";
+      entries.push(["Opening NAV" + unit, data.opening_translated.display], ["Closing NAV" + unit, data.closing_translated.display],
+        ["Change" + unit, data.change_translated.display], ["USD P&L at closing rate" + unit, data.usd_change_at_closing_rate.display],
+        ["Currency effect" + unit, data.currency_effect_on_opening.display], ["Reference vintage", data.reference_classification + " · " + data.reference_acquired_at],
+        ["Reference source", data.attribution], ["Reporting limits", data.scope]);
     }
     if (data.period_id && Array.isArray(data.rows)) {
       entries.push(["Opening NAV (USD)", data.opening_nav], ["Closing NAV (USD)", data.closing_nav],

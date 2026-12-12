@@ -103,6 +103,14 @@ class _ECBRedirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+def reference_csv(raw: bytes) -> bytes:
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        entries = archive.infolist()
+        if len(entries) != 1 or entries[0].filename != "eurofxref-hist.csv" or entries[0].file_size > 8_000_000:
+            raise ValueError("unexpected bounded official reference archive")
+        return archive.read(entries[0])
+
+
 def fetch_reference(payload):
     request = request_window(payload)
     opener = urllib.request.build_opener(_ECBRedirect())
@@ -114,11 +122,7 @@ def fetch_reference(payload):
         if len(raw) > 4_000_000:
             raise ValueError("compressed reference evidence exceeds bound")
         acquired = datetime.now(UTC).isoformat()
-        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-            entries = archive.infolist()
-            if len(entries) != 1 or entries[0].filename != "eurofxref-hist.csv" or entries[0].file_size > 8_000_000:
-                raise ValueError("unexpected bounded official reference archive")
-            csv_bytes = archive.read(entries[0])
+        csv_bytes = reference_csv(raw)
         document = parse_csv(csv_bytes.decode("utf-8-sig"), request, acquired, observed=True)
         document["raw_sha256"] = hashlib.sha256(raw).hexdigest()
         document["csv_sha256"] = hashlib.sha256(csv_bytes).hexdigest()
