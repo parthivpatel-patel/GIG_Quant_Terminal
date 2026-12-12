@@ -38,6 +38,37 @@ def _sha(value):
     return value
 
 
+def _checked_descriptor(identity, revision, logical, known_ns, wire):
+    descriptor = loads(wire)
+    if not isinstance(descriptor, dict) or digest(descriptor) != identity:
+        raise ValueError("financial document integrity failed")
+    metadata = {key: value for key, value in descriptor.items()
+                if key not in {"normalizer", "known_at", "passage_hashes"}}
+    if (descriptor.get("normalizer") != NORMALIZER
+            or type(known_ns) is not int or aware_timestamp(descriptor["known_at"]).value != known_ns
+            or logical != digest({"namespace": descriptor["namespace"], "source_url": descriptor["source_url"]})
+            or revision != digest({"metadata": metadata, "passage_hashes": descriptor["passage_hashes"],
+                                   "normalizer": NORMALIZER})):
+        raise ValueError("financial revision index differs from pinned metadata")
+    return descriptor
+
+
+def _checked_index(db):
+    # Filtering against an unchecked known_ns could hide a newer correction
+    # and silently revive superseded text. Verify the entire bounded index first.
+    rows = db.execute("SELECT id,revision_key,logical_id,known_ns,descriptor FROM documents "
+                      "ORDER BY known_ns,id LIMIT 33").fetchall()
+    if len(rows) > 32:
+        raise ValueError("financial document index exceeds corpus capacity")
+    result = []
+    for identity, revision, logical, known_ns, wire in rows:
+        _checked_descriptor(identity, revision, logical, known_ns, wire)
+        if result and known_ns <= result[-1][2]:
+            raise ValueError("ambiguous acquisition clocks in financial revision index")
+        result.append((identity, logical, known_ns))
+    return result
+
+
 class FinancialCorpus:
     def __init__(self, directory: Path, *, clock=None):
         self.directory = Path(directory).absolute()
@@ -67,6 +98,8 @@ class FinancialCorpus:
     def admit(self, raw: bytes, metadata: dict, passages: list):
         if not isinstance(raw, bytes) or not 1 <= len(raw) <= 524288 or not 1 <= len(passages) <= 512:
             raise ValueError("financial document budget exceeded")
+        if {"normalizer", "known_at", "passage_hashes", "document_id"} & metadata.keys():
+            raise ValueError("reserved financial metadata key")
         if metadata["classification"] not in {"SYNTHETIC", "HISTORICAL"}:
             raise ValueError("explicit document provenance required")
         if metadata["raw_sha256"] != hashlib.sha256(raw).hexdigest():
@@ -88,11 +121,12 @@ class FinancialCorpus:
         with closing(self._connect(write=True)) as db:
             db.execute("BEGIN IMMEDIATE")
             try:
+                index = _checked_index(db)
                 previous = db.execute("SELECT id FROM documents WHERE revision_key=?", (key,)).fetchone()
                 if previous:
                     db.execute("COMMIT")
                     return self.document(previous[0])["metadata"]
-                count, latest = db.execute("SELECT COUNT(*), MAX(known_ns) FROM documents").fetchone()
+                count, latest = len(index), index[-1][2] if index else None
                 passage_count = db.execute("SELECT COUNT(*) FROM passages").fetchone()[0]
                 if count >= 32 or passage_count+len(passages) > 4096:
                     raise ValueError("durable financial corpus capacity exhausted")
@@ -146,12 +180,14 @@ class FinancialCorpus:
         if not self.path.exists():
             raise FileNotFoundError("financial document unavailable")
         with closing(self._connect()) as db:
-            row = db.execute("SELECT descriptor,raw FROM documents WHERE id=?", (document_id,)).fetchone()
+            db.execute("BEGIN")
+            row = db.execute("SELECT revision_key,logical_id,known_ns,descriptor,raw FROM documents WHERE id=?",
+                             (document_id,)).fetchone()
             records = db.execute("SELECT ordinal,body FROM passages WHERE document_id=? ORDER BY ordinal", (document_id,)).fetchall()
         if row is None:
             raise FileNotFoundError("financial document unavailable")
-        descriptor, raw = loads(row[0]), row[1]
-        if digest(descriptor) != document_id or hashlib.sha256(raw).hexdigest() != descriptor["raw_sha256"]:
+        descriptor, raw = _checked_descriptor(document_id, *row[:4]), row[4]
+        if not isinstance(raw, bytes) or hashlib.sha256(raw).hexdigest() != descriptor["raw_sha256"]:
             raise ValueError("financial document integrity failed")
         if len(records) != len(descriptor["passage_hashes"]):
             raise ValueError("financial passage completeness failed")
@@ -177,10 +213,11 @@ class FinancialCorpus:
         if not self.path.exists():
             return []
         with closing(self._connect()) as db:
-            rows = db.execute("SELECT id,logical_id,known_ns FROM documents WHERE known_ns<=? ORDER BY known_ns,id", (int(at.value),)).fetchall()
+            rows = _checked_index(db)
         latest = {}
-        for identity, logical, _ in rows:
-            latest[logical] = identity
+        for identity, logical, known in rows:
+            if known <= at.value:
+                latest[logical] = identity
         return sorted(latest.values())
 
     def search(self, query, as_of, *, limit=5, expand=False, answer=False, document_ids=None, save=True,
