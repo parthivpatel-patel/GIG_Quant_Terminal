@@ -315,18 +315,28 @@ class FundedRiskWorkspace:
                 samples.append({"snapshot_id": identity, "as_of": stamp, "nav": account["nav"],
                                 "initial_cash": account["initial_cash"]})
             snapshot["risk_drawdown_samples"] = samples
+            snapshot["drawdown_comparison"] = "EXACT_NAV_FRACTION_V1"
         if not samples or snapshot["account"]["nav"] is None:
             raise RiskUnavailable("no complete admitted drawdown history")
         current = Decimal(snapshot["account"]["nav"])
         if current < 0:
             raise RiskUnavailable("negative NAV outside funded drawdown scope")
         peak = max([Decimal(snapshot["account"]["initial_cash"]), current, *[Decimal(row["nav"]) for row in samples]])
-        loss_fraction = float((Fraction(peak)-Fraction(current))/Fraction(peak))
+        loss = (Fraction(peak)-Fraction(current))/Fraction(peak)
+        loss_fraction = float(loss)
+        cap = request["limits"]["max_drawdown"]
+        if snapshot.get("drawdown_comparison") == "EXACT_NAV_FRACTION_V1":
+            breached = loss > Fraction(str(cap))
+        elif "drawdown_comparison" not in snapshot and oms is None:
+            # Historical reports pinned the binary64 comparison before this upgrade.
+            breached = loss_fraction > cap
+        else:
+            raise RiskUnavailable("unknown drawdown comparison policy")
         return {"state": "AVAILABLE", "current_drawdown": -loss_fraction, "loss_fraction": loss_fraction,
                 "peak_nav": str(peak), "current_nav": str(current), "observations": len(samples),
                 "source_snapshot_ids": [s["snapshot_id"] for s in samples],
                 "scope": "INITIAL_CAPITAL_CURRENT_NAV_AND_COMPLETE_ADMITTED_NAV_OBSERVATIONS_ONLY",
-                "unobserved_peak_state": "UNKNOWN", "units": "FRACTION_OF_OBSERVED_CAPITAL_PEAK"}, loss_fraction > request["limits"]["max_drawdown"]
+                "unobserved_peak_state": "UNKNOWN", "units": "FRACTION_OF_OBSERVED_CAPITAL_PEAK"}, breached
 
     def _historical(self, oms, snapshot, request):
         now = aware_timestamp(request["now"])
