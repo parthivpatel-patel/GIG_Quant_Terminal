@@ -315,18 +315,28 @@ class FundedRiskWorkspace:
                 samples.append({"snapshot_id": identity, "as_of": stamp, "nav": account["nav"],
                                 "initial_cash": account["initial_cash"]})
             snapshot["risk_drawdown_samples"] = samples
+            snapshot["drawdown_comparison"] = "EXACT_NAV_FRACTION_V1"
         if not samples or snapshot["account"]["nav"] is None:
             raise RiskUnavailable("no complete admitted drawdown history")
         current = Decimal(snapshot["account"]["nav"])
         if current < 0:
             raise RiskUnavailable("negative NAV outside funded drawdown scope")
         peak = max([Decimal(snapshot["account"]["initial_cash"]), current, *[Decimal(row["nav"]) for row in samples]])
-        loss_fraction = float((Fraction(peak)-Fraction(current))/Fraction(peak))
+        loss = (Fraction(peak)-Fraction(current))/Fraction(peak)
+        loss_fraction = float(loss)
+        cap = request["limits"]["max_drawdown"]
+        if snapshot.get("drawdown_comparison") == "EXACT_NAV_FRACTION_V1":
+            breached = loss > Fraction(str(cap))
+        elif "drawdown_comparison" not in snapshot and oms is None:
+            # Historical reports pinned the binary64 comparison before this upgrade.
+            breached = loss_fraction > cap
+        else:
+            raise RiskUnavailable("unknown drawdown comparison policy")
         return {"state": "AVAILABLE", "current_drawdown": -loss_fraction, "loss_fraction": loss_fraction,
                 "peak_nav": str(peak), "current_nav": str(current), "observations": len(samples),
                 "source_snapshot_ids": [s["snapshot_id"] for s in samples],
                 "scope": "INITIAL_CAPITAL_CURRENT_NAV_AND_COMPLETE_ADMITTED_NAV_OBSERVATIONS_ONLY",
-                "unobserved_peak_state": "UNKNOWN", "units": "FRACTION_OF_OBSERVED_CAPITAL_PEAK"}, loss_fraction > request["limits"]["max_drawdown"]
+                "unobserved_peak_state": "UNKNOWN", "units": "FRACTION_OF_OBSERVED_CAPITAL_PEAK"}, breached
 
     def _historical(self, oms, snapshot, request):
         now = aware_timestamp(request["now"])
@@ -385,7 +395,7 @@ class FundedRiskWorkspace:
 
     def _evaluate(self, oms, request, candidate=None, *, snapshot_override=None):
         at = _stamp(request["now"])
-        clock = self.book._config(oms, "clock") if oms is not None else None
+        clock = self.book.effective_clock(oms) if oms is not None else None
         if clock is not None and aware_timestamp(clock) > aware_timestamp(at):
             raise RiskUnavailable("risk clock precedes current account")
         if oms is not None:
@@ -569,10 +579,37 @@ class FundedRiskWorkspace:
         except FileNotFoundError:
             return self._missing()
 
+    def _reverse_stress(self, report, spec, target):
+        """Reprice along one registered joint shock, including the unshocked book."""
+        _fields(spec, {"scenario", "steps"}, {"scenario", "steps"})
+        steps = spec["steps"]
+        if type(steps) is not int or not 2 <= steps <= 24:
+            raise ValueError("two to twenty-four reverse stress intervals required")
+        base = next((row for row in report["request"]["scenarios"] if row["name"] == spec["scenario"]), None)
+        if base is None:
+            raise ValueError("reverse stress requires an existing saved scenario")
+        scenarios = []
+        for index in range(steps + 1):
+            weight = index / steps
+            scenarios.append({"name": str(index), "elapsed_days": base["elapsed_days"]*weight,
+                              "spot_shocks": {k: v*weight for k, v in base["spot_shocks"].items()},
+                              "vol_shocks": {k: v*weight for k, v in base["vol_shocks"].items()}})
+        request = {**report["request"], "scenarios": scenarios}
+        values = self._evaluate(None, request, snapshot_override=report["account_snapshot"])["scenarios"]
+        points = [{"fraction": i / steps, "current_loss_usd": max(0., -v["current_model_pnl"]),
+                   "working_loss_usd": max(0., -v["worst_async_model_pnl"])} for i, v in enumerate(values)]
+        # Nonlinear option losses need not increase along a joint spot/volatility path.
+        # Scan every point so a recovery at the endpoint cannot hide an earlier hit.
+        return {"scenario": base["name"], "intervals": steps, "points": points,
+                "first_held_fraction": next((p["fraction"] for p in points if p["current_loss_usd"] >= target), None),
+                "first_working_fraction": next((p["fraction"] for p in points if p["working_loss_usd"] >= target), None),
+                "method": "FULL_REPRICING_PROPORTIONAL_SPOT_VOL_TIME_GRID",
+                "between_grid_points": "UNKNOWN", "breach_probability": None}
+
     def screen_losses(self, payload):
         """Find authored scenarios reaching a USD loss target in a verified saved report."""
         keys = {"report_id", "loss_target_usd"}
-        _fields(payload, keys, keys)
+        _fields(payload, keys | {"reverse_stress"}, keys)
         target = _number(payload["loss_target_usd"], positive=True)
         if target > 1e15:
             raise ValueError("loss target exceeds the supported USD range")
@@ -598,8 +635,13 @@ class FundedRiskWorkspace:
                 "evaluated_scenarios": len(rows), "current_matches": sum(r["current_reaches_target"] for r in rows),
                 "working_matches": sum(r["worst_working_reaches_target"] for r in rows), "scenarios": rows,
                 "scope": "SAVED_DISCRETE_SCENARIOS_ONLY", "breach_probability": None, "trading_approved": False}
+        version = "funded-loss-screen-v1"
+        if "reverse_stress" in payload:
+            data["reverse_stress"] = self._reverse_stress(report, payload["reverse_stress"], target)
+            data["scope"] = "SAVED_SCENARIOS_AND_MODELED_REPRICING_GRID"
+            version = "funded-loss-screen-v2"
         return Contract.admit(State.AVAILABLE, data, classification="MODEL_ESTIMATE", as_of=report["as_of"],
-                              source_identity=report["report_id"], model_version="funded-loss-screen-v1",
+                              source_identity=report["report_id"], model_version=version,
                               model_identity=_hash(data), evidence_state="REPLAYED_SIMULATED_ACCOUNT_SCENARIOS",
                               readiness="RESEARCH_ONLY", **provenance)
 
@@ -671,15 +713,8 @@ class FundedRiskWorkspace:
         return self._contract(document, state)
 
 
-def _policy(oms):
-    if not oms.connection.execute("SELECT 1 FROM sqlite_master WHERE name='funded_risk_policy'").fetchone():
-        return None
-    row = oms.connection.execute("SELECT wire FROM funded_risk_policy WHERE name='active'").fetchone()
-    return loads(row[0]) if row else None
-
-
 def guard_funded_order(base_dir, oms, candidate, now):
-    policy = _policy(oms)
+    policy = FundedWorkspace.risk_policy(oms)
     if policy is None:
         return
     workspace = FundedRiskWorkspace(base_dir)
@@ -690,7 +725,7 @@ def guard_funded_order(base_dir, oms, candidate, now):
 
 
 def reconcile_funded_risk(base_dir, oms, now):
-    policy = _policy(oms)
+    policy = FundedWorkspace.risk_policy(oms)
     if policy is None:
         return
     workspace = FundedRiskWorkspace(base_dir)

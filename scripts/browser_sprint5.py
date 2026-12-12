@@ -227,6 +227,15 @@ def main():
                     page.locator("#analysis-summary").screenshot(path=str(output / "model-weight-budget.png"))
                     exact = action("signals-replay")
                     check("capped rank evidence replays identically", exact["data"] == budget)
+                    trials = action("model-trials", "research-signals", change={"model_budget": {
+                        **budget["request"]["model_budget"], "multiple_testing": {
+                            "declared_trials": 8, "family_alpha_bps": 500}}})["data"]
+                    check("two-name IC withholds model votes under trial control", not trials["rows"] and
+                          all(row["trial_control"]["state"] == "UNKNOWN" for row in trials["diagnostics"]))
+                    check("declared trial count is labelled", "8 declared trials (unverified)" in
+                          page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "model-trial-control.png"))
+                    check("trial-adjusted evidence replays", action("signals-replay")["data"] == trials)
                     # A later dataset is reserved for scoring the previously saved decision.
                     decision = "2026-11-02T15:35:00Z"
                     early = action("research-dataset", change={"end": decision, "as_of": decision})

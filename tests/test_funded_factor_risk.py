@@ -202,3 +202,32 @@ class FundedFactorRiskTests(unittest.TestCase):
         result = self.workspace.run(request).to_dict()
         self.assertEqual(result["state"], "UNAVAILABLE")
         self.assertIsNone(result["data"])
+
+
+class ExactDrawdownTests(unittest.TestCase):
+    def test_sub_float_drawdown_excess_still_enforces_budget_and_replays(self):
+        for price, state in [("500000", "AVAILABLE"), ("499999.999999999999", "ERROR")]:
+            with self.subTest(price=price), tempfile.TemporaryDirectory() as folder:
+                base = Path(folder)/"state"
+                book = seed_funded(base, "5000000")
+                book.run(reserve_request("held", "A", quantity="1", limit_price="1000000", fee_budget="0"))
+                book.run({"operation": "dispatch", "now": NOW.isoformat()})
+                funded_fill(book, "held", price="1000000", fee="0")
+                marks = {"A": {"price": price, "as_of": NOW.isoformat()}}
+                book.run({"operation": "mark", "now": NOW.isoformat(), "marks": marks, "max_age_seconds": 60})
+                request = risk_request([], marks=marks)
+                request["limits"]["max_drawdown"] = .1
+                result = FundedRiskWorkspace(base).run(request).to_dict()
+                self.assertEqual(result["state"], state)
+                identity = result["provenance"]["model_identity"]
+                reopened = FundedRiskWorkspace(base)
+                body = reopened.load(identity)
+                self.assertEqual(body["drawdown_risk"]["loss_fraction"], .1)
+                legacy = copy.deepcopy(body["account_snapshot"])
+                self.assertEqual(legacy.pop("drawdown_comparison"), "EXACT_NAV_FRACTION_V1")
+                replay = reopened._evaluate(None, body["request"], snapshot_override=legacy)
+                self.assertNotIn("max_drawdown", replay["violations"])
+                self.assertEqual("max_drawdown" in body["violations"], state == "ERROR")
+                self.assertEqual(reopened.replay({"report_id": identity}).to_dict(), result)
+                with OfflineOMS(base/"funded-account/oms.sqlite") as oms:
+                    self.assertEqual(oms.kill_switch, state == "ERROR")

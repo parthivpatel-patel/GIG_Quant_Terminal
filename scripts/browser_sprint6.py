@@ -149,6 +149,14 @@ def main():
                     check("economic diagnostics never claim validated profit", economics["data"]["economically_validated"] is False and economics["data"]["production_suitable"] is False)
                     check("economic cost family retains all explicit combinations", len(economics["data"]["rows"]) == 4 and economics["data"]["family"]["declared_trials"] == 4)
                     action("microstructure-admit")
+                    passive = action("passive-queue", "microstructure-research")
+                    queue = passive["data"]["passive_queue"]
+                    check("queue scenarios compare print pressure without claiming execution",
+                          [r["modeled_units"] for r in queue["scenarios"]] == [1, 0, 0]
+                          and queue["stop"] == "LEVEL_EXIT" and queue["execution_probability"] is None
+                          and "Passive queue sensitivity" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "passive-queue.png"))
+                    check("passive queue evidence replays", passive == action("microstructure-replay"))
                     micro = action("microstructure-research")
                     check("microstructure replay retains immutable event and research identity", micro == action("microstructure-replay"))
                     check("actual admitted prints retain SYNTHETIC provenance", micro["data"]["input_classification"] == "SYNTHETIC" and micro["data"]["metrics"]["prints"] == 12)
@@ -203,6 +211,11 @@ def main():
                         check("rendered loss screen includes both scenarios and the held-position loss target",
                               summary.is_visible() and "Loss target" in summary.inner_text()
                               and all(row["name"] in summary.inner_text() for row in screen["scenarios"]))
+                        path = screen["reverse_stress"]
+                        original = next(row for row in screen["scenarios"] if row["name"] == path["scenario"])
+                        check("reverse stress reprices the saved option book through the authored shock",
+                              len(path["points"]) == 11 and path["points"][-1]["current_loss_usd"] == original["current_loss_usd"]
+                              and "11 repricings" in summary.inner_text() and path["between_grid_points"] == "UNKNOWN")
                         summary.screenshot(path=str(output / "funded-loss-screen.png"))
                         bands = action("funded-delta-bands")["data"]
                         delta = bands["rows"][0]

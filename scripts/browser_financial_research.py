@@ -224,6 +224,19 @@ def main():
               and "14" in summary and "15" in summary and not disputed["data"]["derived"]
               and disputed["data"]["conflicts"][0]["first_passage_id"] != disputed["data"]["conflicts"][0]["later_passage_id"])
         page.locator("#analysis-summary").screenshot(path=str(args.evidence_dir / "conflicting-revenue.png"))
+        status, document, _ = run("supply-document")
+        check("supplier review receives the admitted authored document", status == 200
+              and select("supply-claims")["document_ids"] == [document["data"]["document_id"]])
+        status, response, summary = run("supply-claims")
+        claims = response["data"]
+        check("supplier wording conflict includes original evidence ranges", status == 200
+              and claims["metrics"]["conflicting_pairs"] == 1 and claims["metrics"]["matched_claims"] == 3
+              and "CONFLICTING" in summary and "POSSIBLE" in summary and "bytes [" in summary
+              and not claims["trading_approved"])
+        page.locator("#analysis-summary").screenshot(path=str(args.evidence_dir / "supply-claims.png"))
+        status, reviewed, _ = run("record-replay")
+        check("saved supplier declarations replay their original evidence", status == 200
+              and reviewed["data"]["record_id"] == claims["record_id"] and reviewed["data"]["rows"] == claims["rows"])
         for theme in ("dark", "light"):
             page.evaluate("theme=>document.documentElement.dataset.theme=theme", arg=theme)
             if args.axe:

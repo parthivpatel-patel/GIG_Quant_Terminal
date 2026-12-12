@@ -261,7 +261,7 @@ class FundedLifecycleWorkspace:
         with OfflineOMS(path) as oms, oms._transaction():
             self.book._schema(oms)
             lifecycle_schema(oms)
-            clock = self.book._config(oms, "clock")
+            clock = self.book.effective_clock(oms)
             if clock is not None and _stamp(clock) > at:
                 raise ValueError("lifecycle clock cannot move backward")
             action_hash = None

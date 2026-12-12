@@ -46,6 +46,35 @@ class FundedLossScreenTests(unittest.TestCase):
                 self.assertIsNone(data["breach_probability"])
                 self.assertEqual(reply["provenance"]["source_identity"], report_id)
 
+    def test_reverse_stress_prices_working_costs_at_zero_and_first_grid_crossing(self):
+        report_id = self.save()
+        query = {"report_id": report_id, "loss_target_usd": 25, "reverse_stress": {"scenario": "down", "steps": 10}}
+        result = self.risk.screen_losses(query).to_dict()
+        path = result["data"]["reverse_stress"]
+        self.assertEqual(len(path["points"]), 11)
+        for i, point in enumerate(path["points"]):
+            self.assertAlmostEqual(point["current_loss_usd"], 5*i)
+            self.assertAlmostEqual(point["working_loss_usd"], 5+7*i)
+        self.assertEqual(path["first_held_fraction"], .5)
+        self.assertEqual(path["first_working_fraction"], .3)
+        self.assertEqual(path["between_grid_points"], "UNKNOWN")
+        self.assertIsNone(path["breach_probability"])
+        self.assertEqual(FundedRiskWorkspace(self.base).screen_losses(query).to_dict(), result)
+        smaller = self.risk.screen_losses({**query, "loss_target_usd": 5}).to_dict()["data"]
+        self.assertEqual(smaller["reverse_stress"]["first_working_fraction"], 0)
+        larger = self.risk.screen_losses({**query, "loss_target_usd": 76}).to_dict()["data"]
+        self.assertIsNone(larger["reverse_stress"]["first_working_fraction"])
+        with OfflineOMS(self.base / "funded-account/oms.sqlite") as oms:
+            self.assertFalse(oms.kill_switch)
+            self.assertEqual(oms.connection.execute("SELECT count(*) FROM funded_risk_reports").fetchone()[0], 1)
+
+    def test_reverse_stress_refuses_unregistered_or_unbounded_paths(self):
+        report_id = self.save()
+        for spec in (None, {}, {"scenario": "invented", "steps": 5},
+                     *({"scenario": "down", "steps": n} for n in (True, 1, 2.5, 25))):
+            with self.subTest(spec=spec), self.assertRaises(ValueError):
+                self.risk.screen_losses({"report_id": report_id, "loss_target_usd": 1, "reverse_stress": spec})
+
     def test_breached_risk_report_remains_readable_and_kill_stays_engaged(self):
         self.request["limits"]["max_scenario_loss"] = 49
         report_id = self.save()

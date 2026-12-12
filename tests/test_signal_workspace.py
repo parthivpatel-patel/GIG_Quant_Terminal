@@ -21,9 +21,9 @@ from gig.service.signal_workspace import SignalWorkspace, score_runs
 from test_persisted_flow_http import allocation_request, seed_flow
 
 
-def scoring_fixture():
+def scoring_fixture(periods=10):
     """Reference values for the scoring formula, not fitted-model evidence."""
-    times = pd.date_range("2026-01-01T00:00:00Z", periods=10)
+    times = pd.date_range("2026-01-01T00:00:00Z", periods=periods)
     rows, labels = [], []
     for stamp in times:
         for i, symbol in enumerate(("A", "B", "C")):
@@ -71,6 +71,38 @@ class SignalScoringReferenceTests(unittest.TestCase):
         self.assertTrue(all(r["unavailable_budget_gates"] == ["min_ic_tstat"] for r in unscored["diagnostics"]))
         with self.assertRaisesRegex(ValueError, "one nominated run"):
             score_runs([*runs, {**other, "model": runs[0]["model"]}], dataset, {**request, **policy})
+
+    def test_declared_family_is_not_reduced_after_model_selection(self):
+        runs, dataset, request = scoring_fixture(21)
+        # Twenty known ICs (+1 for 17 dates, -1 for three), HAC lag 2, t(19).
+        for row in runs[0]["rows"][51:60]:
+            row["prediction"] *= -1
+        other = deepcopy(runs[0])
+        other.update(model="other", run_id="other")
+        runs.append(other)
+        request["run_ids"].append("other")
+        control = {"declared_trials": 2, "family_alpha_bps": 500}
+        request["model_budget"] = {"max_model_weight_bps": 6000, "min_active_models": 2, "multiple_testing": control}
+        result = score_runs(runs, dataset, request)
+        self.assertTrue(result["usable_for_portfolio"])
+        for model in result["diagnostics"]:
+            self.assertAlmostEqual(model["trial_control"]["adjusted_pvalue"], .01365650607932167, places=12)
+            self.assertEqual(model["adaptive_weight"], .5)
+        control["declared_trials"] = 8
+        result = score_runs(runs, dataset, request)
+        self.assertEqual(result["rows"], [])
+        for model in result["diagnostics"]:
+            self.assertAlmostEqual(model["trial_control"]["adjusted_pvalue"], .05462602431728669, places=12)
+            self.assertGreater(model["trial_control"]["pre_screen_weight"], 0)
+            self.assertEqual(model["trial_control"]["state"], "REJECT")
+        for row in runs[1]["rows"][51:60]:
+            row["prediction"] *= -1
+        result = score_runs(runs, dataset, request)
+        self.assertEqual(result["diagnostics"][1]["trial_control"]["reason"], "UNIDENTIFIED_STANDARD_ERROR")
+        self.assertEqual(result["diagnostics"][0]["trial_control"]["state"], "REJECT")
+        request["lookback"] = 19
+        self.assertEqual(score_runs(runs, dataset, request)["diagnostics"][0]["trial_control"]["reason"],
+                         "INSUFFICIENT_DATES")
 
     def test_positive_ic_reference_and_unknown_calibration(self):
         runs, dataset, request = scoring_fixture()
@@ -269,6 +301,18 @@ class SignalWorkspaceTests(unittest.TestCase):
             self.assertTrue(all(abs(r["adaptive_weight"] - .5) < 1e-12 for r in saved["diagnostics"]))
         else:
             self.assertEqual(saved["rows"], [])
+        control = {"declared_trials": 8, "family_alpha_bps": 500}
+        trials = {**request, "model_budget": {**request["model_budget"], "multiple_testing": control}}
+        adjusted = self.signals.run(trials).to_dict()["data"]
+        self.assertNotEqual(adjusted["signal_id"], saved["signal_id"])
+        self.assertEqual(SignalWorkspace(self.base).replay({"signal_id": adjusted["signal_id"]}).to_dict()["data"], adjusted)
+        self.assertFalse(adjusted["usable_for_portfolio"])
+        self.assertEqual(ResearchScreenWorkspace(self.base).discover(trials).to_dict()["state"], "UNKNOWN")
+        for key, invalid in (("declared_trials", 1), ("declared_trials", True), ("declared_trials", 10001),
+                             ("family_alpha_bps", 1001), ("family_alpha_bps", 0), ("other", 1)):
+            with self.subTest(key=key, invalid=invalid), self.assertRaises(ValueError):
+                self.signals.run({**trials, "model_budget": {
+                    **trials["model_budget"], "multiple_testing": {**control, key: invalid}}})
         infeasible = {**request, "model_budget": {"max_model_weight_bps": 4000, "min_active_models": 2}}
         blocked = ResearchScreenWorkspace(self.base).discover(infeasible).to_dict()
         self.assertEqual(blocked["state"], "UNKNOWN")
