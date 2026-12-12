@@ -577,6 +577,15 @@ class ResearchScreenWorkspace:
                                   error=public_error("DATA_UNAVAILABLE"))
         return self._contract(document)
 
+    @staticmethod
+    def _run_id_list(raw: Any, limit: int) -> list[str]:
+        if not isinstance(raw, list) or not 1 <= len(raw) <= limit:
+            raise ValueError("invalid options run count")
+        ids = [sha256(item) for item in raw]
+        if len(set(ids)) != len(ids):
+            raise ValueError("distinct options run identities required")
+        return ids
+
     def _option_inputs(self, fields: dict[str, Any], ids: list[str]):
         screen = self.load(fields["screen_id"])
         workspace = OptionsWorkspace(self.base_dir)
@@ -613,10 +622,29 @@ class ResearchScreenWorkspace:
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-screen",
                                   classification="UNAVAILABLE", scope="workspace.research-screen.options",
                                   error=public_error("DATA_UNAVAILABLE"))
+        body = self._link_body(screen, options, decision)
+        identity = _hash(body)
+        document = {**body, "link_id": identity}
+        self._persist_artifact("options-links", "link_id", document)
+        return Contract.admit(
+            State.AVAILABLE,
+            {**document, "title": "Unapproved equity/options research link"},
+            source=document["source"],
+            classification="MODEL_ESTIMATE",
+            as_of=document["as_of"],
+            scope="workspace.research-screen.options",
+            source_identity=document["dataset_id"],
+            model_identity=identity,
+            model_version=OPTIONS_LINK,
+            evidence_state="HASH_VERIFIED_RESEARCH_SCREEN_OPTIONS_LINK",
+            readiness="RESEARCH_ONLY",
+        )
+
+    def _link_body(self, screen, options, decision) -> dict[str, Any]:
         underlying = options["underlying_id"]
         linked = self._option_context(screen, options, decision)
         quotes = options.get("metrics", {}).get("admitted_quotes", 0)
-        body = {
+        return {
             "schema_version": OPTIONS_LINK,
             "as_of": decision.isoformat(),
             "option_evidence": linked,
@@ -643,25 +671,15 @@ class ResearchScreenWorkspace:
             "metrics": {"trading_approved": False, "option_candidate": linked["option_candidate"],
                         "admitted_option_quotes": quotes},
         }
-        identity = _hash(body)
-        document = {**body, "link_id": identity}
-        self._persist_artifact("options-links", "link_id", document)
-        return Contract.admit(
-            State.AVAILABLE,
-            {**document, "title": "Unapproved equity/options research link"},
-            source=document["source"],
-            classification="MODEL_ESTIMATE",
-            as_of=document["as_of"],
-            scope="workspace.research-screen.options",
-            source_identity=document["dataset_id"],
-            model_identity=identity,
-            model_version=OPTIONS_LINK,
-            evidence_state="HASH_VERIFIED_RESEARCH_SCREEN_OPTIONS_LINK",
-            readiness="RESEARCH_ONLY",
-        )
 
     def load_options_link(self, link_id: str) -> dict[str, Any]:
-        return self._load_artifact("options-links", "link_id", link_id, OPTIONS_LINK)
+        document = self._load_artifact("options-links", "link_id", link_id, OPTIONS_LINK)
+        fields = {"screen_id": document["screen_id"], "decision_at": document["as_of"]}
+        ids = [document["options_run_id"]]
+        screen, (options,), decision = self._option_inputs(fields, ids)
+        if _hash(self._link_body(screen, options, decision)) != link_id:
+            raise ValueError("option link differs from pinned screen and option runs")
+        return document
 
     def replay_options_link(self, payload: dict[str, Any]) -> Contract:
         _fields(payload, {"link_id"}, {"link_id"})
@@ -689,15 +707,32 @@ class ResearchScreenWorkspace:
     def scan_options(self, payload: dict[str, Any]) -> Contract:
         """Scan multiple saved options runs against one equity research screen."""
         fields = _fields(payload, {"decision_at", "screen_id", "options_run_ids"}, {"screen_id", "options_run_ids"})
-        ids = fields["options_run_ids"]
-        if not isinstance(ids, list) or not 1 <= len(ids) <= 32 or len(set(ids)) != len(ids):
-            raise ValueError("options scan requires one to thirty-two distinct options run identities")
+        ids = self._run_id_list(fields["options_run_ids"], 32)
         try:
             screen, runs, decision = self._option_inputs(fields, ids)
         except FileNotFoundError:
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-screen",
                                   classification="UNAVAILABLE", scope="workspace.research-screen.options",
                                   error=public_error("DATA_UNAVAILABLE"))
+        body = self._scan_body(screen, runs, decision, ids)
+        identity = _hash(body)
+        document = {**body, "scan_id": identity}
+        self._persist_artifact("options-scans", "scan_id", document)
+        return Contract.admit(
+            State.AVAILABLE,
+            {**document, "title": "Unapproved equity/options research opportunity scan"},
+            source=document["source"],
+            classification="MODEL_ESTIMATE",
+            as_of=document["as_of"],
+            scope="workspace.research-screen.options",
+            source_identity=document["dataset_id"],
+            model_identity=identity,
+            model_version=OPTIONS_SCAN,
+            evidence_state="HASH_VERIFIED_RESEARCH_SCREEN_OPTIONS_SCAN",
+            readiness="RESEARCH_ONLY",
+        )
+
+    def _scan_body(self, screen, runs, decision, ids) -> dict[str, Any]:
         rows: list[dict[str, Any]] = []
         for options in runs:
             linked = self._option_context(screen, options, decision)
@@ -747,7 +782,7 @@ class ResearchScreenWorkspace:
                 row["underlying_id"],
             ),
         )
-        body = {
+        return {
             "schema_version": OPTIONS_SCAN,
             "as_of": decision.isoformat(),
             "screen_as_of": screen["as_of"],
@@ -777,25 +812,15 @@ class ResearchScreenWorkspace:
                 "trading_approved": False,
             },
         }
-        identity = _hash(body)
-        document = {**body, "scan_id": identity}
-        self._persist_artifact("options-scans", "scan_id", document)
-        return Contract.admit(
-            State.AVAILABLE,
-            {**document, "title": "Unapproved equity/options research opportunity scan"},
-            source=document["source"],
-            classification="MODEL_ESTIMATE",
-            as_of=document["as_of"],
-            scope="workspace.research-screen.options",
-            source_identity=document["dataset_id"],
-            model_identity=identity,
-            model_version=OPTIONS_SCAN,
-            evidence_state="HASH_VERIFIED_RESEARCH_SCREEN_OPTIONS_SCAN",
-            readiness="RESEARCH_ONLY",
-        )
 
     def load_options_scan(self, scan_id: str) -> dict[str, Any]:
-        return self._load_artifact("options-scans", "scan_id", scan_id, OPTIONS_SCAN)
+        document = self._load_artifact("options-scans", "scan_id", scan_id, OPTIONS_SCAN)
+        fields = {"screen_id": document["screen_id"], "decision_at": document["as_of"]}
+        ids = self._run_id_list(document["options_run_ids"], 32)
+        screen, runs, decision = self._option_inputs(fields, ids)
+        if _hash(self._scan_body(screen, runs, decision, ids)) != scan_id:
+            raise ValueError("option scan differs from pinned screen and option runs")
+        return document
 
     def replay_options_scan(self, payload: dict[str, Any]) -> Contract:
         _fields(payload, {"scan_id"}, {"scan_id"})
@@ -828,9 +853,7 @@ class ResearchScreenWorkspace:
         """
         fields = _fields(payload, {"decision_at", "screen_id", "options_run_ids", "width_strikes"},
                          {"screen_id", "options_run_ids"})
-        ids = fields["options_run_ids"]
-        if not isinstance(ids, list) or not 1 <= len(ids) <= 16 or len(set(ids)) != len(ids):
-            raise ValueError("structure discovery requires one to sixteen distinct options run identities")
+        ids = self._run_id_list(fields["options_run_ids"], 16)
         width = integer(fields.get("width_strikes", 1), "width_strikes", 1, 5)
         try:
             screen, runs, decision = self._option_inputs(fields, ids)
@@ -989,7 +1012,7 @@ class ResearchScreenWorkspace:
         document = self._load_artifact("options-structures", "structures_id", source_id, OPTIONS_STRUCTURES)
         if "basket" in document:
             raise ValueError("select an original vertical discovery for allocation")
-        ids = document["options_run_ids"]
+        ids = self._run_id_list(document["options_run_ids"], 16)
         screen, runs, clock = self._option_inputs({"screen_id": document["screen_id"], "decision_at": document["as_of"]}, ids)
         body = self._structure_body(screen, runs, clock, document["request"]["width_strikes"], ids)
         if _hash(body) != source_id:
