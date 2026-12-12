@@ -131,6 +131,46 @@ class DividendReceivableTests(unittest.TestCase):
                             if e["kind"] in {"CASH_DIVIDEND", "DIVIDEND_ACCRUAL"}]
             self.assertEqual(group["dividend_event_ids"], expected_ids)
 
+    def test_translation_pairs_cash_and_earnings_without_double_counting(self):
+        from fractions import Fraction
+
+        from gig.service.observed_workspace import ObservedWorkspace
+
+        def exact(item):
+            return Fraction(int(item["numerator"]), int(item["denominator"]))
+
+        opening = self.book.run({"operation": "state", "now": NOW.isoformat()}).to_dict()["data"]
+        accrued = self.mark("9", EX)
+        self.mark("9", PAY)
+        self.apply(self.identity, PAY)
+        paid = self.mark("9", PAY)
+        later = PAY+timedelta(days=1)
+        correction = self.admit(action(revision=2, amount="0", known=later, status="CANCELLED"), later)
+        self.apply(correction, later)
+        cancelled = self.mark("9", later)
+        csv = "Date,USD,GBP\n" + "".join(f"{at.date()},1.3,0.7\n" for at in (NOW, EX, PAY, later))
+        ref = ObservedWorkspace(self.base).run({"operation": "admit", "provider": "ECB_REFERENCE_FX",
+            "currencies": ["USD", "GBP"], "start": str(NOW.date()), "end": str(later.date()),
+            "acquired_at": later.isoformat(), "csv_text": csv}).to_dict()["data"]
+        for start, end, income, cash, accrual, mark in (
+                (opening, accrued, 10, 0, 10, -10), (accrued, paid, 0, 10, -10, 0),
+                (paid, cancelled, -10, -10, 0, 0)):
+            request = {"operation": "period-translation", "group_by": "UNDERLYING", "currency": "GBP",
+                       "reference_id": ref["snapshot_id"], "now": later.isoformat(),
+                       "opening_snapshot_id": start["snapshot_id"], "closing_snapshot_id": end["snapshot_id"]}
+            report = self.book.run(request).to_dict()
+            self.assertEqual(report, FundedWorkspace(self.base).run(request).to_dict())
+            bridge = report["data"]["closing_rate_bridge"]
+            group, = bridge["earnings_by_underlying"]
+            self.assertEqual(group["underlying_id"], "A")
+            self.assertEqual(exact(group["dividend_income_change"]), Fraction(7*income, 13))
+            self.assertEqual(group["net_pnl_change"], report["data"]["usd_change_at_closing_rate"])
+            moves = bridge["balance_movements"]
+            self.assertEqual(exact(moves["cash_change"]), Fraction(7*cash, 13))
+            self.assertEqual(exact(moves["dividend_receivable_change"]), Fraction(7*accrual, 13))
+            self.assertEqual(exact(moves["market_value_change"]), Fraction(7*mark, 13))
+            self.assertEqual(sum(map(exact, moves.values())), exact(group["net_pnl_change"]))
+
     def test_paid_cancellation_claws_back_cash_once_without_negative_receivables(self):
         self.mark("9", EX)
         self.mark("9", PAY)

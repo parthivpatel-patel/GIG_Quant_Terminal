@@ -1072,7 +1072,7 @@
   examples["workspace-funded-fx-rates"] = { operation: "admit", provider: "ECB_REFERENCE_FX", currencies: ["USD", "GBP"],
     start: "2026-11-02", end: "2026-12-02", acquired_at: "2026-12-02T18:00:00Z",
     csv_text: "Date,USD,GBP\n2026-11-02,1.25,0.70\n2026-12-02,1.00,0.80\n" };
-  examples["workspace-funded-translation"] = { operation: "period-translation", now: "2026-12-02T18:00:00Z", currency: "GBP",
+  examples["workspace-funded-translation"] = { operation: "period-translation", group_by: "UNDERLYING", now: "2026-12-02T18:00:00Z", currency: "GBP",
     reference_id: "0".repeat(64), opening_snapshot_id: "0".repeat(64), closing_snapshot_id: "0".repeat(64) };
   examples["workspace-funded-period"] = { operation: "period-attribution", group_by: "UNDERLYING", now: fundedNow, opening_snapshot_id: "0".repeat(64), closing_snapshot_id: "0".repeat(64) };
   examples["workspace-funded-replay"] = { operation: "replay", now: fundedNow, snapshot_id: "0".repeat(64) };
@@ -2058,6 +2058,20 @@
         ["Change" + unit, data.change_translated.display], ["USD P&L at closing rate" + unit, data.usd_change_at_closing_rate.display],
         ["Currency effect" + unit, data.currency_effect_on_opening.display], ["Reference vintage", data.reference_classification + " · " + data.reference_acquired_at],
         ["Reference source", data.attribution], ["Reporting limits", data.scope]);
+      const bridge = data.closing_rate_bridge;
+      if (bridge) {
+        const moves = bridge.balance_movements;
+        entries.push(["Closing-rate reconciliation", bridge.basis], ["Cash movement" + unit, moves.cash_change.display],
+          ["Market value movement" + unit, moves.market_value_change.display],
+          ["Receivable movement" + unit, moves.dividend_receivable_change.display]);
+        for (const g of bridge.earnings_by_underlying.slice(0, 64)) {
+          entries.push([g.underlying_id + " net P&L" + unit, g.net_pnl_change.display],
+            [g.underlying_id + " at close", "Realized " + g.realized_gross_change.display +
+              " · unrealized " + g.unrealized_change.display + " · dividends " + g.dividend_income_change.display +
+              " · fees " + g.fees_incurred.display]);
+        }
+        if (bridge.earnings_by_underlying.length > 64) entries.push(["Coverage", "First 64 underlyings shown. All rows in JSON."]);
+      }
     }
     if (data.period_id && Array.isArray(data.rows)) {
       entries.push(["Opening NAV (USD)", data.opening_nav], ["Closing NAV (USD)", data.closing_nav],
