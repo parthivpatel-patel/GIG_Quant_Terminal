@@ -1303,6 +1303,7 @@
     if (["workspace-funded-risk", "workspace-funded-factor-risk"].includes(kind) && workflowReferences.options_run_id) example.options_run_ids = [workflowReferences.options_run_id];
     if (["workspace-funded-risk-replay", "workspace-funded-loss-screen", "workspace-funded-delta-lots", "workspace-funded-delta-bands"].includes(kind) && workflowReferences.funded_risk_id) example.report_id = workflowReferences.funded_risk_id;
     if (kind === "workspace-research-prepare" && workflowReferences.allocation_id) example.allocation_id = workflowReferences.allocation_id;
+    if (kind === "workspace-offline-dispatch" && workflowReferences.prepared_allocation_id) example.allocation_id = workflowReferences.prepared_allocation_id;
     if (kind === "workspace-offline-fill" && workflowReferences.prepared_client_ids.length) example.client_id = workflowReferences.prepared_client_ids[0];
     $("analytics-input").value = JSON.stringify(example, null, 2);
     $("run-analysis").textContent = workspaceActions[kind] ? (kind === "workspace-simulate" ? "Run offline simulation" : kind === "workspace-research" ? "Run and save research" : "Admit and save locally") : "Run local calculation";
@@ -1334,7 +1335,7 @@
     if (kind === "workspace-research-allocate") $("run-analysis").textContent = "Construct offline targets";
     if (kind === "workspace-research-prepare") $("run-analysis").textContent = "Prepare offline target intents";
     if (kind === "workspace-portfolio-accounting") $("run-analysis").textContent = "Reconcile simulated account";
-    if (kind === "workspace-offline-dispatch") $("run-analysis").textContent = "Acknowledge in offline counterparty";
+    if (kind === "workspace-offline-dispatch") $("run-analysis").textContent = example.allocation_id ? "Dispatch this allocation offline" : "Dispatch all ready offline intents";
     if (kind === "workspace-offline-fill") $("run-analysis").textContent = "Apply explicit simulated fill";
     if (kind === "workspace-schedule-twap") $("run-analysis").textContent = "Save offline TWAP schedule";
     if (kind === "workspace-advance-clock") $("run-analysis").textContent = "Advance explicit simulation clock";
@@ -1501,7 +1502,7 @@
       "workspace-research-allocate": "Construct modeled offline targets from saved research scores, admitted marks and explicit limits. Worst-case asynchronous fills must fit the policy. This does not prepare, dispatch or fill an order.",
       "workspace-research-prepare": "Prepare durable intents for the selected allocation in the offline OMS. Preparation does not acknowledge or fill them. No broker connection, paper order or live order is available.",
       "workspace-portfolio-accounting": "Reconcile actual stored SIMULATED fills, exact cash and positions against explicitly supplied marks. Missing/stale values remain explicit. Risk estimates and simulated NAV are not broker-observed account values.",
-      "workspace-offline-dispatch": "Send durable intents only to the local SYNTHETIC counterparty. An acknowledgement is not a fill. No network, account or broker order is involved.",
+      "workspace-offline-dispatch": "A prepared allocation pins its own submissions. Omitting allocation_id dispatches all ready offline intents, including queued cancellations. Local SYNTHETIC counterparty only. Acknowledgement creates no fill.",
       "workspace-offline-fill": "Record one explicitly requested SIMULATED partial fill. Check the selected client ID, price, quantity and fee before submission. No broker activity occurs.",
       "workspace-schedule-twap": "Persist an exact offline TWAP plan under an explicit simulation clock. Scheduling never dispatches or fills a child order.",
       "workspace-advance-clock": "Advance the durable offline clock with explicitly fresh reference marks. Due children become idempotent intents; this does not dispatch or fill them. Backward time and stale marks are rejected."
@@ -1674,7 +1675,10 @@
         }
         rememberExperiment(action, result);
         if (action === "research-allocate" && identity(result.data.allocation_id)) { workflowReferences.allocation_id = result.data.allocation_id; workflowReferences.prepared_client_ids = []; }
-        if (action === "research-prepare" && Array.isArray(result.data.prepared_client_ids)) workflowReferences.prepared_client_ids = result.data.prepared_client_ids.filter(value => typeof value === "string" && value.length <= 128);
+        if (action === "research-prepare" && Array.isArray(result.data.prepared_client_ids)) {
+          workflowReferences.prepared_client_ids = result.data.prepared_client_ids.filter(value => typeof value === "string" && value.length <= 128);
+          if (identity(result.data.allocation_id)) workflowReferences.prepared_allocation_id = result.data.allocation_id;
+        }
         if (action === "depth" && typeof result.data.instrument_id === "string") $("depth-instrument").value = result.data.instrument_id;
         $("workflow-identities").textContent = ["calculator_record_id", "calculator_covariance_id", "financial_investigation_id", "financial_snapshot_id", "financial_passage_id", "financial_verification_id", "financial_document_id", "financial_base_document_id", "financial_record_id", "financial_watch_id", "equity_snapshot_id", "dataset_id", "run_id", "pair_run_id", "options_snapshot_id", "options_run_id", "signal_id", "screen_id", "link_id", "scan_id", "basis_structures_id", "structures_id", "strategy_id", "schedule_id", "allocation_id", "checkpoint_id", "overlay_id", "funded_snapshot_id", "funded_risk_id", "economic_report_id", "microstructure_snapshot_id", "route_report_id", "microstructure_report_id", "lifecycle_action_hash", "statement_hash", "statement_report_id", "observed_snapshot_id", "observed_report_id", "observed_evaluation_id"].map(key => `${human(key)}: ${workflowReferences[key] || "No successful result selected"}`).join("\n");
       }
@@ -2005,6 +2009,12 @@
       entries.push(["Periods per year", data.request.annualization], ["Input volatility", data.metrics.input_ex_ante_vol],
         ["Proposed volatility", data.metrics.proposed_ex_ante_vol], ["Gross scale", data.request.shrink_scale],
         ["Risk scope", "Pre-rounding proposal. Uniform scaling preserves systematic variance share."]);
+    }
+    if (data.operation_result?.scope === "ALLOCATION_SUBMISSIONS_ONLY") {
+      const receipt = data.operation_result;
+      entries.push(["Dispatch scope", "One simulated allocation"], ["Allocation", receipt.allocation_id],
+        ["Prepared clients", receipt.prepared_clients], ["Sent this run", receipt.sent],
+        ["Ambiguous", receipt.ambiguous], ["Event errors", receipt.event_errors]);
     }
     if (data.version === "usd-period-translation-v1") {
       const unit = " (" + data.currency + ")";

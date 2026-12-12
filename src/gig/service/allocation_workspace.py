@@ -391,6 +391,50 @@ class ResearchAllocationWorkspace:
             connection.execute("INSERT OR IGNORE INTO allocations VALUES(?,?)", (identity, at.isoformat()))
         return contract
 
+    def _eligible(self, document, at):
+        decision, maximum = _age(at, document["request"]["max_age_seconds"])
+        if (maximum is None or decision < aware_timestamp(document["as_of"])
+                or not _fresh_at(decision, document["score_as_of"], maximum)
+                or any(not _fresh_at(decision, mark["as_of"], maximum) for mark in document["marks"].values())):
+            return False
+        if document.get("source_kind") == "screen_id":
+            from gig.service.research_screen import ResearchScreenWorkspace
+            screen = ResearchScreenWorkspace(self.base_dir).load(document["research_source_identity"])
+            return _screen_allowed(self.base_dir, screen, decision, document["request"].get("size_id"))
+        return True
+
+    def dispatch_clients(self, oms: OfflineOMS, identity: str, at) -> list[str]:
+        """Resolve an immutable allocation against its committed OMS receipt."""
+        document = self.load(identity)
+        if not self._eligible(document, at):
+            raise ValueError("prepared allocation is no longer eligible")
+        if not oms.connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='allocation_preparations'"
+        ).fetchone():
+            raise ValueError("allocation preparation receipt required")
+        receipt = oms.connection.execute(
+            "SELECT wire FROM allocation_preparations WHERE identity=?", (identity,)
+        ).fetchone()
+        if not receipt:
+            raise ValueError("allocation preparation receipt required")
+        saved = Contract(bytes(receipt[0])).to_dict()
+        data = saved.get("data") or {}
+        expected = [f"allocation:{identity}:{i}" for i in range(len(document["rows"]))]
+        if (saved["state"] != "AVAILABLE" or data.get("allocation_id") != identity
+                or data.get("prepared_client_ids") != expected or data.get("rows") != document["rows"]
+                or data.get("broker_connected") is not False or data.get("trading_approved") is not False
+                or aware_timestamp(saved["provenance"]["as_of"]) > aware_timestamp(at)):
+            raise ValueError("allocation preparation receipt mismatch")
+        for client, row in zip(expected, document["rows"], strict=True):
+            order = oms.order(client)
+            if (order["symbol"] != row["instrument_id"] or order["side"] != row["side"]
+                    or order["limit_price"] is not None or Decimal(order["quantity"]) != Decimal(row["quantity"])
+                    or Decimal(order["risk"]["reference_price"]) != Decimal(row["reference_price"])
+                    or aware_timestamp(order["risk"]["price_asof"]) != aware_timestamp(row["price_asof"])
+                    or Decimal(order["risk"]["max_position_quantity"]) != Decimal(row["max_position_quantity"])):
+                raise ValueError("prepared order differs from the saved allocation")
+        return expected
+
     @_exact
     def prepare(self, payload: dict[str, Any]) -> Contract:
         _fields(payload, {"allocation_id", "now"}, {"allocation_id", "now"})
@@ -408,15 +452,8 @@ class ResearchAllocationWorkspace:
                     return Contract(bytes(prior[0]))
                 # A replay returns the original receipt above. New intents
                 # must still satisfy the saved freshness policy at dispatch.
-                decision, maximum = _age(at, document["request"]["max_age_seconds"])
-                if (maximum is None or not _fresh_at(decision, document["score_as_of"], maximum)
-                        or any(not _fresh_at(decision, mark["as_of"], maximum) for mark in document["marks"].values())):
+                if not self._eligible(document, at):
                     return self._contract(None, at.isoformat(), state=State.UNAVAILABLE)
-                if document.get("source_kind") == "screen_id":
-                    from gig.service.research_screen import ResearchScreenWorkspace
-                    screen = ResearchScreenWorkspace(self.base_dir).load(document["research_source_identity"])
-                    if not _screen_allowed(self.base_dir, screen, decision, document["request"].get("size_id")):
-                        return self._contract(None, at.isoformat(), state=State.UNAVAILABLE)
                 DurableTWAPScheduler(oms, outbox, create=False).ensure_not_before(at)
                 if oms.kill_switch:
                     raise ValueError("offline kill switch is engaged")

@@ -207,7 +207,14 @@ class ResearchStrategyWorkspace:
         prep = prepared["data"]
         fills: list[dict[str, Any]] = []
         if fill and prep["rows"]:
-            self.execution.run({"operation": "dispatch", "now": fields["now"]})
+            dispatched = self.execution.run({"operation": "dispatch", "now": fields["now"],
+                                             "allocation_id": plan["allocation_id"]}).to_dict()
+            evidence = dispatched.get("data") or {}
+            acknowledged = {row["client_id"] for row in evidence.get("rows", [])
+                            if row["state"] == "ACKNOWLEDGED"}
+            if (dispatched["state"] != State.AVAILABLE.value or evidence.get("metrics", {}).get("kill_switch")
+                    or not set(prep["prepared_client_ids"]) <= acknowledged):
+                raise ValueError("offline allocation lacks complete acknowledgement")
             for client, row in zip(prep["prepared_client_ids"], prep["rows"], strict=True):
                 filled = self.execution.run({
                     "operation": "fill", "client_id": client, "quantity": row["quantity"],
@@ -218,7 +225,10 @@ class ResearchStrategyWorkspace:
                 fills.append({"client_id": client, "instrument_id": row["instrument_id"],
                               "side": row["side"], "quantity": row["quantity"],
                               "price": row["reference_price"]})
-            self.execution.run({"operation": "reconcile", "now": fields["now"]})
+            reconciled = self.execution.run({"operation": "reconcile", "now": fields["now"]}).to_dict()
+            if (reconciled["state"] != State.AVAILABLE.value
+                    or not reconciled["data"]["operation_result"]["positions"]["matched"]):
+                raise ValueError("offline simulation requires reconciled positions")
         body = {
             "schema_version": IMPLEMENTATION,
             "as_of": aware_timestamp(fields["now"]).isoformat(),

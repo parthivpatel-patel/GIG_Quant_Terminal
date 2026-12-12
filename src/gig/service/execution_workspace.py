@@ -113,7 +113,7 @@ class ExecutionWorkspace:
         controls = {"disconnected", "fault", "reject_next", "queries_unknown"}
         shapes = {
             "prepare": (order_fields, required_order),
-            "dispatch": (controls | {"limit"}, set()),
+            "dispatch": (controls | {"limit", "allocation_id"}, set()),
             "event": ({"event"}, {"event"}),
             "fill": ({"client_id", "quantity", "price", "fee"}, {"client_id", "quantity", "price"}),
             "cancel": ({"client_id"}, {"client_id"}),
@@ -143,6 +143,8 @@ class ExecutionWorkspace:
             raise OrderError("unsupported or missing execution fields")
         if "client_id" in values:
             _text(values["client_id"], "client_id")
+        if op in {"prepare", "schedule-twap"} and values["client_id"].startswith("allocation:"):
+            raise OrderError("reserved allocation client identifier")
         if op == "prepare":
             _text(values["symbol"], "symbol")
             if not isinstance(values["side"], str) or values["side"] not in {"buy", "sell"}:
@@ -213,7 +215,28 @@ class ExecutionWorkspace:
                         raise OrderError("offline workspace supports at most 100 retained orders")
                     result = outbox.admit_order(**values, now=at)
                 elif op == "dispatch":
-                    result = outbox.dispatch(adapter, now=at, **values)
+                    from gig.service.allocation_workspace import ResearchAllocationWorkspace
+                    allocations = ResearchAllocationWorkspace(self.base_dir.parent)
+                    clients = None
+                    scoped_id = values.get("allocation_id")
+                    if "allocation_id" in values:
+                        clients = allocations.dispatch_clients(oms, values.pop("allocation_id"), at)
+
+                    def authorize_submission(order):
+                        client = order["client_id"]
+                        if client.startswith("allocation:"):
+                            # Recheck each claim under the outbox write lock,
+                            # including legacy unfiltered dispatch requests.
+                            identity = client.split(":", 2)[1]
+                            if client not in allocations.dispatch_clients(oms, identity, at):
+                                raise OrderError("unknown allocation client")
+
+                    result = outbox.dispatch(adapter, now=at, submit_clients=clients,
+                                             validate_submission=authorize_submission,
+                                             validate_claim=lambda: scheduler.ensure_not_before(at), **values)
+                    if clients is not None:
+                        result.update(allocation_id=scoped_id, prepared_clients=len(clients),
+                                      scope="ALLOCATION_SUBMISSIONS_ONLY")
                 elif op == "event":
                     result = outbox.ingest_event(values["event"], received_at=at)
                 elif op == "fill":

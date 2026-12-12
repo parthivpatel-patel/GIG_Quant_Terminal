@@ -18,6 +18,7 @@ from gig.execution.oms import TERMINAL, OfflineOMS, OrderError, _decimal, _exact
 from gig.timestamps import aware_timestamp
 
 MAX_EVENTS = 1000
+MAX_PRICE_AGE_SECONDS = 60
 
 
 def _canonical(value: Any) -> str:
@@ -150,6 +151,7 @@ class ExecutionOutbox:
                 price_asof=price_asof,
                 max_notional=max_notional,
                 max_position_quantity=max_position_quantity,
+                max_age_seconds=MAX_PRICE_AGE_SECONDS,
                 now=at,
             )
             self.oms.reserve_submission(client_id, now=at)
@@ -208,10 +210,32 @@ class ExecutionOutbox:
             )
         return {"state": "CANCEL_PENDING", "cancel_queued": True, "classification": "SIMULATED"}
 
+    @staticmethod
+    def _verified_message(row, order, at):
+        """Reconstruct the approved wire message under the claim lock."""
+        client = order["client_id"]
+        if (row["client_id"] != client or row["identity"] != _digest([client, row["kind"]])
+                or at < datetime.fromisoformat(row["admitted_at"]) or at < datetime.fromisoformat(row["updated_at"])):
+            raise OrderError("transport identity or clock mismatch")
+        if row["kind"] == "SUBMIT":
+            if order["state"] != "SUBMITTING" or order["risk"]["max_age_seconds"] != MAX_PRICE_AGE_SECONDS:
+                raise OrderError("submission requires original reserved risk bounds")
+            expected = {key: order[key] for key in ("client_id", "symbol", "side", "quantity", "limit_price")}
+            expected["risk"] = {key: order["risk"][key] for key in
+                                ("reference_price", "price_asof", "max_notional", "max_position_quantity")}
+        elif row["kind"] == "CANCEL":
+            expected = {"client_id": client, "kind": "CANCEL"}
+        else:
+            raise OrderError("unsupported transport kind")
+        if row["payload"] != _canonical(expected) or row["intent_hash"] != _digest(expected):
+            raise OrderError("transport payload differs from approved order")
+        return expected
+
     def dispatch(
         self, adapter: OfflineExecutionAdapter, *, now: datetime, limit: int = 100,
         validate_submission: Callable[[dict], None] | None = None,
         validate_claim: Callable[[], None] | None = None,
+        submit_clients: list[str] | None = None,
     ) -> dict:
         self._adapter(adapter)
         at = _time(now)
@@ -220,24 +244,35 @@ class ExecutionOutbox:
         sent = 0
         unknown = 0
         event_errors = 0
-        for row in self.db.execute(
-            "SELECT * FROM transport_outbox WHERE state='READY' ORDER BY admitted_at,identity LIMIT ?",
-            (limit,),
-        ).fetchall():
+        query = "SELECT * FROM transport_outbox WHERE state='READY'"
+        params: list[Any] = []
+        if submit_clients is not None:
+            if (not isinstance(submit_clients, list) or not 1 <= len(submit_clients) <= 100
+                    or any(not isinstance(client, str) or not client for client in submit_clients)
+                    or len(set(submit_clients)) != len(submit_clients)):
+                raise OrderError("bounded distinct submission clients required")
+            # Filter before LIMIT. Allocation runs never drain cancellations or
+            # another study's queue, even when new intents arrive after sizing.
+            query += " AND kind='SUBMIT' AND client_id IN (" + ",".join("?" for _ in submit_clients) + ")"
+            params.extend(submit_clients)
+        for row in self.db.execute(query + " ORDER BY admitted_at,identity LIMIT ?", (*params, limit)).fetchall():
             if row["kind"] == "SUBMIT" and self.oms.kill_switch:
                 continue
             with self.oms._transaction():
                 current = self.db.execute(
-                    "SELECT state FROM transport_outbox WHERE identity=?", (row["identity"],)
+                    "SELECT * FROM transport_outbox WHERE identity=?", (row["identity"],)
                 ).fetchone()
-                if current[0] != "READY":
+                if current is None or current["state"] != "READY":
                     continue
+                if dict(current) != dict(row):
+                    raise OrderError("transport intent changed before claim")
+                order = self.oms.order(current["client_id"])
+                message = self._verified_message(current, order, at)
                 # Another writer may advance the caller's clock after preflight.
                 # Fence both submit and cancel under the READY -> SENDING lock.
                 if validate_claim is not None:
                     validate_claim()
                 if row["kind"] == "SUBMIT":
-                    order = self.oms.order(row["client_id"])
                     self.oms._check_submission(order, at)
                     if validate_submission is not None:
                         validate_submission(order)
@@ -248,7 +283,7 @@ class ExecutionOutbox:
             self.hook("after_claim")
             try:
                 response = (
-                    adapter.submit(json.loads(row["payload"]), now=at)
+                    adapter.submit(message, now=at)
                     if row["kind"] == "SUBMIT"
                     else adapter.cancel(row["client_id"], now=at)
                 )
