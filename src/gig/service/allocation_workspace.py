@@ -23,6 +23,7 @@ from gig.execution.scheduler import DurableTWAPScheduler
 from gig.portfolio.construct import dollar_neutral_quantiles
 from gig.research.model_pipeline import integer, sha256
 from gig.risk.analytics import portfolio_risk
+from gig.risk.partial_fills import fill_policy, partial_fill_risk
 from gig.service.contracts import Contract, State
 from gig.service.execution_workspace import _stamp
 from gig.service.serialization import dumps, loads, public_error
@@ -111,7 +112,7 @@ class ResearchAllocationWorkspace:
 
     @_exact
     def build(self, payload: dict[str, Any]) -> Contract:
-        _fields(payload, {"run_id", "signal_id", "screen_id", "size_id", "rebalance_id", "factor_rebalance_id", "pair_run_id", "max_turnover", "max_transaction_cost", "now", "initial_cash", "n_long", "n_short", "gross_leverage",
+        _fields(payload, {"fill_risk", "run_id", "signal_id", "screen_id", "size_id", "rebalance_id", "factor_rebalance_id", "pair_run_id", "max_turnover", "max_transaction_cost", "now", "initial_cash", "n_long", "n_short", "gross_leverage",
                           "max_name_weight", "lot_size", "max_age_seconds", "annualization",
                           "metadata", "limits", "commission_bps", "slippage_bps", "price_tick"},
                 {"now", "initial_cash", "n_long", "n_short", "gross_leverage",
@@ -183,6 +184,7 @@ class ResearchAllocationWorkspace:
         proposal_keys = [key for key in ("rebalance_id", "factor_rebalance_id") if key in request]
         if proposal_keys and "size_id" not in request:
             raise ValueError("rebalance limits require their saved size")
+        fill_limits = fill_policy(request["fill_risk"]) if "fill_risk" in request else None
         size_caps = None
         skip_trades = set()
         if "size_id" in request:
@@ -208,6 +210,17 @@ class ResearchAllocationWorkspace:
                     return self._contract(None, at.isoformat(), state=State.UNAVAILABLE)
                 if proposal["size_id"] != sized["size_id"] or aware_timestamp(proposal["as_of"]) != at:
                     raise ValueError("rebalance limits require the same saved size and decision time")
+                if key == "factor_rebalance_id":
+                    saved = proposal["request"]
+                    if saved["annualization"] != annualization:
+                        raise ValueError("allocation and factor clocks must agree")
+                    inherited = fill_policy({"max_annual_vol": float(saved["max_ex_ante_vol"]),
+                        **{field: saved[field] for field in ("n_factors", "min_obs", "shrinkage")}})
+                    if fill_limits is not None:
+                        if any(fill_limits[field] != inherited[field] for field in ("n_factors", "min_obs", "shrinkage")):
+                            raise ValueError("conflicting partial-fill model settings")
+                        inherited["max_annual_vol"] = min(inherited["max_annual_vol"], fill_limits["max_annual_vol"])
+                    fill_limits = inherited
                 limits_by_name = {r["instrument_id"]: r for r in proposal["rows"]}
                 for symbol, cap in size_caps.items():
                     row = limits_by_name.get(symbol)
@@ -369,6 +382,13 @@ class ResearchAllocationWorkspace:
             if len(complete) >= 20:
                 risk = {"state": "AVAILABLE", "data": portfolio_risk(complete.to_numpy(),
                     [float(target_weights[s]) for s in symbols], annualization=annualization)}
+        if fill_limits is not None:
+            bounds = partial_fill_risk(panel, prior_weights, target_weights, annualization, fill_limits)
+            if bounds is None:
+                return self._contract(None, at.isoformat(), state=State.UNAVAILABLE)
+            if not bounds["within_limit"]:
+                return self._contract(None, at.isoformat(), state=State.ERROR)
+            risk["partial_fills"] = bounds
         body = {"schema_version": "1", "as_of": at.isoformat(), "run_id": source_id if source_key == "run_id" else None,
                 "source_kind": source_key, "research_source_identity": source_id, "dataset_id": run["dataset_id"],
                 "request": request, "model_ids": run["model_ids"], "score_as_of": latest.isoformat(),

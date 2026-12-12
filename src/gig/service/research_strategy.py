@@ -26,6 +26,7 @@ from gig.research.matched_costs import compare_paths
 from gig.research.model_pipeline import sha256
 from gig.research.path_costs import cost_grid, path_costs
 from gig.risk.analytics import portfolio_risk
+from gig.risk.partial_fills import fill_policy
 from gig.service.allocation_workspace import ResearchAllocationWorkspace
 from gig.service.contracts import Contract, State
 from gig.service.dataset_workspace import PersistedDatasetWorkspace
@@ -73,6 +74,8 @@ def _positive(value: Any, name: str) -> Decimal:
 
 
 def _cycle_factor_policy(fields: dict) -> bool:
+    if "fill_risk" in fields:
+        fill_policy(fields["fill_risk"])
     rebalance = fields.get("factor_rebalance", False)
     if not isinstance(rebalance, bool):
         raise ValueError("factor_rebalance must be a boolean")
@@ -161,7 +164,7 @@ class ResearchStrategyWorkspace:
         )
 
     def run(self, payload: dict[str, Any]) -> Contract:
-        allowed = {"screen_id", "size_id", "rebalance_id", "factor_rebalance_id", "now", "initial_cash", "n_long", "n_short", "gross_leverage",
+        allowed = {"fill_risk", "screen_id", "size_id", "rebalance_id", "factor_rebalance_id", "now", "initial_cash", "n_long", "n_short", "gross_leverage",
                    "max_name_weight", "lot_size", "max_age_seconds", "annualization", "metadata",
                    "limits", "commission_bps", "slippage_bps", "price_tick", "max_turnover",
                    "max_transaction_cost", "fill"}
@@ -258,6 +261,8 @@ class ResearchStrategyWorkspace:
                 "No trading approval or funded certification is established.",
             ],
         }
+        if "partial_fills" in plan["risk"]:
+            body["partial_fills"] = plan["risk"]["partial_fills"]
         identity = _hash(body)
         document = {**body, "strategy_id": identity}
         self._path("runs").mkdir(parents=True, exist_ok=True)
@@ -328,7 +333,7 @@ class ResearchStrategyWorkspace:
         (including ``market_neutral_momentum``), or a ``pair_run_id``. Broker
         connectivity stays disabled. The cycle never grants trading approval.
         """
-        allowed = {"run_ids", "dataset_id", "pair_run_id", "model_budget", "mode", "momentum_lookback",
+        allowed = {"fill_risk", "run_ids", "dataset_id", "pair_run_id", "model_budget", "mode", "momentum_lookback",
                    "reversion_lookback", "momentum_weight", "reversion_weight", "now", "lookback",
                    "min_ic_observations", "ttl_seconds", "buy_threshold", "sell_threshold", "previous_screen_id",
                    "portfolio_notional", "max_name_notional", "vol_scale", "target_volatility",
@@ -612,6 +617,8 @@ class ResearchStrategyWorkspace:
             }
         if isinstance(payload, _ScheduledRequest):
             body["schedule_dispatch"] = payload.evidence()
+        if "partial_fills" in strategy:
+            body["partial_fills"] = strategy["partial_fills"]
         identity = _hash(body)
         document = {**body, "cycle_id": identity}
         self._path("cycles").mkdir(parents=True, exist_ok=True)

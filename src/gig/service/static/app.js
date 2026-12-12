@@ -958,7 +958,7 @@
   examples["workspace-research-gpr"] = { dataset_id: "0".repeat(64), model: "gaussian_process", min_train: 20, test_size: 10, embargo: 1, seed: 17 };
   examples["workspace-research-model"] = { dataset_id: "0".repeat(64), model: "ridge", min_train: 20, test_size: 10, embargo: 1, seed: 17 };
   examples["workspace-research-predict"] = { run_id: "0".repeat(64), dataset_id: "0".repeat(64) };
-  examples["workspace-research-allocate"] = { run_id: "0".repeat(64), now: pipelineStamp(79), initial_cash: "100000", n_long: 1, n_short: 1, gross_leverage: .2, max_name_weight: .1, lot_size: "1", price_tick: "0.01", max_age_seconds: 3600, annualization: 98280, metadata: pipelineMetadata, limits: pipelineLimits, commission_bps: 5, slippage_bps: 5 };
+  examples["workspace-research-allocate"] = { fill_risk: { max_annual_vol: 0.5, n_factors: 1, min_obs: 40, shrinkage: 0.15 }, run_id: "0".repeat(64), now: pipelineStamp(79), initial_cash: "100000", n_long: 1, n_short: 1, gross_leverage: .2, max_name_weight: .1, lot_size: "1", price_tick: "0.01", max_age_seconds: 3600, annualization: 98280, metadata: pipelineMetadata, limits: pipelineLimits, commission_bps: 5, slippage_bps: 5 };
   examples["workspace-research-prepare"] = { allocation_id: "0".repeat(64), now: pipelineStamp(79) };
   const pipelineMarks = Object.fromEntries(examples["workspace-pipeline-bars"].rows.slice(-2).map(row => [row.instrument_id, { price: row.close.toFixed(2), as_of: row.timestamp }]));
   examples["workspace-portfolio-accounting"] = { operation: "reconcile", initial_cash: "100000", now: pipelineStamp(79), marks: pipelineMarks, max_age_seconds: 60, metadata: pipelineMetadata, limits: pipelineLimits };
@@ -1499,7 +1499,7 @@
       "workspace-research-gpr": "Fixed-RBF Gaussian process research on a saved admitted dataset. CPU only; at most 128 training rows and 16 total fits. Train-only scaling and purged labels; posterior spread is assumption-dependent, not calibrated confidence. No allocation or trading approval.",
       "workspace-research-model": "Train real CPU research on a saved admitted dataset with purged chronological folds. Available choices include ridge, LightGBM ranking, BiLSTM, HMM, GARCH and Kalman. Source classification and uncertainty remain explicit; research results are not approved signals.",
       "workspace-research-predict": "Reload a saved model/run and admitted dataset by hash. IDs come from this session's last successful research actions, or can be edited explicitly. Zero placeholders are unavailable, not trained models.",
-      "workspace-research-allocate": "Construct modeled offline targets from saved research scores, admitted marks and explicit limits. Worst-case asynchronous fills must fit the policy. This does not prepare, dispatch or fill an order.",
+      "workspace-research-allocate": "Construct modeled offline targets from saved research scores, admitted marks and explicit limits. The optional fill_risk policy caps annualized volatility across independent partial fills at frozen marks. Worst-case asynchronous fills must fit the policy. This does not prepare, dispatch or fill an order.",
       "workspace-research-prepare": "Prepare durable intents for the selected allocation in the offline OMS. Preparation does not acknowledge or fill them. No broker connection, paper order or live order is available.",
       "workspace-portfolio-accounting": "Reconcile actual stored SIMULATED fills, exact cash and positions against explicitly supplied marks. Missing/stale values remain explicit. Risk estimates and simulated NAV are not broker-observed account values.",
       "workspace-offline-dispatch": "A prepared allocation pins its own submissions. Omitting allocation_id dispatches all ready offline intents, including queued cancellations. Local SYNTHETIC counterparty only. Acknowledgement creates no fill.",
@@ -2009,6 +2009,16 @@
       entries.push(["Periods per year", data.request.annualization], ["Input volatility", data.metrics.input_ex_ante_vol],
         ["Proposed volatility", data.metrics.proposed_ex_ante_vol], ["Gross scale", data.request.shrink_scale],
         ["Risk scope", "Pre-rounding proposal. Uniform scaling preserves systematic variance share."]);
+    }
+    const partial = data.partial_fills || data.risk?.partial_fills;
+    if (partial?.version === "fixed-mark-pca-fill-box-v1") {
+      const percent = v => (v * 100).toFixed(4) + "%";
+      entries.push(["Initial volatility", percent(partial.initial_vol)], ["Target volatility", percent(partial.target_vol)],
+        ["Partial-fill bound", percent(partial.vol_upper_bound)], ["Annual volatility limit", percent(partial.max_annual_vol)],
+        ["Method", partial.vertices_tested ? partial.vertices_tested + " fill combinations" : "Conservative factor intervals"],
+        ["Worst completed legs", partial.worst_filled_instruments?.join(", ") || (partial.vertices_tested ? "Opening positions" : "Unknown")],
+        ["Estimation", partial.observations + " complete returns · " + partial.periods_per_year + " periods/year"],
+        ["Risk scope", partial.scope]);
     }
     if (data.operation_result?.scope === "ALLOCATION_SUBMISSIONS_ONLY") {
       const receipt = data.operation_result;

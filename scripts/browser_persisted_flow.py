@@ -68,6 +68,13 @@ def main():
                               {"status": exchange.value.status, "state": response["state"]})
                         if response["state"] != "AVAILABLE":
                             raise AssertionError("Offline analyst action failed: " + action)
+                        if action == "research-allocate":
+                            bounds = response["data"]["risk"]["partial_fills"]
+                            check("PCA partial fill budget covers initial and rounded target volatility",
+                                  max(bounds["initial_vol"], bounds["target_vol"]) <= bounds["vol_upper_bound"]
+                                  <= bounds["max_annual_vol"] and bounds["vertices_tested"] == 4 and
+                                  "Partial-fill bound" in page.locator("#analysis-summary").inner_text())
+                            page.locator("#analysis-summary").screenshot(path=str(evidence / "fill-volatility.png"))
                         if action == "offline-dispatch":
                             result = response["data"]["operation_result"]
                             check("dispatch pins one saved allocation", result["allocation_id"] ==
