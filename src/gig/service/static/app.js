@@ -1770,7 +1770,14 @@
       entries.push(["Schedule state", data.schedule_state.replaceAll("_", " ")], ["Recovery state", data.recovery_status.replaceAll("_", " ")], ["Committed ticks", data.committed_ticks],
         ["Tick budget", data.tick_budget], ["Latest committed tick", data.last_committed_tick_id || "None"],
         ["Pending attempt clock", data.attempt_clock || "None"], ["Worker liveness", data.writer_liveness],
-        ["Verified result", data.result_id || "None"]);
+        ["Verified result", data.result_id || "None"],
+        ["OMS reconciliation", "Unconfirmed · inspection cannot release the execution fence"]);
+      if (data.local_candidate) {
+        const candidate = data.local_candidate;
+        entries.push(["Local cycle only", candidate.cycle_id], ["Strategy evidence", candidate.strategy_id],
+          ["Recorded simulated fills", candidate.recorded_fills]);
+        candidate.prepared_client_ids.forEach((id, index) => entries.push(["Prepared client ID " + (index + 1), id]));
+      }
     }
     const bookChange = data.result && data.result.comparison_version === "engine-book-prefix-v1" ? data.result : null;
     if (bookChange) {
@@ -1802,10 +1809,25 @@
         + "% · " + row.observations + " scored dates"]);
       for (const row of data.rows.slice(0, 12)) entries.push([row.instrument_id, "vote dispersion " + row.weighted_rank_dispersion.toFixed(3)]);
     }
+    if (data.attribution_id && data.attribution_basis === "SIZED_LOTS_ON_INITIAL_CAPITAL_V2") {
+      const pct = value => Number.isFinite(value) ? (100 * value).toFixed(5) + "%" : "Unavailable";
+      const m = data.metrics;
+      entries.push(["Attribution basis", "Sized lots on initial capital · no daily rebalance"],
+        ["Mark convention", data.mark_method === "FROZEN_RAW_ENTRY_V2" ? "Frozen raw entry" : "Chained adjusted returns"],
+        ["Path coverage", m.outcome_status + " · " + m.bars_observed + "/" + m.horizon_bars + " bars"],
+        ["Gross contribution", pct(m.cumulative_total)], ["Systematic", pct(m.cumulative_systematic)],
+        ["Specific", pct(m.cumulative_specific)]);
+      for (const [name, value] of Object.entries(m.factor_cumulative || {})) entries.push([name, pct(value)]);
+      for (const bar of data.path.slice(-10)) entries.push([bar.timestamp, pct(bar.portfolio_return)
+        + " · systematic " + pct(bar.systematic_return) + " · specific " + pct(bar.specific_return)]);
+      entries.push(["Scope", "Research contribution before fees and borrowing costs. No execution evidence."]);
+    }
     if (data.outcome_id && data.barriers && Array.isArray(data.rows)) {
       entries.push(["Decision clock", data.decision_as_of], ["Outcome cutoff", data.as_of],
         ["Completed paths", data.metrics.observed_paths], ["Incomplete paths", data.metrics.PARTIAL_PATH],
         ["Missing paths", data.metrics.NO_FORWARD_PATH], ["Horizon in bars", data.barriers.horizon_bars]);
+      if (data.mark_method) entries.push(["Path valuation", data.mark_method === "FROZEN_RAW_ENTRY_V2" ?
+        "Original entry mark to raw close" : "Chained adjusted returns"], ["Excursion range", "Entry and observed closes through exit · intrabar path unknown"]);
       const costs = data.cost_sensitivity;
       if (costs) {
         entries.push(["Modeled round trip", costs.state + " · completed paths only"],
@@ -1820,7 +1842,9 @@
       }
       for (const row of data.rows.slice(0, 16)) entries.push([row.instrument_id,
         row.outcome + " · " + row.bars_observed + " bars" + (row.path_return == null ? "" :
-          " · gross path return " + (row.path_return * 100).toFixed(2) + "%")]);
+          " · gross path return " + (row.path_return * 100).toFixed(2) + "%") +
+          (row.best_close_return == null ? "" : " · range " + (100 * row.worst_close_return).toFixed(2) +
+            "% to " + (100 * row.best_close_return).toFixed(2) + "% · " + row.last_observed_at)]);
     }
     if (data.period_id && Array.isArray(data.rows)) {
       entries.push(["Opening NAV (USD)", data.opening_nav], ["Closing NAV (USD)", data.closing_nav],

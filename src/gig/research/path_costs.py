@@ -40,6 +40,15 @@ def path_costs(book, evaluation, grid):
             terminal = entry+pnl if row["side"] == "buy" else entry-pnl
             if not terminal.is_finite() or terminal < 0:
                 raise ValueError("invalid implied terminal value")
+            if evaluation.get("mark_method") == "FROZEN_RAW_ENTRY_V2":
+                if row["entry_mark"] != position["reference_price"]:
+                    raise ValueError("exit evidence entry mark differs from sized book")
+                terminal = Decimal(position["quantity"]) * Decimal(row["exit_mark"])
+                if not terminal.is_finite() or terminal <= 0:
+                    raise ValueError("positive raw exit value required")
+                pnl = (terminal - entry) * (1 if row["side"] == "buy" else -1)
+                if float(pnl / entry) != float(performance):
+                    raise ValueError("exit return differs from raw marks")
             turnover += entry+terminal
             gross += pnl
             covered += entry
