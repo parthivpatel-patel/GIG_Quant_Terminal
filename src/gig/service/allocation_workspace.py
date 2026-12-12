@@ -34,6 +34,19 @@ def _hash(value: Any) -> str:
     return hashlib.sha256(dumps(value).encode()).hexdigest()
 
 
+def _fresh_at(at: pd.Timestamp, stamp: Any, maximum: float) -> bool:
+    age_ns = at.value - aware_timestamp(stamp).value
+    return 0 <= age_ns <= Fraction(str(maximum)) * 1_000_000_000
+
+
+def _screen_allowed(root: Path, screen: dict[str, Any], decision: Any, size_id: str | None) -> bool:
+    from gig.service.research_screen import screen_expired
+    from gig.service.research_strategy import ResearchStrategyWorkspace
+
+    return (screen["usable_for_portfolio"] and not screen_expired(screen, decision)
+            and not ResearchStrategyWorkspace(root)._invalidation_hits(screen_id=screen["screen_id"], size_id=size_id))
+
+
 def _worst_signed(initial: Fraction, changes: Iterable[Fraction]) -> Fraction:
     values = list(changes)
     positive = initial + sum((v for v in values if v > 0), Fraction(0))
@@ -156,6 +169,8 @@ class ResearchAllocationWorkspace:
                 from gig.service.research_screen import ResearchScreenWorkspace
                 from gig.service.signal_workspace import SignalWorkspace
                 run = ResearchScreenWorkspace(self.base_dir).load(source_id)
+                if not _screen_allowed(self.base_dir, run, at, request.get("size_id")):
+                    return self._contract(None, at.isoformat(), state=State.UNAVAILABLE)
                 run = {**run, "model_ids": SignalWorkspace(self.base_dir).load(run["signal_id"])["model_ids"]}
             else:
                 from gig.service.pairs_workspace import PairsResearchWorkspace
@@ -232,7 +247,7 @@ class ResearchAllocationWorkspace:
             latest = max(aware_timestamp(row["timestamp"]) for row in rows)
             scores = {row["instrument_id"]: _number(row["prediction"]) for row in rows
                       if aware_timestamp(row["timestamp"]) == latest}
-        if latest > at or (at - latest).total_seconds() > maximum:
+        if not _fresh_at(at, latest, maximum):
             return self._contract(None, latest.isoformat(), state=State.UNAVAILABLE)
         if len(scores) < long_count + short_count or max(scores.values()) == min(scores.values()):
             return self._contract(None, at.isoformat(), state=State.UNAVAILABLE)
@@ -255,7 +270,7 @@ class ResearchAllocationWorkspace:
                     and row["corporate_action_policy"] == source_policy
                     and (symbol not in marks or aware_timestamp(row["timestamp"]) > aware_timestamp(marks[symbol]["as_of"]))):
                 marks[symbol] = {"price": str(row["close"]), "as_of": row["timestamp"], "source_sha256": row["snapshot_hash"]}
-        if set(marks) != set(symbols) or any((at - aware_timestamp(v["as_of"])).total_seconds() > maximum for v in marks.values()):
+        if set(marks) != set(symbols) or any(not _fresh_at(at, v["as_of"], maximum) for v in marks.values()):
             return self._contract(None, at.isoformat(), state=State.UNAVAILABLE)
         if price_tick is not None:
             for mark in marks.values():
@@ -391,11 +406,17 @@ class ResearchAllocationWorkspace:
                 prior = oms.connection.execute("SELECT wire FROM allocation_preparations WHERE identity=?", (document["allocation_id"],)).fetchone()
                 if prior:
                     return Contract(bytes(prior[0]))
-                if "size_id" in document["request"]:
-                    from gig.service.research_strategy import ResearchStrategyWorkspace
-                    if ResearchStrategyWorkspace(self.base_dir)._invalidation_hits(
-                            screen_id=document["request"]["screen_id"], size_id=document["request"]["size_id"]):
-                        return self._contract(None, at, state=State.UNAVAILABLE)
+                # A replay returns the original receipt above. New intents
+                # must still satisfy the saved freshness policy at dispatch.
+                decision, maximum = _age(at, document["request"]["max_age_seconds"])
+                if (maximum is None or not _fresh_at(decision, document["score_as_of"], maximum)
+                        or any(not _fresh_at(decision, mark["as_of"], maximum) for mark in document["marks"].values())):
+                    return self._contract(None, at.isoformat(), state=State.UNAVAILABLE)
+                if document.get("source_kind") == "screen_id":
+                    from gig.service.research_screen import ResearchScreenWorkspace
+                    screen = ResearchScreenWorkspace(self.base_dir).load(document["research_source_identity"])
+                    if not _screen_allowed(self.base_dir, screen, decision, document["request"].get("size_id")):
+                        return self._contract(None, at.isoformat(), state=State.UNAVAILABLE)
                 DurableTWAPScheduler(oms, outbox, create=False).ensure_not_before(at)
                 if oms.kill_switch:
                     raise ValueError("offline kill switch is engaged")

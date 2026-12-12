@@ -143,10 +143,9 @@ def label_rows(rows: list[dict[str, Any]], *, buy_threshold: float, sell_thresho
     if ttl_seconds is not None:
         if signal_as_of is None:
             raise ValueError("signal_as_of is required when ttl_seconds is set")
-        if ttl_seconds < 1:
-            raise ValueError("ttl_seconds must be a positive integer")
+        ttl_seconds = integer(ttl_seconds, "ttl_seconds", 1, 366 * 86400)
         origin = aware_timestamp(signal_as_of)
-        expires = origin + timedelta(seconds=int(ttl_seconds))
+        expires = origin + timedelta(seconds=ttl_seconds)
         clock = aware_timestamp(now) if now is not None else origin
         expires_at = expires.isoformat()
         state = "EXPIRED" if clock > expires else "ACTIVE"
@@ -199,6 +198,14 @@ def timing_events(current: list[dict[str, Any]], previous: list[dict[str, Any]] 
         events.append({"instrument_id": row["instrument_id"], "event": event,
                        "from_stance": before, "to_stance": after})
     return events
+
+
+def screen_expired(screen: dict[str, Any], decision: Any) -> bool:
+    """A frozen ACTIVE label only describes the original evaluation clock."""
+    at = aware_timestamp(decision)
+    return any(row.get("expiration_state") == "EXPIRED" or (
+        row.get("stance") != "RESEARCH_HOLD" and row.get("expires_at") is not None
+        and at > aware_timestamp(row["expires_at"])) for row in screen["rows"])
 
 
 def build_screen(signal: dict[str, Any], request: dict[str, Any],
@@ -389,10 +396,7 @@ class ResearchScreenWorkspace:
         if "previous_screen_id" in fields:
             request["previous_screen_id"] = sha256(fields["previous_screen_id"])
         if "ttl_seconds" in fields:
-            ttl = int(fields["ttl_seconds"])
-            if ttl < 1:
-                raise ValueError("ttl_seconds must be a positive integer")
-            request["ttl_seconds"] = ttl
+            request["ttl_seconds"] = integer(fields["ttl_seconds"], "ttl_seconds", 1, 366 * 86400)
         if "now" in fields:
             request["now"] = aware_timestamp(fields["now"]).isoformat()
         discovery = fields.get("discovery")
@@ -415,6 +419,10 @@ class ResearchScreenWorkspace:
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-screen",
                                   classification="UNAVAILABLE", scope="workspace.research-screen",
                                   error=public_error("DATA_UNAVAILABLE"))
+        if "ttl_seconds" in request:
+            request.setdefault("now", signal["as_of"])
+        if "now" in request and aware_timestamp(request["now"]) < aware_timestamp(signal["as_of"]):
+            raise ValueError("signal evidence postdates the requested decision")
         if previous is not None:
             if previous["dataset_id"] != signal["dataset_id"]:
                 raise ValueError("previous screen must share the signal dataset")
@@ -496,7 +504,7 @@ class ResearchScreenWorkspace:
         fields = _fields(payload, {"signal_ids", "buy_threshold", "sell_threshold", "ttl_seconds", "now"},
                          {"signal_ids"})
         ids = fields["signal_ids"]
-        if not isinstance(ids, list) or not 2 <= len(ids) <= 32 or len(set(ids)) != len(ids):
+        if not isinstance(ids, list) or not 2 <= len(ids) <= 32 or not all(isinstance(v, str) for v in ids) or len(set(ids)) != len(ids):
             raise ValueError("monitor requires two to thirty-two distinct signal identities")
         if "now" in fields:
             cutoff = aware_timestamp(fields["now"])

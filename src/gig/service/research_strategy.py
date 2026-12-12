@@ -22,6 +22,7 @@ from gig.artifacts import write_immutable
 from gig.checks import integer, number
 from gig.data.validated import PointInTimeStore
 from gig.research.exit_paths import close_path
+from gig.research.matched_costs import compare_paths
 from gig.research.model_pipeline import sha256
 from gig.research.path_costs import cost_grid, path_costs
 from gig.risk.analytics import portfolio_risk
@@ -29,7 +30,7 @@ from gig.service.allocation_workspace import ResearchAllocationWorkspace
 from gig.service.contracts import Contract, State
 from gig.service.dataset_workspace import PersistedDatasetWorkspace
 from gig.service.execution_workspace import ExecutionWorkspace
-from gig.service.research_screen import ResearchScreenWorkspace
+from gig.service.research_screen import ResearchScreenWorkspace, screen_expired
 from gig.service.serialization import dumps, loads, public_error
 from gig.service.workspace import TerminalWorkspace, _fields
 from gig.timestamps import aware_timestamp
@@ -83,6 +84,8 @@ class _ScheduledRequest(dict[str, Any]):
         if "previous_size_id" not in self and plan.get("last_size_id"):
             self["previous_size_id"] = plan["last_size_id"]
         self.attempt = dict(started)
+        self.plan = plan
+        self.stop: dict[str, Any] | None = None
 
     def evidence(self) -> dict:
         return {"attempt": self.attempt, "request_sha256": _hash(dict(self))}
@@ -91,6 +94,11 @@ class _ScheduledRequest(dict[str, Any]):
 def _verify_dispatch(plan: dict, started: dict, result: dict) -> None:
     if started.get("version") == "bound-attempt-v3":
         expected = _ScheduledRequest(plan, started).evidence()
+        if "ensemble_sha256" in plan:
+            discovery = result.get("discovery") or {}
+            proof = {"dataset_id": result.get("dataset_id"), "run_ids": discovery.get("run_ids")}
+            if discovery.get("operation") != "from-runs" or _hash(proof) != plan["ensemble_sha256"]:
+                raise ValueError("schedule result differs from pinned model runs or dataset")
         if (dumps(result.get("schedule_dispatch")) != dumps(expected)
                 or result.get("trading_approved") is not False or result.get("broker_connected", False) is not False):
             raise ValueError("schedule result differs from original dispatch")
@@ -222,6 +230,59 @@ class ResearchStrategyWorkspace:
         write_immutable(self._path("runs/" + identity + ".json"), dumps(document).encode())
         return self._contract(document)
 
+    def _preparation_gate(self, request: _ScheduledRequest, screen: dict, book: dict) -> Contract | None:
+        """Apply schedule thresholds to the proposed book before any simulated intents."""
+        plan = request.plan
+        reason = None
+        policy = None
+        exposure_id = None
+        if plan.get("min_ic_ir") is not None or plan.get("min_ic_half_life_steps") is not None:
+            signal = self.screens.signals.load(screen["signal_id"])
+            active = [d for d in signal["diagnostics"] if d.get("adaptive_weight", 0) > 0]
+            for key in ("min_ic_ir", "min_ic_half_life_steps"):
+                if plan.get(key) is None:
+                    continue
+                values = []
+                for item in active:
+                    if key == "min_ic_ir":
+                        state, value = item.get("ic_ir_state"), item.get("ic_ir")
+                    else:
+                        decay = item.get("ic_half_life") or {}
+                        state, value = decay.get("state"), decay.get("half_life_steps")
+                    if state == "AVAILABLE" and value is not None and np.isfinite(float(value)):
+                        values.append(float(value))
+                if not values or len(values) != len(active):
+                    reason = key.upper() + "_UNKNOWN"
+                elif max(values) < plan[key]:
+                    reason, policy = key.upper() + "_BREACH", "ALPHA_DECAY"
+                if reason:
+                    break
+        factor = plan.get("factor_exposure_request") or {}
+        limits = {"max_ex_ante_vol": "ex_ante_vol", "max_systematic_share": "systematic_share"}
+        if reason is None and limits.keys() & factor.keys():
+            response = self.factor_exposure({"size_id": book["size_id"], "now": request["now"], **factor}).to_dict()
+            exposure = response.get("data") or {}
+            report = exposure.get("report") or {}
+            exposure_id = exposure.get("exposure_id")
+            if (response["state"] != "AVAILABLE" or not report.get("available") or not exposure_id
+                    or any(report.get(field) is None or not np.isfinite(float(report[field]))
+                           for key, field in limits.items() if key in factor)):
+                reason = "FACTOR_RISK_UNKNOWN"
+            elif exposure["breaches"]:
+                reason, policy = exposure["breaches"][0], "FACTOR_BREACH"
+        if reason is None:
+            return None
+        invalidation = None
+        action = "alpha_decay_action" if policy == "ALPHA_DECAY" else "factor_breach_action"
+        if policy and plan.get(action) == "invalidate":
+            invalidation = self.invalidate({"screen_id": screen["screen_id"], "reason": policy,
+                                            "now": request["now"]}).to_dict()["data"]["invalidation_id"]
+        request.stop = {"schedule_id": plan["schedule_id"], "sequence": request.attempt["sequence"],
+                        "as_of": request["now"], "screen_id": screen["screen_id"], "size_id": book["size_id"],
+                        "reason": reason, "exposure_id": exposure_id, "invalidation_id": invalidation,
+                        "prepared_orders": 0, "trading_approved": False, "broker_connected": False}
+        return self._uncertain_tick(plan["schedule_id"], aware_timestamp(request["now"]), reason)
+
     def cycle(self, payload: dict[str, Any]) -> Contract:
         """One research cycle: discover → size → offline simulate.
 
@@ -231,7 +292,7 @@ class ResearchStrategyWorkspace:
         """
         allowed = {"run_ids", "dataset_id", "pair_run_id", "model_budget", "mode", "momentum_lookback",
                    "reversion_lookback", "momentum_weight", "reversion_weight", "now", "lookback",
-                   "min_ic_observations", "buy_threshold", "sell_threshold", "previous_screen_id",
+                   "min_ic_observations", "ttl_seconds", "buy_threshold", "sell_threshold", "previous_screen_id",
                    "portfolio_notional", "max_name_notional", "vol_scale", "target_volatility",
                    "max_expected_shortfall", "regime_short_bars", "regime_long_bars",
                    "max_gross_exposure", "max_adv_participation", "adv_lookback_bars",
@@ -262,7 +323,7 @@ class ResearchStrategyWorkspace:
             raise ValueError("cycle requires exactly one of run_ids, dataset_id, or pair_run_id")
         discover_keys = {"run_ids", "dataset_id", "pair_run_id", "model_budget", "mode", "momentum_lookback",
                          "reversion_lookback", "momentum_weight", "reversion_weight", "now",
-                         "lookback", "min_ic_observations", "buy_threshold", "sell_threshold",
+                         "lookback", "min_ic_observations", "ttl_seconds", "buy_threshold", "sell_threshold",
                          "previous_screen_id"}
         discover_payload = {key: fields[key] for key in fields if key in discover_keys}
         discovered = self.screens.discover(discover_payload).to_dict()
@@ -271,6 +332,7 @@ class ResearchStrategyWorkspace:
                                   source="persisted-research-strategy",
                                   classification=discovered["provenance"]["classification"],
                                   as_of=discovered["provenance"].get("as_of"),
+                                  evidence_state=discovered["provenance"]["evidence_state"],
                                   scope="workspace.research-strategy",
                                   error=discovered.get("error"),
                                   readiness="RESEARCH_ONLY")
@@ -328,6 +390,10 @@ class ResearchStrategyWorkspace:
                                   scope="workspace.research-strategy",
                                   error=sized.get("error"),
                                   readiness="RESEARCH_ONLY")
+        if isinstance(payload, _ScheduledRequest):
+            rejected = self._preparation_gate(payload, screen, sized["data"])
+            if rejected is not None:
+                return rejected
         cost_data = None
         if estimate:
             cost_payload: dict[str, Any] = {
@@ -417,9 +483,9 @@ class ResearchStrategyWorkspace:
                                       error=factor_rebalanced.get("error"),
                                       readiness="RESEARCH_ONLY")
             factor_reb_data = factor_rebalanced["data"]
-        size_only = {"run_ids", "dataset_id", "pair_run_id", "mode", "momentum_lookback",
+        size_only = {"run_ids", "model_budget", "dataset_id", "pair_run_id", "mode", "momentum_lookback",
                      "reversion_lookback", "momentum_weight", "reversion_weight", "lookback",
-                     "min_ic_observations", "buy_threshold", "sell_threshold", "previous_screen_id",
+                     "min_ic_observations", "ttl_seconds", "buy_threshold", "sell_threshold", "previous_screen_id",
                      "portfolio_notional", "max_name_notional", "vol_scale", "target_volatility",
                      "max_expected_shortfall", "regime_short_bars", "regime_long_bars",
                      "max_gross_exposure", "max_adv_participation", "adv_lookback_bars",
@@ -555,7 +621,7 @@ class ResearchStrategyWorkspace:
 
         Explicit caller invocation only — not a live market subscription.
         """
-        allowed = {"signal_ids", "buy_threshold", "sell_threshold", "now", "portfolio_notional",
+        allowed = {"signal_ids", "buy_threshold", "sell_threshold", "ttl_seconds", "now", "portfolio_notional",
                    "max_name_notional", "lot_size", "max_age_seconds", "vol_scale", "target_volatility",
                    "max_expected_shortfall", "regime_short_bars", "regime_long_bars",
                    "max_gross_exposure", "max_adv_participation", "adv_lookback_bars",
@@ -564,7 +630,7 @@ class ResearchStrategyWorkspace:
         fields = _fields(payload, allowed, {"signal_ids", "now", "portfolio_notional",
                                             "max_name_notional", "lot_size"})
         monitor_payload = {key: fields[key] for key in fields
-                           if key in {"signal_ids", "buy_threshold", "sell_threshold", "now"}}
+                           if key in {"signal_ids", "buy_threshold", "sell_threshold", "ttl_seconds", "now"}}
         monitored = self.screens.monitor(monitor_payload).to_dict()
         if monitored["state"] != State.AVAILABLE.value or not isinstance(monitored.get("data"), dict):
             return Contract.admit(monitored["state"], monitored.get("data"),
@@ -705,7 +771,7 @@ class ResearchStrategyWorkspace:
             raise ValueError("outcome dataset must preserve the decision panel source, universe and return conventions")
         return outcome, at
 
-    def exit_eval(self, payload: dict[str, Any]) -> Contract:
+    def exit_eval(self, payload: dict[str, Any], *, _verify_id: str | None = None) -> Contract:
         """Historical stop-loss / take-profit path evaluation on saved research sizes.
 
         Uses the saved dataset return panel after the size decision clock.
@@ -781,8 +847,12 @@ class ResearchStrategyWorkspace:
         }
         identity = _hash(body)
         document = {**body, "exit_eval_id": identity}
-        self._path("exit-evals").mkdir(parents=True, exist_ok=True)
-        write_immutable(self._path("exit-evals/" + identity + ".json"), dumps(document).encode())
+        if _verify_id is not None:
+            if identity != _verify_id or self.load_exit_eval(_verify_id) != document:
+                raise ValueError("saved exit_eval differs from rebuilt schedule evidence")
+        else:
+            self._path("exit-evals").mkdir(parents=True, exist_ok=True)
+            write_immutable(self._path("exit-evals/" + identity + ".json"), dumps(document).encode())
         return self._contract(document, title="Unapproved research stop/take-profit evaluation",
                               model_version=EXIT_EVAL,
                               evidence="HASH_VERIFIED_RESEARCH_EXIT_EVALUATION",
@@ -813,7 +883,7 @@ class ResearchStrategyWorkspace:
                               evidence="HASH_VERIFIED_RESEARCH_EXIT_EVALUATION",
                               identity_key="exit_eval_id")
 
-    def feedback(self, payload: dict[str, Any]) -> Contract:
+    def feedback(self, payload: dict[str, Any], *, _verify_id: str | None = None) -> Contract:
         """Aggregate historical exit-eval outcomes into research performance feedback."""
         fields = _fields(payload, {"exit_eval_ids"}, {"exit_eval_ids"})
         ids = fields["exit_eval_ids"]
@@ -874,8 +944,12 @@ class ResearchStrategyWorkspace:
         }
         identity = _hash(body)
         document = {**body, "feedback_id": identity}
-        self._path("feedback").mkdir(parents=True, exist_ok=True)
-        write_immutable(self._path("feedback/" + identity + ".json"), dumps(document).encode())
+        if _verify_id is not None:
+            if identity != _verify_id or self.load_feedback(_verify_id) != document:
+                raise ValueError("saved feedback differs from rebuilt schedule evidence")
+        else:
+            self._path("feedback").mkdir(parents=True, exist_ok=True)
+            write_immutable(self._path("feedback/" + identity + ".json"), dumps(document).encode())
         return self._contract(document, title="Unapproved research strategy performance feedback",
                               model_version=FEEDBACK,
                               evidence="HASH_VERIFIED_RESEARCH_STRATEGY_FEEDBACK",
@@ -951,11 +1025,8 @@ class ResearchStrategyWorkspace:
                 dataset_id = screen["dataset_id"]
                 source = screen["source"]
                 input_classification = screen["input_classification"]
-                if reason == "SIGNAL_EXPIRED":
-                    expired = bool(screen.get("signal_expired")) or any(
-                        row.get("expiration_state") == "EXPIRED" for row in screen.get("rows", []))
-                    if not expired:
-                        raise ValueError("SIGNAL_EXPIRED requires an expired research screen")
+            if reason == "SIGNAL_EXPIRED" and not screen_expired(self.screens.load(screen_id), fields["now"]):
+                raise ValueError("SIGNAL_EXPIRED requires an expired research screen")
         except FileNotFoundError:
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
                                   classification="UNAVAILABLE", scope="workspace.research-strategy",
@@ -1047,6 +1118,8 @@ class ResearchStrategyWorkspace:
         request = fields["request"]
         if not isinstance(request, dict) or "now" in request:
             raise ValueError("schedule request must be an object without a now clock")
+        if "ttl_seconds" in request:
+            integer(request["ttl_seconds"], "ttl_seconds", 1, 366 * 86400)
         do_exit = fields.get("exit_eval", False)
         if not isinstance(do_exit, bool):
             raise ValueError("exit_eval must be a boolean")
@@ -1092,6 +1165,13 @@ class ResearchStrategyWorkspace:
                         "max_ex_ante_vol", "max_systematic_share", "annualization"):
                 if key in fields:
                     factor_request[key] = fields[key]
+        if action == "cycle":
+            if not do_factor and {"max_ex_ante_vol", "max_systematic_share"}.intersection(fields):
+                raise ValueError("scheduled exposure thresholds require factor_exposure")
+            if "max_ex_ante_vol" in fields and _positive(fields["max_ex_ante_vol"], "max_ex_ante_vol") > 5:
+                raise ValueError("max_ex_ante_vol exceeds the research bound")
+            if "max_systematic_share" in fields and _positive(fields["max_systematic_share"], "max_systematic_share") > 1:
+                raise ValueError("max_systematic_share exceeds one")
         factor_breach_action = fields.get("factor_breach_action", "soft_skip")
         if factor_breach_action not in {"soft_skip", "invalidate"}:
             raise ValueError("factor_breach_action must be soft_skip or invalidate")
@@ -1147,13 +1227,17 @@ class ResearchStrategyWorkspace:
             raise ValueError("alpha_decay_action must be soft_skip or invalidate")
         min_ir = fields.get("min_ic_ir")
         if min_ir is not None:
+            if isinstance(min_ir, bool) or not isinstance(min_ir, (str, float, int)):
+                raise ValueError("min_ic_ir must be a finite decimal")
             min_ir = float(min_ir)
-            if min_ir != min_ir:  # NaN
+            if not np.isfinite(min_ir):
                 raise ValueError("min_ic_ir must be a finite decimal")
         min_hl = fields.get("min_ic_half_life_steps")
         if min_hl is not None:
+            if isinstance(min_hl, bool) or not isinstance(min_hl, (str, float, int)):
+                raise ValueError("min_ic_half_life_steps must be positive")
             min_hl = float(min_hl)
-            if not (min_hl > 0):
+            if not np.isfinite(min_hl) or not (min_hl > 0):
                 raise ValueError("min_ic_half_life_steps must be positive")
         origin = aware_timestamp(fields["now"])
         body = {
@@ -1214,11 +1298,19 @@ class ResearchStrategyWorkspace:
                 "Optional min_ic_ir / min_ic_half_life_steps soft-stop or invalidate when signal diagnostics decay.",
                 "No background worker, broker path, or trading approval is established.",
             ],
-        }        # Pin a stable dataset identity when the template carries one.
-        if isinstance(request.get("dataset_id"), str):
+        }
+        # Canonical model order and panel identity are fixed before creating a schedule.
+        if "run_ids" in request:
+            if action != "cycle" or {"dataset_id", "pair_run_id", "signal_ids"}.intersection(request):
+                raise ValueError("scheduled models require a cycle with one discovery source")
+            keys = {"run_ids", "lookback", "min_ic_observations", "model_budget"}
+            query = {key: request[key] for key in keys if key in request}
+            resolved, _, dataset = self.screens.signals.resolve_ensemble({**query, "now": origin.isoformat()})
+            body["dataset_id"] = dataset["dataset_id"]
+            body["request"] = {**request, "run_ids": resolved["run_ids"]}
+            body["ensemble_sha256"] = _hash({"dataset_id": body["dataset_id"], "run_ids": resolved["run_ids"]})
+        elif isinstance(request.get("dataset_id"), str):
             body["dataset_id"] = sha256(request["dataset_id"])
-        elif isinstance(request.get("run_ids"), list) and request["run_ids"]:
-            body["dataset_id"] = sha256("|".join(sorted(sha256(i) for i in request["run_ids"])))
         elif isinstance(request.get("signal_ids"), list) and request["signal_ids"]:
             body["dataset_id"] = _hash(sorted(sha256(i) for i in request["signal_ids"]))
         else:
@@ -1380,12 +1472,24 @@ class ResearchStrategyWorkspace:
             raise ValueError("schedule result receipt lacks its start marker")
         latest = self.load_schedule_state(identity)
         if (latest.get("last_tick_id") != plan.get("last_tick_id") or
+                latest.get("preparation_stop") != plan.get("preparation_stop") or
                 (intent.is_file(), receipt.is_file(), pointer.is_file()) != (has_intent, has_receipt, has_pointer)):
             return self._inspection_changed(identity)
-        stopped = plan.get("alpha_decayed") or plan.get("factor_breached")
+        stopped = plan.get("preparation_stop") or plan.get("alpha_decayed") or plan.get("factor_breached")
         budget_remaining = plan["max_ticks"] - plan["ticks_completed"]
         schedule_state = "STOPPED_BY_RISK_POLICY" if stopped else "BUDGET_EXHAUSTED" if budget_remaining == 0 else "OPEN"
-        data = {"schedule_id": identity, "recovery_status": status, "schedule_state": schedule_state, "action": plan["action"],
+        watch_receipt = None
+        if plan["action"] == "watch" and plan.get("last_tick_id"):
+            last = self._schedule_tick_document(plan["last_tick_id"])
+            if last["schedule_id"] != identity or last["action"] != "watch" or last["tick_index"] != plan["ticks_completed"]:
+                raise ValueError("watch receipt differs from committed schedule")
+            last_watch = self.load_watch(last["watch_id"])
+            if last_watch["screen_id"] != last["screen_id"]:
+                raise ValueError("watch selection differs from committed screen")
+            watch_receipt = {"watch_id": last["watch_id"], "screen_id": last["screen_id"],
+                             "size_id": last["size_id"], "as_of": last_watch["as_of"],
+                             "signal_id": self.screens.load(last["screen_id"])["signal_id"]}
+        data = {"schedule_id": identity, "preparation_stop": plan.get("preparation_stop"), "last_watch": watch_receipt, "recovery_status": status, "schedule_state": schedule_state, "action": plan["action"],
                 "committed_ticks": plan["ticks_completed"], "last_committed_tick_id": plan.get("last_tick_id"),
                 "tick_budget": plan["max_ticks"], "next_sequence": sequence if schedule_state == "OPEN" or has_intent else None, "attempt_clock": attempt_clock,
                 "next_due": plan["next_due"], "result_id": result_id, "receipt_present": has_receipt,
@@ -1402,7 +1506,7 @@ class ResearchStrategyWorkspace:
                               scope="workspace.research-strategy", model_identity=identity,
                               evidence_state="SCHEDULE_CHANGED_DURING_INSPECTION")
 
-    def tick_schedule(self, payload: dict[str, Any]) -> Contract:
+    def tick_schedule(self, payload: dict[str, Any], *, _watch_after: int | None = None) -> Contract:
         """Run one due schedule action and persist a tick receipt.
 
         If ``now`` is before ``next_due``, returns STALE without executing.
@@ -1426,7 +1530,17 @@ class ResearchStrategyWorkspace:
                 if (getattr(exc, "sqlite_errorcode", 0) & 255) != sqlite3.SQLITE_BUSY:
                     raise
                 return self._uncertain_tick(identity, clock, "SCHEDULE_TICK_IN_PROGRESS")
-            return self._tick_locked(self.load_schedule_state(identity), clock, connection)
+            plan = self.load_schedule_state(identity)
+            if _watch_after is not None:
+                # Additional fence for the opt-in local watch process. Never
+                # resume an ambiguous attempt or switch to an offline cycle.
+                if plan["action"] != "watch" or plan["ticks_completed"] != _watch_after:
+                    return self._uncertain_tick(identity, clock, "WATCH_PROGRESS_CHANGED")
+                stem = f"schedule-attempts/{identity}/{_watch_after + 1}"
+                if any(self._path(stem + suffix).exists() for suffix in (
+                        ".intent.json", ".result.json", ".candidate.json")):
+                    return self._uncertain_tick(identity, clock, "INSPECTION_REQUIRED")
+            return self._tick_locked(plan, clock, connection)
 
     @staticmethod
     def _uncertain_tick(identity: str, clock: pd.Timestamp, reason: str) -> Contract:
@@ -1443,6 +1557,8 @@ class ResearchStrategyWorkspace:
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
                                   classification="UNAVAILABLE", scope="workspace.research-strategy",
                                   error=public_error("DATA_UNAVAILABLE"))
+        if plan.get("preparation_stop"):
+            return self._uncertain_tick(plan["schedule_id"], clock, plan["preparation_stop"]["reason"])
         if plan.get("alpha_decayed"):
             return Contract.admit(
                 State.STALE,
@@ -1533,6 +1649,14 @@ class ResearchStrategyWorkspace:
             result_contract = self._contract(saved_result, identity_key=plan["action"] + "_id")
         else:
             result_contract = self.cycle(request) if plan["action"] == "cycle" else self.watch(request)
+        if request.stop is not None:
+            # Only the pre-OMS gate can set this field. A denied decision
+            # consumes no tick. Persist the reason under the same writer lock.
+            connection.execute("CREATE TABLE preparation_stop (id INTEGER PRIMARY KEY CHECK(id=1), evidence BLOB NOT NULL)")
+            payload = dumps({"stop": request.stop, "sha256": _hash(request.stop)}).encode()
+            connection.execute("INSERT INTO preparation_stop VALUES (1, ?)", (payload,))
+            intent.unlink()
+            return result_contract
         executed = result_contract.to_dict()
         if executed["state"] != State.AVAILABLE.value or not isinstance(executed.get("data"), dict):
             # A normal non-admission may be retried with newly available data.
@@ -1542,6 +1666,7 @@ class ResearchStrategyWorkspace:
                                   source="persisted-research-strategy",
                                   classification=executed["provenance"]["classification"],
                                   as_of=executed["provenance"].get("as_of"),
+                                  evidence_state=executed["provenance"]["evidence_state"],
                                   scope="workspace.research-strategy",
                                   error=executed.get("error"),
                                   readiness="RESEARCH_ONLY")
@@ -1783,7 +1908,7 @@ class ResearchStrategyWorkspace:
             raise ValueError("schedule tick integrity mismatch")
         return document
 
-    def schedule_outcome(self, payload: dict[str, Any]) -> Contract:
+    def schedule_outcome(self, payload: dict[str, Any], *, _saved: dict | None = None) -> Contract:
         """Score the committed decision using the original schedule's fixed barriers."""
         keys = {"schedule_id", "tick_id", "outcome_dataset_id", "now"}
         fields = _fields(payload, keys | {"one_way_cost_bps"}, keys)
@@ -1812,12 +1937,14 @@ class ResearchStrategyWorkspace:
             if not size:
                 return self._uncertain_tick(plan["schedule_id"], at, "NO_SIZED_BOOK")
             evaluated = self.exit_eval({"size_id": size, "now": at.isoformat(),
-                                        "outcome_dataset_id": fields["outcome_dataset_id"], **plan["exit_eval_request"]})
+                                        "outcome_dataset_id": fields["outcome_dataset_id"], **plan["exit_eval_request"]},
+                                       _verify_id=sha256(_saved["exit_eval_id"]) if _saved is not None else None)
             exit_result = evaluated.to_dict()
             if exit_result["state"] != State.AVAILABLE.value:
                 return evaluated
             saved = exit_result["data"]
-            feedback = self.feedback({"exit_eval_ids": [saved["exit_eval_id"]]})
+            feedback = self.feedback({"exit_eval_ids": [saved["exit_eval_id"]]},
+                                     _verify_id=sha256(_saved["feedback_id"]) if _saved is not None else None)
             result = feedback.to_dict()
             if result["state"] != State.AVAILABLE.value:
                 return feedback
@@ -1838,7 +1965,11 @@ class ResearchStrategyWorkspace:
             report["cost_sensitivity"] = path_costs(self.load_size(size), saved, grid)
         identity = _hash(report)
         report["outcome_id"] = identity
-        write_immutable(self._path("schedule-outcomes/" + identity + ".json"), dumps(report).encode())
+        if _saved is not None:
+            if dumps(report) != dumps(_saved):
+                raise ValueError("scheduled outcome differs from rebuilt decision evidence")
+        else:
+            write_immutable(self._path("schedule-outcomes/" + identity + ".json"), dumps(report).encode())
         return self._contract(report, title="Scheduled research outcome", model_version=report["schema_version"],
                               evidence="COMMITTED_TICK_AND_PINNED_OUTCOME_PANEL", identity_key="outcome_id")
 
@@ -1854,19 +1985,51 @@ class ResearchStrategyWorkspace:
         if (report.get("outcome_id") != identity or report.get("schema_version") != "gig.research-strategy.schedule-outcome.v1"
                 or _hash({key: value for key, value in report.items() if key != "outcome_id"}) != identity):
             raise ValueError("scheduled outcome integrity mismatch")
+        request = {key: report[key] for key in ("schedule_id", "tick_id", "outcome_dataset_id")}
+        request["now"] = report["as_of"]
         if "cost_sensitivity" in report:
-            try:
-                evaluation = self.load_exit_eval(report["exit_eval_id"])
-                book = self.load_size(report["size_id"])
-            except FileNotFoundError:
-                return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
-                                      classification="UNAVAILABLE", scope="workspace.research-strategy",
-                                      error=public_error("DATA_UNAVAILABLE"))
-            grid = [r["one_way_bps"] for r in report["cost_sensitivity"]["scenarios"]]
-            if evaluation["rows"] != report["rows"] or path_costs(book, evaluation, grid) != report["cost_sensitivity"]:
-                raise ValueError("saved cost sensitivity differs from original evidence")
-        return self._contract(report, title="Scheduled research outcome", model_version=report["schema_version"],
-                              evidence="COMMITTED_TICK_AND_PINNED_OUTCOME_PANEL", identity_key="outcome_id")
+            request["one_way_cost_bps"] = [r["one_way_bps"] for r in report["cost_sensitivity"]["scenarios"]]
+        return self.schedule_outcome(request, _saved=report)
+
+    def compare_outcomes(self, payload: dict[str, Any], *, _verify_id: str | None = None) -> Contract:
+        keys = {"left_outcome_id", "right_outcome_id"}
+        fields = _fields(payload, keys, keys)
+        results = []
+        for key in ("left_outcome_id", "right_outcome_id"):
+            verified = self.replay_schedule_outcome({"outcome_id": fields[key]})
+            response = verified.to_dict()
+            if response["state"] != State.AVAILABLE.value:
+                return verified
+            results.append(response["data"])
+        left, right = results
+        comparison = compare_paths(left, right)
+        report = {"schema_version": "gig.research-strategy.matched-outcomes.v1",
+                  "dataset_id": left["dataset_id"], "source": left["source"],
+                  "input_classification": left["input_classification"], "as_of": left["as_of"],
+                  "request": fields, "comparison": comparison, "broker_connected": False,
+                  "trading_approved": False, "economically_validated": False}
+        identity = _hash(report)
+        report["comparison_id"] = identity
+        if _verify_id is not None:
+            if identity != _verify_id:
+                raise ValueError("matched decision evidence has changed")
+        else:
+            write_immutable(self._path("matched-outcomes/" + identity + ".json"), dumps(report).encode())
+        return self._contract(report, title="Matched research decisions", model_version=report["schema_version"],
+                              evidence="REBUILT_SAME_WINDOW_MODEL_COSTS", identity_key="comparison_id")
+
+    def replay_comparison(self, payload: dict[str, Any]) -> Contract:
+        _fields(payload, {"comparison_id"}, {"comparison_id"})
+        identity = sha256(payload["comparison_id"])
+        try:
+            document = loads(self._path("matched-outcomes/" + identity + ".json").read_bytes())
+        except FileNotFoundError:
+            return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
+                                  classification="UNAVAILABLE", scope="workspace.research-strategy",
+                                  error=public_error("DATA_UNAVAILABLE"))
+        if document.pop("comparison_id", None) != identity or _hash(document) != identity:
+            raise ValueError("matched decision integrity mismatch")
+        return self.compare_outcomes(document["request"], _verify_id=identity)
 
     def load_schedule_state(self, schedule_id: str) -> dict[str, Any]:
         plan = self.load_schedule(schedule_id)
@@ -1877,6 +2040,15 @@ class ResearchStrategyWorkspace:
         if journal.is_file():
             with closing(sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True)) as reader:
                 reader.execute("BEGIN")
+                if reader.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='preparation_stop'").fetchone():
+                    saved_stop = reader.execute("SELECT evidence FROM preparation_stop WHERE id=1").fetchone()
+                    if not saved_stop:
+                        raise ValueError("missing preparation stop")
+                    record = loads(bytes(saved_stop[0]))
+                    stop = record["stop"]
+                    if _hash(stop) != record["sha256"] or stop["schedule_id"] != plan["schedule_id"]:
+                        raise ValueError("preparation stop integrity mismatch")
+                    plan["preparation_stop"] = stop
                 if reader.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='completed_ticks'").fetchone():
                     last_indexed = reader.execute("SELECT tick_index,tick_id FROM completed_ticks ORDER BY tick_index DESC LIMIT 1").fetchone()
                 if reader.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='progress'").fetchone():
@@ -1888,6 +2060,8 @@ class ResearchStrategyWorkspace:
                             raise ValueError("schedule progress checksum mismatch")
         if pointer is None and pointer_path.is_file():
             pointer = loads(pointer_path.read_bytes())
+        if plan.get("preparation_stop") and plan["preparation_stop"]["sequence"] != (pointer or {}).get("ticks_completed", 0) + 1:
+            raise ValueError("preparation stop differs from committed progress")
         if last_indexed and (pointer is None or last_indexed != (pointer.get("ticks_completed"), pointer.get("last_tick_id"))):
             raise ValueError("schedule pointer differs from the committed tick index")
         if pointer is not None:
@@ -2012,7 +2186,7 @@ class ResearchStrategyWorkspace:
                 selection["inspection_errors"] += 1
                 continue
             if (plan["ticks_completed"] >= plan["max_ticks"] or plan.get("alpha_decayed")
-                    or plan.get("factor_breached") or clock < due):
+                    or plan.get("factor_breached") or plan.get("preparation_stop") or clock < due):
                 continue
             rows.append({key: plan[key] for key in ("schedule_id", "action", "next_due", "ticks_completed",
                                                       "max_ticks", "dataset_id")})
@@ -2173,6 +2347,10 @@ class ResearchStrategyWorkspace:
                                       scope="workspace.research-strategy",
                                       error=public_error("DATA_UNAVAILABLE"))
         at = _evidence_clock(fields["now"], screen, dataset, previous_size)
+        if not screen["usable_for_portfolio"] or screen_expired(screen, at):
+            return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
+                                  classification="UNAVAILABLE", scope="workspace.research-strategy",
+                                  evidence_state="SCREEN_NOT_ACTIONABLE", error=public_error("DATA_UNAVAILABLE"))
         portfolio = _positive(fields["portfolio_notional"], "portfolio_notional")
         name_cap = _positive(fields["max_name_notional"], "max_name_notional")
         lot = int(fields["lot_size"])
@@ -2341,8 +2519,8 @@ class ResearchStrategyWorkspace:
                                   classification="UNAVAILABLE", scope="workspace.research-strategy",
                                   error=public_error("DATA_UNAVAILABLE"))
         for mark in marks.values():
-            age = (at - aware_timestamp(mark["as_of"])).total_seconds()
-            if age > maximum:
+            age_ns = at.value - aware_timestamp(mark["as_of"]).value
+            if age_ns < 0 or age_ns > maximum * 1_000_000_000:
                 return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
                                       classification="UNAVAILABLE", scope="workspace.research-strategy",
                                       error=public_error("DATA_UNAVAILABLE"))

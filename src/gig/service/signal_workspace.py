@@ -443,13 +443,25 @@ class SignalWorkspace:
         if isinstance(payload, dict) and payload.get("operation") == "from-pairs":
             body = {key: value for key, value in payload.items() if key != "operation"}
             return self.run_from_pairs(body)
+        try:
+            request, runs, dataset = self.resolve_ensemble(payload)
+        except FileNotFoundError:
+            return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-signals", classification="UNAVAILABLE",
+                scope="workspace.research-signals", error=public_error("DATA_UNAVAILABLE"))
+        return self._persist(score_runs(runs, dataset, request))
+
+    def resolve_ensemble(self, payload: dict[str, Any]):
+        """Validate model inputs at the supplied decision clock without writing a signal."""
         fields = _fields(payload, {"run_ids", "now", "lookback", "min_ic_observations",
                                    "max_ic_drift_psi", "min_ic_ir", "min_ic_tstat", "model_budget", "operation"},
                          {"run_ids", "now"})
         ids = fields["run_ids"]
-        if not isinstance(ids, list) or not 1 <= len(ids) <= 8 or len(set(ids)) != len(ids):
+        if not isinstance(ids, list) or not 1 <= len(ids) <= 8:
             raise ValueError("one to eight distinct saved run identities required")
-        request = {"run_ids": sorted(sha256(i) for i in ids), "now": aware_timestamp(fields["now"]).isoformat(),
+        checked = sorted(sha256(i) for i in ids)
+        if len(set(checked)) != len(checked):
+            raise ValueError("one to eight distinct saved run identities required")
+        request = {"run_ids": checked, "now": aware_timestamp(fields["now"]).isoformat(),
             "lookback": integer(fields.get("lookback", 20), 2, 200, "lookback"),
             "min_ic_observations": integer(fields.get("min_ic_observations", 5), 2, 200, "min_ic_observations")}
         if "model_budget" in fields:
@@ -470,34 +482,27 @@ class SignalWorkspace:
                     "declared_trials": integer(control["declared_trials"], len(ids), 10000, "declared_trials"),
                     "family_alpha_bps": integer(control["family_alpha_bps"], 1, 1000, "family_alpha_bps"),
                 }
-        if "max_ic_drift_psi" in fields:
-            limit = float(fields["max_ic_drift_psi"])
-            if not np.isfinite(limit) or limit <= 0:
-                raise ValueError("max_ic_drift_psi must be a positive finite decimal")
-            request["max_ic_drift_psi"] = limit
-        if "min_ic_ir" in fields:
-            floor = float(fields["min_ic_ir"])
-            if not np.isfinite(floor):
-                raise ValueError("min_ic_ir must be a finite decimal")
-            request["min_ic_ir"] = floor
-        if "min_ic_tstat" in fields:
-            floor = float(fields["min_ic_tstat"])
-            if not np.isfinite(floor):
-                raise ValueError("min_ic_tstat must be a finite decimal")
-            request["min_ic_tstat"] = floor
+        for key in ("max_ic_drift_psi", "min_ic_ir", "min_ic_tstat"):
+            if key in fields:
+                value = fields[key]
+                if type(value) not in (int, float, str):
+                    raise ValueError(f"{key} must be a finite decimal")
+                try:
+                    threshold = float(value)
+                except (ValueError, OverflowError) as exc:
+                    raise ValueError(f"{key} must be a finite decimal") from exc
+                if not np.isfinite(threshold) or (key == "max_ic_drift_psi" and threshold <= 0):
+                    raise ValueError(f"invalid {key} threshold")
+                request[key] = threshold
         if request["min_ic_observations"] > request["lookback"]:
             raise ValueError("minimum IC observations exceeds the selected lookback")
-        try:
-            runs = [PersistedResearchWorkspace(self.base_dir).load(i) for i in request["run_ids"]]
-            if len({r["dataset_id"] for r in runs}) != 1:
-                raise ValueError("ensemble models must share one admitted dataset identity")
-            dataset = PersistedDatasetWorkspace(self.base_dir).load(runs[0]["dataset_id"])
-        except FileNotFoundError:
-            return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-signals", classification="UNAVAILABLE",
-                scope="workspace.research-signals", error=public_error("DATA_UNAVAILABLE"))
+        runs = [PersistedResearchWorkspace(self.base_dir).load(i) for i in request["run_ids"]]
+        if len({r["dataset_id"] for r in runs}) != 1:
+            raise ValueError("ensemble models must share one admitted dataset identity")
+        dataset = PersistedDatasetWorkspace(self.base_dir).load(runs[0]["dataset_id"])
         if any(not r["usable_for_portfolio"] or aware_timestamp(r["as_of"]) > aware_timestamp(request["now"]) for r in runs):
             raise ValueError("run is unavailable at this time or is not an eligible forecasting/ranking model")
-        return self._persist(score_runs(runs, dataset, request))
+        return request, runs, dataset
 
     def run_from_dataset(self, payload: dict[str, Any]) -> Contract:
         """Cross-sectional momentum / mean-reversion ranks from a saved return panel."""

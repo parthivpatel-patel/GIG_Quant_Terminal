@@ -163,3 +163,40 @@ class SupplyClaimsTests(unittest.TestCase):
         self.assertEqual([w["change"] for w in result["path_changes"]], ["ALTERNATIVE_COUNT_CHANGED"])
         with self.assertRaisesRegex(ValueError, "already known"):
             self.workspace.run({**q, "base_record_id": future})
+
+    def test_shock_rebuilds_alternatives_without_counting_opposed_or_removed_paths(self):
+        text = ("NYSE:B supplies NYSE:A.\nNYSE:C supplies NYSE:A.\nNYSE:D supplies NYSE:B.\n"
+                "NYSE:D supplies NYSE:C.\nNYSE:E supplies NYSE:B.\nNYSE:F supplies NYSE:C.\n"
+                "NYSE:E supplies NYSE:F.\nNYSE:G supplies NYSE:B.\nNYSE:G may supply NYSE:C.\n"
+                "NYSE:A supplies NYSE:D.")
+        doc = self.admit(text)
+        paths = self.workspace.run(dict(operation="dependency-paths", document_ids=[doc], as_of=EARLY,
+                                        focus="NYSE:A", direction="UPSTREAM", max_hops=3)).to_dict()["data"]
+        params = dict(operation="dependency-stress", path_record_id=paths["record_id"], removed_mentions=["NYSE:B"])
+        result = self.workspace.run(params).to_dict()["data"]
+        effects = {r["mention"]: r for r in result["effects"]}
+        self.assertEqual(effects["NYSE:D"]["effect"], "FEWER_SHORTEST_PATHS")
+        self.assertEqual(effects["NYSE:D"]["after"]["path"], ["NYSE:A", "NYSE:C", "NYSE:D"])
+        self.assertEqual(effects["NYSE:E"]["effect"], "LONGER_PATH")
+        self.assertEqual(effects["NYSE:E"]["after"]["hops"], 3)
+        self.assertEqual(effects["NYSE:G"]["effect"], "NO_PATH_WITHIN_BOUND")
+        self.assertEqual(result["metrics"]["indirect_losses"], 1)
+        self.assertFalse(result["trading_approved"])
+        self.assertEqual(result["financial_impact"], "UNKNOWN")
+        self.assertNotIn("NYSE:A", effects)
+        for edge in effects["NYSE:E"]["after"]["claim_indices"]:
+            c = result["rows"][edge]["evidence"][0]["citation"]
+            self.assertEqual(hashlib.sha256(text.encode()[c["source_start"]:c["source_end"]]).hexdigest(), c["excerpt_sha256"])
+        self.admit("NYSE:B does not supply NYSE:A.", LATE)
+        restored = FinancialIntelligenceWorkspace(self.base).run({"operation": "research-replay",
+                                                                "record_id": result["record_id"]}).to_dict()["data"]
+        self.assertEqual(restored["record_id"], result["record_id"])
+        self.assertEqual(restored["effects"], result["effects"])
+        joint = self.workspace.run({**params, "removed_mentions": ["NYSE:C", "NYSE:B"]}).to_dict()
+        self.assertEqual(joint["data"]["metrics"]["reachable_after"], 0)
+        self.assertEqual(joint, self.workspace.run({**params, "removed_mentions": ["NYSE:B", "NYSE:C"]}).to_dict())
+        for bad in ([], "NYSE:B", ["NYSE:B"]*2, ["NYSE:A"], ["NYSE:X"], [{}], ["NYSE:B"]*5):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.workspace.run({**params, "removed_mentions": bad})
+        with self.assertRaisesRegex(ValueError, "saved dependency"):
+            self.workspace.run({**params, "path_record_id": result["record_id"]})

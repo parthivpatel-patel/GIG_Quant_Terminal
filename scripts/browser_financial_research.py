@@ -249,6 +249,18 @@ def main():
         check("saved paths retain their source and witness identities",
               status == 200 and saved["data"]["record_id"] == traced["data"]["record_id"]
               and saved["data"]["witnesses"] == traced["data"]["witnesses"])
+        stress = select("dependency-stress")
+        check("removal scenario pins an explicit cited path", stress["path_record_id"] == traced["data"]["record_id"]
+              and stress["removed_mentions"] == ["NYSE:SYNA"])
+        status, shock, summary = run("dependency-stress")
+        check("removing the cited supplier isolates its indirect source",
+              status == 200 and shock["data"]["metrics"]["indirect_losses"] == 1
+              and "NO PATH WITHIN BOUND" in summary and "Financial impact" in summary and "bytes [" in summary)
+        page.locator("#analysis-summary").screenshot(path=str(args.evidence_dir / "dependency-stress.png"))
+        status, rebuilt, _ = run("record-replay")
+        check("exclusion recomputes against original cited disclosures", status == 200
+              and rebuilt["data"]["record_id"] == shock["data"]["record_id"]
+              and rebuilt["data"]["effects"] == shock["data"]["effects"])
         status, _, _ = run("supply-document", {"source_id": "authored-dependency-graph",
             "text": "NYSE:SYNA does not supply NASDAQ:SYNB.\nNYSE:SYNC supplies NYSE:SYNA.\nNYSE:SYND supplies NASDAQ:SYNB."})
         status, updated, _ = run("paths")

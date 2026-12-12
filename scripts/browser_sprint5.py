@@ -258,12 +258,26 @@ def main():
                     page.locator("#analysis-summary").screenshot(path=str(output / "rank-overlap.png"))
                     check("overlap abstention replays from the same pinned models",
                           action("signals-replay")["data"] == dissimilar)
+                    pinned = action("ensemble-schedule", "research-strategy")["data"]
+                    check("ensemble schedule pins saved estimators and panel without requesting fills",
+                          pinned["request"]["run_ids"] == sorted(budget["run_ids"]) and
+                          pinned["dataset_id"] == dataset["data"]["dataset_id"] and not pinned["request"]["fill"]
+                          and pinned["ticks_completed"] == 0 and not pinned["trading_approved"]
+                          and pinned["ensemble_sha256"] in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "ensemble-binding.png"))
                     # A later dataset is reserved for scoring the previously saved decision.
                     decision = "2026-11-02T15:35:00Z"
                     early = action("research-dataset", change={"end": decision, "as_of": decision})
                     signal_ids = [action("research-factor", "research-screen", change={
                         "now": clock, "momentum_lookback": 10, "reversion_lookback": 4, "buy_threshold": 0.0,
                         "sell_threshold": -0.000001})["data"]["signal_id"] for clock in (decision, "2026-11-02T15:36:00Z")]
+                    expired = action("research-screen", change={"signal_id": signal_ids[0], "now": "2026-11-02T15:36:00Z",
+                                     "ttl_seconds": 30, "buy_threshold": 0., "sell_threshold": -.000001})["data"]
+                    check("expired screen retains frozen research labels while blocking allocation",
+                          expired["metrics"]["signal_expired"] and not expired["usable_for_portfolio"] and
+                          "EXPIRED" in page.locator("#analysis-summary").inner_text() and
+                          "Blocked" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "screen-expiry.png"))
                     plan = action("research-schedule", "research-strategy", change={
                         "action": "watch", "now": decision, "request": {
                             "signal_ids": signal_ids, "buy_threshold": 0.0, "sell_threshold": -0.000001,
@@ -281,6 +295,10 @@ def main():
                           inspection["last_committed_tick_id"] == tick["data"]["tick_id"]
                           and inspection["recovery_status"] == "NO_PENDING_MARKER" and inspection["committed_ticks"] == 1
                           and inspection["oms_effects_reconciled"] is False and inspection["writer_liveness"] == "UNKNOWN")
+                    check("watch receipt displays the latest committed signal without implying a running process",
+                          inspection["last_watch"]["watch_id"] == tick["data"]["watch_id"]
+                          and inspection["last_watch"]["signal_id"] == signal_ids[0]
+                          and "Signal consumed" in page.locator("#analysis-summary").inner_text())
                     check("execution recovery summary labels uncertainty", "Worker liveness" in page.locator("#analysis-summary").inner_text())
                     check("recovery does not equate local results with reconciled effects",
                           inspection["local_candidate"] is None and "cannot release the execution fence" in page.locator("#analysis-summary").inner_text())
@@ -316,6 +334,34 @@ def main():
                     page.locator("#analysis-summary").screenshot(path=str(output / "sized-attribution.png"))
                     check("attribution replays the same systematic and specific contributions",
                           action("factor-attribution-replay", "research-strategy")["data"] == factors)
+                    other = action("research-schedule", "research-strategy", change={
+                        "action": "watch", "now": decision, "request": plan["data"]["request"],
+                        "stop_loss_pct": "0.0001", "take_profit_pct": "0.0001", "exit_eval": True,
+                        "horizon_bars": 3, "cost_rebalance": False, "factor_rebalance": False,
+                        "factor_exposure": False, "materialize_rebalance": False, "factor_attribution": False})
+                    action("research-schedule-tick", "research-strategy", change={"now": decision})
+                    second = action("schedule-outcome", "research-strategy", change={
+                        "outcome_dataset_id": dataset["data"]["dataset_id"], "now": dataset["data"]["as_of"]})["data"]
+                    matched = action("compare-outcomes", "research-strategy")["data"]
+                    check("same clocks, different registered barriers and four cost levels",
+                          other["data"]["schedule_id"] == second["schedule_id"] and
+                          matched["request"] == {"left_outcome_id": outcome["outcome_id"], "right_outcome_id": second["outcome_id"]}
+                          and len(matched["comparison"]["scenarios"]) == 4 and not matched["trading_approved"]
+                          and "Modeled net per entry dollar" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "matched-decisions.png"))
+                    check("matched decisions rebuild identically", action("compare-outcomes-replay", "research-strategy")["data"] == matched)
+                    # A factor-only screen cannot meet a fitted-model IC requirement.
+                    gated = action("research-schedule", "research-strategy", change={
+                        "now": decision, "min_ic_ir": 0., "max_ticks": 1})["data"]
+                    blocked = action("research-schedule-tick", "research-strategy", expect="UNKNOWN", change={
+                        "now": decision, "schedule_id": gated["schedule_id"]})
+                    stopped = action("schedule-recovery", "research-strategy", change={"schedule_id": gated["schedule_id"]})["data"]
+                    check("missing signal quality stops a cycle before intent preparation",
+                          blocked["provenance"]["evidence_state"] == "MIN_IC_IR_UNKNOWN"
+                          and stopped["schedule_state"] == "STOPPED_BY_RISK_POLICY"
+                          and stopped["preparation_stop"]["prepared_orders"] == stopped["committed_ticks"] == 0
+                          and "Stopped before preparation" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "preparation-stop.png"))
                     check("no JavaScript exceptions", not errors, errors)
                     browser.close()
             except Exception as exc:

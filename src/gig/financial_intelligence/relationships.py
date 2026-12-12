@@ -97,40 +97,7 @@ def dependency_paths(corpus: FinancialCorpus, document_ids, as_of, focus, direct
     if direction not in ("UPSTREAM", "DOWNSTREAM") or type(max_hops) is not int or not 1 <= max_hops <= 4:
         raise ValueError("select upstream or downstream and one to four hops")
     claims = supply_claims(corpus, document_ids, as_of, replay=replay)
-    graph: dict[str, list[tuple[str, int]]] = {}
-    blocked = []
-    for index, row in enumerate(claims["rows"]):
-        if row["wording_state"] != "ASSERTED":
-            blocked.append(index)
-            continue
-        start, end = row["supplier_mention"], row["customer_mention"]
-        if direction == "UPSTREAM":
-            start, end = end, start
-        graph.setdefault(start, []).append((end, index))
-
-    frontier: dict[str, tuple[list[str], list[int], int]] = {focus: ([focus], [], 1)}
-    seen = {focus}
-    witnesses = []
-    for hops in range(1, max_hops + 1):
-        following: dict[str, tuple[list[str], list[int], int]] = {}
-        for node, (path, edges, count) in sorted(frontier.items()):
-            for neighbor, index in graph.get(node, []):
-                if neighbor in seen:
-                    continue
-                prior = following.get(neighbor)
-                witness = (path + [neighbor], edges + [index])
-                if prior is not None:
-                    witness = min(witness, (prior[0], prior[1]))
-                following[neighbor] = (*witness, count + (prior[2] if prior else 0))
-        for neighbor, (path, edges, count) in sorted(following.items()):
-            citations = [e["citation"] for i in edges for e in claims["rows"][i]["evidence"]]
-            witnesses.append({"mention": neighbor, "hops": hops, "path": path, "claim_indices": edges,
-                              "shortest_path_count": count, "relationship_truth": "UNKNOWN",
-                              "latest_cited_knowledge": max((c["known_at"] for c in citations), key=aware_timestamp)})
-        seen.update(following)
-        frontier = following
-        if not frontier:
-            break
+    witnesses, blocked = _trace(claims, focus, direction, max_hops, frozenset())
     body = {**claims, "operation": "dependency-paths", "profile": "directed-supply-witness-v1",
             "focus": focus, "direction": direction, "max_hops": max_hops,
             "metrics": {**claims["metrics"], "reachable_mentions": len(witnesses),
@@ -216,4 +183,89 @@ def compare_dependencies(corpus: FinancialCorpus, base_record_id: str, compariso
             "classification": "SYNTHETIC", "relationship_truth": "UNKNOWN", "economic_exposure": "UNKNOWN",
             "trading_approved": False, "scope": "Only changes in selected authored wording and shortest witnesses. "
             "An absent statement does not establish denial or termination of a relationship."}
+    return {**body, "record_id": digest(body)}
+
+
+def _trace(claims: dict, focus: str, direction: str, max_hops: int, removed: frozenset[str]) -> tuple[list[dict], list[int]]:
+    graph: dict[str, list[tuple[str, int]]] = {}
+    blocked = []
+    for index, row in enumerate(claims["rows"]):
+        if row["wording_state"] != "ASSERTED":
+            blocked.append(index)
+            continue
+        start, end = row["supplier_mention"], row["customer_mention"]
+        if direction == "UPSTREAM":
+            start, end = end, start
+        if start not in removed and end not in removed:
+            graph.setdefault(start, []).append((end, index))
+
+    frontier: dict[str, tuple[list[str], list[int], int]] = {focus: ([focus], [], 1)}
+    seen = {focus}
+    witnesses = []
+    for hops in range(1, max_hops + 1):
+        following: dict[str, tuple[list[str], list[int], int]] = {}
+        for node, (path, edges, count) in sorted(frontier.items()):
+            for neighbor, index in graph.get(node, []):
+                if neighbor in seen:
+                    continue
+                prior = following.get(neighbor)
+                witness = (path + [neighbor], edges + [index])
+                if prior is not None:
+                    witness = min(witness, (prior[0], prior[1]))
+                following[neighbor] = (*witness, count + (prior[2] if prior else 0))
+        for neighbor, (path, edges, count) in sorted(following.items()):
+            citations = [e["citation"] for i in edges for e in claims["rows"][i]["evidence"]]
+            witnesses.append({"mention": neighbor, "hops": hops, "path": path, "claim_indices": edges,
+                              "shortest_path_count": count, "relationship_truth": "UNKNOWN",
+                              "latest_cited_knowledge": max((c["known_at"] for c in citations), key=aware_timestamp)})
+        seen.update(following)
+        frontier = following
+        if not frontier:
+            break
+    return witnesses, blocked
+
+
+def dependency_stress(corpus: FinancialCorpus, path_record_id: str, removed_mentions: list[str]) -> dict:
+    """Exclude cited nodes and recompute paths over all selected unopposed assertions."""
+    from gig.financial_intelligence import research
+
+    if (not isinstance(removed_mentions, list) or not 1 <= len(removed_mentions) <= 4
+            or not all(isinstance(item, str) for item in removed_mentions)
+            or len(set(removed_mentions)) != len(removed_mentions)):
+        raise ValueError("select one to four distinct reachable mentions")
+    if research.load(corpus, path_record_id)["operation"] != "dependency-paths":
+        raise ValueError("a saved dependency path study is required")
+    original = research.replay(corpus, path_record_id)
+    prior = {item["mention"]: item for item in original["witnesses"]}
+    removed = frozenset(removed_mentions)
+    if not removed.issubset(prior):
+        raise ValueError("only previously reachable mentions can be removed")
+    after, _ = _trace(original, original["focus"], original["direction"], original["max_hops"], removed)
+    remaining = {item["mention"]: item for item in after}
+    rows = []
+    counts = dict.fromkeys(("REMOVED", "NO_PATH_WITHIN_BOUND", "LONGER_PATH", "FEWER_SHORTEST_PATHS", "UNCHANGED"), 0)
+    for name, previous in sorted(prior.items()):
+        current = remaining.get(name)
+        if name in removed:
+            change = "REMOVED"
+        elif current is None:
+            change = "NO_PATH_WITHIN_BOUND"
+        elif current["hops"] > previous["hops"]:
+            change = "LONGER_PATH"
+        elif current["shortest_path_count"] < previous["shortest_path_count"]:
+            change = "FEWER_SHORTEST_PATHS"
+        else:
+            change = "UNCHANGED"
+        counts[change] += 1
+        rows.append({"mention": name, "effect": change, "before": previous, "after": current})
+    body = {**original, "operation": "dependency-stress", "profile": "cited-node-removal-v1",
+            "path_record_id": path_record_id, "removed_mentions": sorted(removed),
+            "effects": rows, "effect_counts": counts, "financial_impact": "UNKNOWN",
+            "scope": "Authored wording only. Losing a cited route within the hop limit does not establish a supply disruption."}
+    del body["record_id"]
+    body["original_witnesses"] = body.pop("witnesses")
+    body["original_path_state"] = body.pop("path_state")
+    body["original_metrics"] = body.pop("metrics")
+    body["metrics"] = {"reachable_before": len(prior), "reachable_after": len(remaining),
+                       "removed": len(removed), "indirect_losses": counts["NO_PATH_WITHIN_BOUND"]}
     return {**body, "record_id": digest(body)}
