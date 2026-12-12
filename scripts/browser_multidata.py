@@ -47,11 +47,11 @@ def main() -> int:
         page = context.new_page()
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto(url + "/#observatory", wait_until="networkidle")
-        page.wait_for_function("GIGObservatory.state()?.director?.objectives.length === 7")
+        page.wait_for_function("GIGObservatory.state()?.director?.objectives.length === 8")
         check(
-            "seven registered objectives across six datasets are visible",
-            page.locator("#director-objective-select option").count() == 7
-            and page.evaluate("GIGObservatory.state().director.datasets.length === 6"),
+            "eight registered objectives across seven datasets are visible",
+            page.locator("#director-objective-select option").count() == 8
+            and page.evaluate("GIGObservatory.state().director.datasets.length === 7"),
         )
         check(
             "no research runs before authorization",

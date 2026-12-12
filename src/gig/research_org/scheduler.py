@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from gig.research_org.backlog import APPROVED, CANDIDATE, SEED
+from gig.research_org.cross_positioning import run_cross_positioning
 from gig.research_org.cycle import status
 from gig.research_org.director import admit_claim, admit_result, propose
 from gig.research_org.energy_experiment import run_energy_direction
@@ -21,7 +22,7 @@ from gig.research_org.template_catalog import investigations, run_boc_volatility
 from gig.research_org.treasury_experiment import run_treasury
 from gig.research_org.treasury_followup import run_followup
 
-RUNNERS = {"lagged_sign": run_seeded, "futures_tsmom": run_futures, "treasury_yield": run_treasury,
+RUNNERS = {"cross_positioning": run_cross_positioning, "lagged_sign": run_seeded, "futures_tsmom": run_futures, "treasury_yield": run_treasury,
            "treasury_reversal": run_followup, "ecb_risk": run_ecb_risk,
            "boc_volatility": run_boc_volatility, "equity_range": run_equity_range, "equity_volume": run_equity_volume,
            "emini_long_share": run_positioning, "wti_direction": run_energy_direction}

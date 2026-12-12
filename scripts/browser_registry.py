@@ -52,8 +52,8 @@ def main() -> int:
         page = context.new_page()
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto(url + "/#command-center", wait_until="networkidle")
-        page.wait_for_function("document.querySelectorAll('.research-agenda-choice').length === 7")
-        check("seven registered investigation choices render in the Command Center", page.locator(".research-agenda-choice").count() == 7)
+        page.wait_for_function("document.querySelectorAll('.research-agenda-choice').length === 8")
+        check("eight registered investigation choices render in the Command Center", page.locator(".research-agenda-choice").count() == 8)
         check("all sixteen existing navigation sections remain", page.locator("#section-nav a").count() == 16)
         page.locator(f'[data-objective-id="{EQUITY[0]}"]').focus()
         page.locator(f'[data-objective-id="{EQUITY[0]}"]').press("Enter")
@@ -70,7 +70,7 @@ def main() -> int:
         page.locator("#research-dossier").screenshot(path=str(args.evidence_dir / "command-center.png"))
         screenshots.extend(["command-center-workspace.png", "command-center.png"])
         page.get_by_role("button", name="01 Director & Laboratory").click()
-        page.wait_for_function("GIGObservatory.state()?.director?.template_count === 7")
+        page.wait_for_function("GIGObservatory.state()?.director?.template_count === 8")
         check("Research Observatory receives the same investigation context", page.locator("#director-objective-select").input_value() == EQUITY[0])
         check("focusing an investigation does not approve or compute", page.evaluate("GIGObservatory.state().run_count === 0 && GIGObservatory.state().director.objectives.every(r=>r.status === 'NOT_APPROVED')"))
         for objective in EQUITY:
@@ -155,6 +155,31 @@ def main() -> int:
         check("Laboratory displays observed WTI Brier scores", energy["metrics"]["score_name"] in page.locator("#observatory-finding").inner_text())
         page.locator(".observatory-laboratory").screenshot(path=str(args.evidence_dir / "wti-direction-study.png"))
         screenshots.append("wti-direction-study.png")
+        cross = "cftc-cross-positioning-v1"
+        paired_id = "cftc-emini-wti-report-direction-2023-v1"
+        check("separate paired study has not been authorized", not any(
+            r["hypothesis_id"] == paired_id for r in page.evaluate("GIGObservatory.state().runs")))
+        page.locator("#director-objective-select").select_option(cross)
+        page.locator("#director-approve").click()
+        page.wait_for_function("(id) => GIGObservatory.state().director.objectives.find(r => r.objective_id === id)?.status === 'APPROVED'", arg=cross)
+        page.locator("#scheduler-resume").click()
+        page.wait_for_function("GIGObservatory.state().run_count === 8 && GIGObservatory.state().scheduler_state.desired === 'PAUSED'", timeout=45000)
+        paired = next(run["report"] for run in page.evaluate("GIGObservatory.state().runs") if run["hypothesis_id"] == paired_id)
+        page.locator("#observatory-filter").fill(paired_id)
+        page.locator("#observatory-history button").click()
+        check("separately approved cross-market trial preserves its negative score and both sources",
+              paired["verdict"] == "NEGATIVE" and len(paired["dataset"]["sources"]) == 2
+              and paired["metrics"]["score_name"] in page.locator("#observatory-finding").inner_text()
+              and paired["allocation_eligibility"] == "UNAVAILABLE")
+        check("paired study identifies its restricted diagnostic family and all held-out windows",
+              "two WTI tests only" in page.locator("#observatory-finding").inner_text()
+              and page.locator("#observatory-finding .laboratory-fold-table tbody tr").count() == 3)
+        page.locator("#observatory-timeline button").first.click()
+        check("paired source trace retains both pinned hashes", all(
+            r["raw_sha256"] in page.locator("#observatory-trace-detail").inner_text()
+            for r in paired["dataset"]["sources"]))
+        page.locator(".observatory-laboratory").screenshot(path=str(args.evidence_dir / "cross-positioning.png"))
+        screenshots.append("cross-positioning.png")
         page.locator('#section-nav a[href="#market-flow"]').click()
         page.wait_for_selector("#flow-positioning-cursor")
         page.locator("#flow-positioning-market").select_option("equity-index")
@@ -258,7 +283,7 @@ def main() -> int:
         page.unroute("**/api/v1/research-org/status")
         page.evaluate("GIGResearchDesk.reload()")
         page.wait_for_selector(".research-agenda-choice")
-        check("research memory recovers without automatic approval", page.locator(".research-agenda-choice").count() == 7)
+        check("research memory recovers without automatic approval", page.locator(".research-agenda-choice").count() == 8)
         actual = page.request.get(url + "/api/v1/research-org/status").json()
         hostile = "<img src=x onerror=window.GIGResearchInjection=true>"
         actual["data"]["director"]["objectives"][0]["question"] = hostile

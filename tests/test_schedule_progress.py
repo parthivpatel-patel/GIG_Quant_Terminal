@@ -170,6 +170,12 @@ def test_inspection_keeps_unacknowledged_effects_fenced_after_death(tmp_path):
         assert result["recovery_status"] == "CYCLE_EFFECTS_UNCONFIRMED" and result["committed_ticks"] == 0
         assert result["writer_liveness"] == "UNKNOWN" and result["oms_effects_reconciled"] is False
         assert result["receipt_present"] is False and result["trading_approved"] is False
+        candidate = result["local_candidate"]
+        assert candidate["status"] == "LOCAL_RESULT_ONLY"
+        cycle = restarted.load_cycle(candidate["cycle_id"])
+        assert candidate["recorded_fills"] == len(cycle["fills"]) > 0
+        assert candidate["prepared_client_ids"] == cycle["prepared_client_ids"]
+        assert cycle["schedule_dispatch"]["attempt"]["schedule_id"] == request["schedule_id"]
         assert restarted.tick_schedule(request).to_dict()["provenance"]["evidence_state"] == "OFFLINE_CYCLE_RECONCILIATION_REQUIRED"
 
 
@@ -282,3 +288,37 @@ def test_concurrent_batch_selection_and_crash_before_action(tmp_path):
     assert sorted(batch[0][0]["schedule_id"] for batch in batches) == ids
     assert all(ws.load_schedule_state(identity)["ticks_completed"] == 0 for identity in ids)
     assert ws.due_schedules(query).to_dict()["data"]["rows"][0]["schedule_id"] == ids[0]
+
+
+def test_rehashed_receipt_cannot_substitute_another_request_at_same_clock(tmp_path):
+    from gig.service.research_strategy import _hash
+    from gig.service.serialization import dumps, loads
+
+    ws, request = _plan(tmp_path)
+
+    def stop(path, payload):
+        if path.parent.name == "schedule-ticks":
+            raise OSError("after receipt")
+        return write_immutable(path, payload)
+
+    with (patch("gig.service.research_strategy.write_immutable", side_effect=stop),
+          pytest.raises(OSError, match="after receipt")):
+        ws.tick_schedule(request)
+    folder = ws._path("schedule-attempts/" + request["schedule_id"])
+    receipt = folder / "1.result.json"
+    original = loads(receipt.read_bytes())
+    cycle = ws.load_cycle(original["result_id"])
+    del cycle["cycle_id"]
+    cycle["schedule_dispatch"]["request_sha256"] = "a" * 64
+    substitute = _hash(cycle)
+    write_immutable(ws._path("cycles/" + substitute + ".json"),
+                    dumps({**cycle, "cycle_id": substitute}).encode())
+    replacement = {"attempt": original["attempt"], "result_id": substitute}
+    receipt.write_bytes(dumps({**replacement, "binding_sha256": _hash(replacement)}).encode())
+    (folder / "1.candidate.json").write_bytes(dumps({"cycle_id": substitute}).encode())
+    with patch.object(ws, "cycle", side_effect=AssertionError("repeat")):
+        with pytest.raises(ValueError, match="original dispatch"):
+            ws.schedule_recovery({"schedule_id": request["schedule_id"]})
+        with pytest.raises(ValueError, match="original dispatch"):
+            ws.tick_schedule(request)
+    assert ws.load_schedule_state(request["schedule_id"])["ticks_completed"] == 0

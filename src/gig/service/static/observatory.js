@@ -82,8 +82,11 @@
         ["Dataset", datasetName || line.dataset], ["Classification", r.classification], ["Source", typeof dataset === "object" ? dataset.source_url : null],
         ["Observation period", r.period ? `${known(r.period.start)} → ${known(r.period.end)}` : null],
         ["Acquired", typeof dataset === "object" ? dataset.retrieved_at || dataset.acquired_at : null],
-        ["Publication clock", r.publication_time], ["Source hash", typeof dataset === "object" ? dataset.sha256 || line.sha256 : line.sha256],
-        ["License", typeof dataset === "object" ? dataset.license || dataset.license_url : null]] },
+        ["Publication clock", r.publication_time || r.historical_publication_time], ["Source hash", typeof dataset === "object" ? dataset.sha256 || line.sha256 : line.sha256],
+        ["License", typeof dataset === "object" ? dataset.license || dataset.license_url : null],
+        ...(Array.isArray(dataset.sources) ? dataset.sources.flatMap(source => [
+          [source.contract_market_code, source.source_url], ["Acquired", source.acquired_at],
+          ["Archive SHA-256", source.raw_sha256], ["Source terms", source.license_url]]) : [])] },
       { id: "features", label: "Features", status: "INSPECT", rows: [
         ["Point-in-time boundary", line.point_in_time || (typeof dataset === "object" ? dataset.point_in_time : null)],
         ["Construction", r.method || r.training_boundary], ["Training boundary", r.training_boundary],
@@ -164,6 +167,10 @@
         ["Score interpretation", r.metrics.lower_score_is_better ? "Lower is better within this scoring rule only" : "Inspect declared scoring rule"]);
       if (typeof r.metrics.diagnostic_p_value === "number") rows.push(["Exploratory diagnostic p-value", num(r.metrics.diagnostic_p_value)]);
       if (typeof r.metrics.bonferroni_two_question_p_value === "number") rows.push(["Two-question Bonferroni diagnostic", num(r.metrics.bonferroni_two_question_p_value)]);
+      if (typeof r.metrics.exploratory_block_flip_p === "number") rows.push(
+        ["Six-block sign flip / exploratory", num(r.metrics.exploratory_block_flip_p)],
+        ["Bonferroni / two WTI tests only", num(r.metrics.bonferroni_two_wti_tests_p)],
+        ["Skeptic limitations", r.skeptic?.reason]);
       if (r.metrics.bootstrap && r.metrics.bootstrap.limits) rows.push(["Uncertainty limits", r.metrics.bootstrap.limits]);
     }
     finding.append(entries(rows));

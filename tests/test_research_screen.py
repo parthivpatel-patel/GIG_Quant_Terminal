@@ -16,6 +16,7 @@ from gig.service.options_workspace import OptionsWorkspace
 from gig.service.persisted_research import PersistedResearchWorkspace
 from gig.service.research_screen import (
     ResearchScreenWorkspace,
+    _hash,
     label_rows,
     match_mentions,
     option_candidate,
@@ -366,6 +367,48 @@ class ScreenFlowTests(unittest.TestCase):
         self.assertEqual(replayed["data"]["timeline"], monitored["data"]["timeline"])
         missing = self.screens.replay_monitor({"monitor_id": "0" * 64}).to_dict()
         self.assertEqual(missing["state"], "UNAVAILABLE")
+
+    def test_options_replay_requires_original_evidence_and_recomputed_decisions(self):
+        screen = self.screens.run({
+            "signal_id": self.signal["signal_id"], "buy_threshold": 0.0, "sell_threshold": -0.01,
+        }).to_dict()["data"]
+        symbol = screen["rows"][0]["instrument_id"]
+        options = OptionsWorkspace(self.base)
+        options.ingest(option_fixture(underlying_id=symbol))
+        run = options.run(option_request(underlying_id=symbol)).to_dict()["data"]
+        reopened = ResearchScreenWorkspace(self.base)
+        cases = []
+        for kind, method, arg, replay in (
+            ("link", self.screens.link_options, {"options_run_id": run["run_id"]}, reopened.replay_options_link),
+            ("scan", self.screens.scan_options, {"options_run_ids": [run["run_id"]]}, reopened.replay_options_scan),
+        ):
+            original = method({"screen_id": screen["screen_id"], **arg}).to_dict()
+            key = kind + "_id"
+            identity = original["data"][key]
+            self.assertEqual(replay({key: identity}).to_dict(), original)
+            cases.append((replay, {key: identity}))
+            forged = {k: v for k, v in original["data"].items() if k not in {key, "title"}}
+            forged["trading_approved"] = True
+            forged[key] = _hash(forged)
+            self.screens._persist_artifact("options-" + kind + "s", key, forged)
+            with self.assertRaisesRegex(ValueError, "differs from pinned"):
+                replay({key: forged[key]})
+        snapshot = options._path("snapshots/" + run["source_snapshot_id"] + ".json")
+        snapshot.rename(snapshot.with_suffix(".missing"))
+        for replay, args in cases:
+            missing = replay(args).to_dict()
+            self.assertEqual(missing["state"], "UNAVAILABLE")
+            self.assertIsNone(missing["data"])
+        snapshot.write_text("{}")
+        for replay, args in cases:
+            with self.assertRaises(ValueError):
+                replay(args)
+
+    def test_malformed_nested_run_identity_fails_before_artifact_lookup(self):
+        for method in (self.screens.scan_options, self.screens.discover_option_structures):
+            for invalid in ([{}], [None], ["0" * 64, "0" * 64], ["a"] * 40):
+                with self.assertRaises(ValueError):
+                    method({"screen_id": "0" * 64, "options_run_ids": invalid})
 
     def test_options_link_follows_the_matching_equity_stance(self):
         screen = self.screens.run({
