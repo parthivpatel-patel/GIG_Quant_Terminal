@@ -74,6 +74,27 @@ def _evidence_clock(now: Any, *records: dict[str, Any] | None) -> pd.Timestamp:
     return at
 
 
+class _ScheduledRequest(dict[str, Any]):
+    """Process-local dispatch metadata, never admitted as caller JSON fields."""
+
+    def __init__(self, plan: dict, started: dict):
+        super().__init__(plan["request"], now=started["as_of"])
+        if "previous_size_id" not in self and plan.get("last_size_id"):
+            self["previous_size_id"] = plan["last_size_id"]
+        self.attempt = dict(started)
+
+    def evidence(self) -> dict:
+        return {"attempt": self.attempt, "request_sha256": _hash(dict(self))}
+
+
+def _verify_dispatch(plan: dict, started: dict, result: dict) -> None:
+    if started.get("version") == "bound-attempt-v3":
+        expected = _ScheduledRequest(plan, started).evidence()
+        if (dumps(result.get("schedule_dispatch")) != dumps(expected)
+                or result.get("trading_approved") is not False or result.get("broker_connected", False) is not False):
+            raise ValueError("schedule result differs from original dispatch")
+
+
 class ResearchStrategyWorkspace:
     def __init__(self, base_dir: Path):
         self.workspace = TerminalWorkspace(base_dir)
@@ -488,10 +509,17 @@ class ResearchStrategyWorkspace:
                 "as_of": watch_check["as_of"], "alert_state": watch_check["alert_state"],
                 "classification": watch_check["classification"],
             }
+        if isinstance(payload, _ScheduledRequest):
+            body["schedule_dispatch"] = payload.evidence()
         identity = _hash(body)
         document = {**body, "cycle_id": identity}
         self._path("cycles").mkdir(parents=True, exist_ok=True)
         write_immutable(self._path("cycles/" + identity + ".json"), dumps(document).encode())
+        if isinstance(payload, _ScheduledRequest):
+            # Diagnostic pointer only. A crash here still requires independent OMS reconciliation.
+            attempt = payload.attempt
+            stem = f"schedule-attempts/{attempt['schedule_id']}/{attempt['sequence']}"
+            write_immutable(self._path(stem + ".candidate.json"), dumps({"cycle_id": identity}).encode())
         return self._contract(document, title="Unapproved research opportunity cycle",
                               model_version=CYCLE,
                               evidence="HASH_VERIFIED_RESEARCH_OPPORTUNITY_CYCLE",
@@ -632,6 +660,8 @@ class ResearchStrategyWorkspace:
                 "Trading stays unapproved.",
             ],
         }
+        if isinstance(payload, _ScheduledRequest):
+            body["schedule_dispatch"] = payload.evidence()
         identity = _hash(body)
         document = {**body, "watch_id": identity}
         self._path("watches").mkdir(parents=True, exist_ok=True)
@@ -1294,7 +1324,7 @@ class ResearchStrategyWorkspace:
     def _read_attempt(path: Path, identity: str, sequence: int, due: str) -> dict:
         started = loads(path.read_bytes())
         _fields(started, {"schedule_id", "sequence", "as_of", "version"}, {"schedule_id", "sequence", "as_of"})
-        if "version" in started and started["version"] != "bound-attempt-v2":
+        if "version" in started and started["version"] not in ("bound-attempt-v2", "bound-attempt-v3"):
             raise ValueError("unsupported schedule attempt format")
         if (started["schedule_id"] != identity or type(started["sequence"]) is not int
                 or started["sequence"] != sequence or aware_timestamp(started["as_of"]) < aware_timestamp(due)):
@@ -1318,6 +1348,11 @@ class ResearchStrategyWorkspace:
         if (aware_timestamp(result["as_of"]) != aware_timestamp(started["as_of"])
                 or (dataset_id is not None and result["dataset_id"] != dataset_id)):
             raise ValueError("schedule result differs from its decision clock or dataset")
+        _verify_dispatch(plan, started, result)
+        if plan["action"] == "cycle" and started.get("version") == "bound-attempt-v3":
+            pointer = path.with_name(str(started["sequence"]) + ".candidate.json")
+            if loads(pointer.read_bytes()) != {"cycle_id": identity}:
+                raise ValueError("schedule receipt differs from local candidate")
         return identity, result
 
     def schedule_recovery(self, payload: dict[str, Any]) -> Contract:
@@ -1336,6 +1371,9 @@ class ResearchStrategyWorkspace:
         intent, receipt = self._path(stem + ".intent.json"), self._path(stem + ".result.json")
         has_intent, has_receipt = intent.is_file(), receipt.is_file()
         result_id = attempt_clock = receipt_integrity = None
+        pointer = self._path(stem + ".candidate.json")
+        has_pointer = pointer.is_file()
+        candidate = None
         status = "NO_PENDING_MARKER"
         if has_intent:
             try:
@@ -1344,20 +1382,34 @@ class ResearchStrategyWorkspace:
                 return self._inspection_changed(identity)
             attempt_clock = started["as_of"]
             status = "CYCLE_EFFECTS_UNCONFIRMED" if plan["action"] == "cycle" else "WATCH_RESULT_UNCONFIRMED"
+            if has_pointer and started.get("version") == "bound-attempt-v3":
+                if plan["action"] != "cycle":
+                    raise ValueError("watch cannot produce a cycle pointer")
+                try:
+                    value = _fields(loads(pointer.read_bytes()), {"cycle_id"}, {"cycle_id"})
+                    saved = self.load_cycle(value["cycle_id"])
+                    _verify_dispatch(plan, started, saved)
+                    candidate = {"cycle_id": saved["cycle_id"], "strategy_id": saved["strategy_id"],
+                                 "prepared_client_ids": saved["prepared_client_ids"],
+                                 "recorded_fills": len(saved["fills"]), "status": "LOCAL_RESULT_ONLY"}
+                except FileNotFoundError:
+                    status = "CANDIDATE_EVIDENCE_MISSING"
             if has_receipt:
                 try:
                     result_id, _ = self._read_receipt(receipt, plan, started)
+                    if candidate and candidate["cycle_id"] != result_id:
+                        raise ValueError("schedule receipt differs from local candidate")
                     status = "RESULT_VERIFIED_PROGRESS_PENDING"
                     receipt_integrity = "ATTEMPT_RESULT_DIGEST_VERIFIED" if "version" in started else "LEGACY_RECEIPT"
                 except FileNotFoundError:
                     status = "RECEIPT_RESULT_MISSING"
-        elif has_receipt:
+        elif has_receipt or has_pointer:
             if intent.is_file():
                 return self._inspection_changed(identity)
             raise ValueError("schedule result receipt lacks its start marker")
         latest = self.load_schedule_state(identity)
         if (latest.get("last_tick_id") != plan.get("last_tick_id") or
-                (intent.is_file(), receipt.is_file()) != (has_intent, has_receipt)):
+                (intent.is_file(), receipt.is_file(), pointer.is_file()) != (has_intent, has_receipt, has_pointer)):
             return self._inspection_changed(identity)
         stopped = plan.get("alpha_decayed") or plan.get("factor_breached")
         budget_remaining = plan["max_ticks"] - plan["ticks_completed"]
@@ -1366,7 +1418,7 @@ class ResearchStrategyWorkspace:
                 "committed_ticks": plan["ticks_completed"], "last_committed_tick_id": plan.get("last_tick_id"),
                 "tick_budget": plan["max_ticks"], "next_sequence": sequence if schedule_state == "OPEN" or has_intent else None, "attempt_clock": attempt_clock,
                 "next_due": plan["next_due"], "result_id": result_id, "receipt_present": has_receipt,
-                "receipt_integrity": receipt_integrity,
+                "receipt_integrity": receipt_integrity, "local_candidate": candidate,
                 "alpha_decay_stop": plan.get("alpha_decayed", False), "factor_breach_stop": plan.get("factor_breached", False),
                 "writer_liveness": "UNKNOWN", "oms_effects_reconciled": False, "trading_approved": False}
         return Contract.admit(State.AVAILABLE, data, source="persisted-research-strategy", classification="SNAPSHOT",
@@ -1495,14 +1547,12 @@ class ResearchStrategyWorkspace:
             if plan["action"] == "cycle" and not receipt.is_file():
                 return self._uncertain_tick(plan["schedule_id"], clock, "OFFLINE_CYCLE_RECONCILIATION_REQUIRED")
         else:
-            if receipt.is_file():
+            if receipt.is_file() or self._path(stem + ".candidate.json").is_file():
                 raise ValueError("schedule result receipt lacks its start marker")
             started = {"schedule_id": plan["schedule_id"], "sequence": sequence, "as_of": clock.isoformat(),
-                       "version": "bound-attempt-v2"}
+                       "version": "bound-attempt-v3"}
             write_immutable(intent, dumps(started).encode())
-        request = {**plan["request"], "now": clock.isoformat()}
-        if "previous_size_id" not in request and plan.get("last_size_id"):
-            request["previous_size_id"] = plan["last_size_id"]
+        request = _ScheduledRequest(plan, started)
         resume_result = receipt.is_file()
         if resume_result:
             try:
@@ -1526,6 +1576,7 @@ class ResearchStrategyWorkspace:
                                   readiness="RESEARCH_ONLY")
         result = executed["data"]
         if not resume_result:
+            _verify_dispatch(plan, started, result)
             binding = {"attempt": started, "result_id": result[plan["action"] + "_id"]}
             if "version" in started:
                 binding["binding_sha256"] = _hash(binding)

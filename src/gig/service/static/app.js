@@ -1770,7 +1770,14 @@
       entries.push(["Schedule state", data.schedule_state.replaceAll("_", " ")], ["Recovery state", data.recovery_status.replaceAll("_", " ")], ["Committed ticks", data.committed_ticks],
         ["Tick budget", data.tick_budget], ["Latest committed tick", data.last_committed_tick_id || "None"],
         ["Pending attempt clock", data.attempt_clock || "None"], ["Worker liveness", data.writer_liveness],
-        ["Verified result", data.result_id || "None"]);
+        ["Verified result", data.result_id || "None"],
+        ["OMS reconciliation", "Unconfirmed · inspection cannot release the execution fence"]);
+      if (data.local_candidate) {
+        const candidate = data.local_candidate;
+        entries.push(["Local cycle only", candidate.cycle_id], ["Strategy evidence", candidate.strategy_id],
+          ["Recorded simulated fills", candidate.recorded_fills]);
+        candidate.prepared_client_ids.forEach((id, index) => entries.push(["Prepared client ID " + (index + 1), id]));
+      }
     }
     const bookChange = data.result && data.result.comparison_version === "engine-book-prefix-v1" ? data.result : null;
     if (bookChange) {
