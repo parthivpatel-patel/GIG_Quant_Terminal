@@ -1825,6 +1825,13 @@
         ["Pending attempt clock", data.attempt_clock || "None"], ["Worker liveness", data.writer_liveness],
         ["Verified result", data.result_id || "None"],
         ["OMS reconciliation", "Unconfirmed · inspection cannot release the execution fence"]);
+      if (data.preparation_stop) {
+        const halt = data.preparation_stop;
+        entries.push(["Stopped before preparation", halt.reason.replaceAll("_", " ")],
+          ["Decision", halt.as_of], ["New intents", halt.prepared_orders], ["Proposed size", halt.size_id],
+          ["Exposure evidence", halt.exposure_id || "None"], ["Invalidation", halt.invalidation_id || "None"],
+          ["Next step", "Review the saved evidence. This schedule cannot dispatch again."]);
+      }
       if (data.action === "watch") {
         entries.push(["Local watch scope", "Pinned signals only · explicit process required · no execution cycles"]);
         if (data.last_watch) entries.push(["Last committed watch", data.last_watch.watch_id],

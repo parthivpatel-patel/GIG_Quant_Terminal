@@ -84,6 +84,8 @@ class _ScheduledRequest(dict[str, Any]):
         if "previous_size_id" not in self and plan.get("last_size_id"):
             self["previous_size_id"] = plan["last_size_id"]
         self.attempt = dict(started)
+        self.plan = plan
+        self.stop: dict[str, Any] | None = None
 
     def evidence(self) -> dict:
         return {"attempt": self.attempt, "request_sha256": _hash(dict(self))}
@@ -228,6 +230,59 @@ class ResearchStrategyWorkspace:
         write_immutable(self._path("runs/" + identity + ".json"), dumps(document).encode())
         return self._contract(document)
 
+    def _preparation_gate(self, request: _ScheduledRequest, screen: dict, book: dict) -> Contract | None:
+        """Apply schedule thresholds to the proposed book before any simulated intents."""
+        plan = request.plan
+        reason = None
+        policy = None
+        exposure_id = None
+        if plan.get("min_ic_ir") is not None or plan.get("min_ic_half_life_steps") is not None:
+            signal = self.screens.signals.load(screen["signal_id"])
+            active = [d for d in signal["diagnostics"] if d.get("adaptive_weight", 0) > 0]
+            for key in ("min_ic_ir", "min_ic_half_life_steps"):
+                if plan.get(key) is None:
+                    continue
+                values = []
+                for item in active:
+                    if key == "min_ic_ir":
+                        state, value = item.get("ic_ir_state"), item.get("ic_ir")
+                    else:
+                        decay = item.get("ic_half_life") or {}
+                        state, value = decay.get("state"), decay.get("half_life_steps")
+                    if state == "AVAILABLE" and value is not None and np.isfinite(float(value)):
+                        values.append(float(value))
+                if not values or len(values) != len(active):
+                    reason = key.upper() + "_UNKNOWN"
+                elif max(values) < plan[key]:
+                    reason, policy = key.upper() + "_BREACH", "ALPHA_DECAY"
+                if reason:
+                    break
+        factor = plan.get("factor_exposure_request") or {}
+        limits = {"max_ex_ante_vol": "ex_ante_vol", "max_systematic_share": "systematic_share"}
+        if reason is None and limits.keys() & factor.keys():
+            response = self.factor_exposure({"size_id": book["size_id"], "now": request["now"], **factor}).to_dict()
+            exposure = response.get("data") or {}
+            report = exposure.get("report") or {}
+            exposure_id = exposure.get("exposure_id")
+            if (response["state"] != "AVAILABLE" or not report.get("available") or not exposure_id
+                    or any(report.get(field) is None or not np.isfinite(float(report[field]))
+                           for key, field in limits.items() if key in factor)):
+                reason = "FACTOR_RISK_UNKNOWN"
+            elif exposure["breaches"]:
+                reason, policy = exposure["breaches"][0], "FACTOR_BREACH"
+        if reason is None:
+            return None
+        invalidation = None
+        action = "alpha_decay_action" if policy == "ALPHA_DECAY" else "factor_breach_action"
+        if policy and plan.get(action) == "invalidate":
+            invalidation = self.invalidate({"screen_id": screen["screen_id"], "reason": policy,
+                                            "now": request["now"]}).to_dict()["data"]["invalidation_id"]
+        request.stop = {"schedule_id": plan["schedule_id"], "sequence": request.attempt["sequence"],
+                        "as_of": request["now"], "screen_id": screen["screen_id"], "size_id": book["size_id"],
+                        "reason": reason, "exposure_id": exposure_id, "invalidation_id": invalidation,
+                        "prepared_orders": 0, "trading_approved": False, "broker_connected": False}
+        return self._uncertain_tick(plan["schedule_id"], aware_timestamp(request["now"]), reason)
+
     def cycle(self, payload: dict[str, Any]) -> Contract:
         """One research cycle: discover → size → offline simulate.
 
@@ -277,6 +332,7 @@ class ResearchStrategyWorkspace:
                                   source="persisted-research-strategy",
                                   classification=discovered["provenance"]["classification"],
                                   as_of=discovered["provenance"].get("as_of"),
+                                  evidence_state=discovered["provenance"]["evidence_state"],
                                   scope="workspace.research-strategy",
                                   error=discovered.get("error"),
                                   readiness="RESEARCH_ONLY")
@@ -334,6 +390,10 @@ class ResearchStrategyWorkspace:
                                   scope="workspace.research-strategy",
                                   error=sized.get("error"),
                                   readiness="RESEARCH_ONLY")
+        if isinstance(payload, _ScheduledRequest):
+            rejected = self._preparation_gate(payload, screen, sized["data"])
+            if rejected is not None:
+                return rejected
         cost_data = None
         if estimate:
             cost_payload: dict[str, Any] = {
@@ -423,7 +483,7 @@ class ResearchStrategyWorkspace:
                                       error=factor_rebalanced.get("error"),
                                       readiness="RESEARCH_ONLY")
             factor_reb_data = factor_rebalanced["data"]
-        size_only = {"run_ids", "dataset_id", "pair_run_id", "mode", "momentum_lookback",
+        size_only = {"run_ids", "model_budget", "dataset_id", "pair_run_id", "mode", "momentum_lookback",
                      "reversion_lookback", "momentum_weight", "reversion_weight", "lookback",
                      "min_ic_observations", "ttl_seconds", "buy_threshold", "sell_threshold", "previous_screen_id",
                      "portfolio_notional", "max_name_notional", "vol_scale", "target_volatility",
@@ -1105,6 +1165,13 @@ class ResearchStrategyWorkspace:
                         "max_ex_ante_vol", "max_systematic_share", "annualization"):
                 if key in fields:
                     factor_request[key] = fields[key]
+        if action == "cycle":
+            if not do_factor and {"max_ex_ante_vol", "max_systematic_share"}.intersection(fields):
+                raise ValueError("scheduled exposure thresholds require factor_exposure")
+            if "max_ex_ante_vol" in fields and _positive(fields["max_ex_ante_vol"], "max_ex_ante_vol") > 5:
+                raise ValueError("max_ex_ante_vol exceeds the research bound")
+            if "max_systematic_share" in fields and _positive(fields["max_systematic_share"], "max_systematic_share") > 1:
+                raise ValueError("max_systematic_share exceeds one")
         factor_breach_action = fields.get("factor_breach_action", "soft_skip")
         if factor_breach_action not in {"soft_skip", "invalidate"}:
             raise ValueError("factor_breach_action must be soft_skip or invalidate")
@@ -1160,13 +1227,17 @@ class ResearchStrategyWorkspace:
             raise ValueError("alpha_decay_action must be soft_skip or invalidate")
         min_ir = fields.get("min_ic_ir")
         if min_ir is not None:
+            if isinstance(min_ir, bool) or not isinstance(min_ir, (str, float, int)):
+                raise ValueError("min_ic_ir must be a finite decimal")
             min_ir = float(min_ir)
-            if min_ir != min_ir:  # NaN
+            if not np.isfinite(min_ir):
                 raise ValueError("min_ic_ir must be a finite decimal")
         min_hl = fields.get("min_ic_half_life_steps")
         if min_hl is not None:
+            if isinstance(min_hl, bool) or not isinstance(min_hl, (str, float, int)):
+                raise ValueError("min_ic_half_life_steps must be positive")
             min_hl = float(min_hl)
-            if not (min_hl > 0):
+            if not np.isfinite(min_hl) or not (min_hl > 0):
                 raise ValueError("min_ic_half_life_steps must be positive")
         origin = aware_timestamp(fields["now"])
         body = {
@@ -1401,9 +1472,10 @@ class ResearchStrategyWorkspace:
             raise ValueError("schedule result receipt lacks its start marker")
         latest = self.load_schedule_state(identity)
         if (latest.get("last_tick_id") != plan.get("last_tick_id") or
+                latest.get("preparation_stop") != plan.get("preparation_stop") or
                 (intent.is_file(), receipt.is_file(), pointer.is_file()) != (has_intent, has_receipt, has_pointer)):
             return self._inspection_changed(identity)
-        stopped = plan.get("alpha_decayed") or plan.get("factor_breached")
+        stopped = plan.get("preparation_stop") or plan.get("alpha_decayed") or plan.get("factor_breached")
         budget_remaining = plan["max_ticks"] - plan["ticks_completed"]
         schedule_state = "STOPPED_BY_RISK_POLICY" if stopped else "BUDGET_EXHAUSTED" if budget_remaining == 0 else "OPEN"
         watch_receipt = None
@@ -1417,7 +1489,7 @@ class ResearchStrategyWorkspace:
             watch_receipt = {"watch_id": last["watch_id"], "screen_id": last["screen_id"],
                              "size_id": last["size_id"], "as_of": last_watch["as_of"],
                              "signal_id": self.screens.load(last["screen_id"])["signal_id"]}
-        data = {"schedule_id": identity, "last_watch": watch_receipt, "recovery_status": status, "schedule_state": schedule_state, "action": plan["action"],
+        data = {"schedule_id": identity, "preparation_stop": plan.get("preparation_stop"), "last_watch": watch_receipt, "recovery_status": status, "schedule_state": schedule_state, "action": plan["action"],
                 "committed_ticks": plan["ticks_completed"], "last_committed_tick_id": plan.get("last_tick_id"),
                 "tick_budget": plan["max_ticks"], "next_sequence": sequence if schedule_state == "OPEN" or has_intent else None, "attempt_clock": attempt_clock,
                 "next_due": plan["next_due"], "result_id": result_id, "receipt_present": has_receipt,
@@ -1485,6 +1557,8 @@ class ResearchStrategyWorkspace:
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
                                   classification="UNAVAILABLE", scope="workspace.research-strategy",
                                   error=public_error("DATA_UNAVAILABLE"))
+        if plan.get("preparation_stop"):
+            return self._uncertain_tick(plan["schedule_id"], clock, plan["preparation_stop"]["reason"])
         if plan.get("alpha_decayed"):
             return Contract.admit(
                 State.STALE,
@@ -1575,6 +1649,14 @@ class ResearchStrategyWorkspace:
             result_contract = self._contract(saved_result, identity_key=plan["action"] + "_id")
         else:
             result_contract = self.cycle(request) if plan["action"] == "cycle" else self.watch(request)
+        if request.stop is not None:
+            # Only the pre-OMS gate can set this field. A denied decision
+            # consumes no tick. Persist the reason under the same writer lock.
+            connection.execute("CREATE TABLE preparation_stop (id INTEGER PRIMARY KEY CHECK(id=1), evidence BLOB NOT NULL)")
+            payload = dumps({"stop": request.stop, "sha256": _hash(request.stop)}).encode()
+            connection.execute("INSERT INTO preparation_stop VALUES (1, ?)", (payload,))
+            intent.unlink()
+            return result_contract
         executed = result_contract.to_dict()
         if executed["state"] != State.AVAILABLE.value or not isinstance(executed.get("data"), dict):
             # A normal non-admission may be retried with newly available data.
@@ -1584,6 +1666,7 @@ class ResearchStrategyWorkspace:
                                   source="persisted-research-strategy",
                                   classification=executed["provenance"]["classification"],
                                   as_of=executed["provenance"].get("as_of"),
+                                  evidence_state=executed["provenance"]["evidence_state"],
                                   scope="workspace.research-strategy",
                                   error=executed.get("error"),
                                   readiness="RESEARCH_ONLY")
@@ -1957,6 +2040,15 @@ class ResearchStrategyWorkspace:
         if journal.is_file():
             with closing(sqlite3.connect(journal.as_uri() + "?mode=ro", uri=True)) as reader:
                 reader.execute("BEGIN")
+                if reader.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='preparation_stop'").fetchone():
+                    saved_stop = reader.execute("SELECT evidence FROM preparation_stop WHERE id=1").fetchone()
+                    if not saved_stop:
+                        raise ValueError("missing preparation stop")
+                    record = loads(bytes(saved_stop[0]))
+                    stop = record["stop"]
+                    if _hash(stop) != record["sha256"] or stop["schedule_id"] != plan["schedule_id"]:
+                        raise ValueError("preparation stop integrity mismatch")
+                    plan["preparation_stop"] = stop
                 if reader.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='completed_ticks'").fetchone():
                     last_indexed = reader.execute("SELECT tick_index,tick_id FROM completed_ticks ORDER BY tick_index DESC LIMIT 1").fetchone()
                 if reader.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='progress'").fetchone():
@@ -1968,6 +2060,8 @@ class ResearchStrategyWorkspace:
                             raise ValueError("schedule progress checksum mismatch")
         if pointer is None and pointer_path.is_file():
             pointer = loads(pointer_path.read_bytes())
+        if plan.get("preparation_stop") and plan["preparation_stop"]["sequence"] != (pointer or {}).get("ticks_completed", 0) + 1:
+            raise ValueError("preparation stop differs from committed progress")
         if last_indexed and (pointer is None or last_indexed != (pointer.get("ticks_completed"), pointer.get("last_tick_id"))):
             raise ValueError("schedule pointer differs from the committed tick index")
         if pointer is not None:
@@ -2092,7 +2186,7 @@ class ResearchStrategyWorkspace:
                 selection["inspection_errors"] += 1
                 continue
             if (plan["ticks_completed"] >= plan["max_ticks"] or plan.get("alpha_decayed")
-                    or plan.get("factor_breached") or clock < due):
+                    or plan.get("factor_breached") or plan.get("preparation_stop") or clock < due):
                 continue
             rows.append({key: plan[key] for key in ("schedule_id", "action", "next_due", "ticks_completed",
                                                       "max_ticks", "dataset_id")})

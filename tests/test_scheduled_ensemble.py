@@ -98,3 +98,54 @@ def test_resume_refuses_substituted_evidence_and_recovers_exact_cycle(tmp_path, 
                     restarted.tick_schedule(tick)
                 assert restarted.load_schedule_state(identity)["ticks_completed"] == 0
         assert restarted.tick_schedule(tick).to_dict()["state"] == "AVAILABLE"
+
+
+@pytest.mark.parametrize(("policy", "reason"), [
+    ({"min_ic_ir": 100000., "alpha_decay_action": "invalidate"}, "MIN_IC_IR_BREACH"),
+    ({"factor_exposure": True, "n_factors": 1, "min_obs": 30, "max_ex_ante_vol": "0.0000001"},
+     "MAX_EX_ANTE_VOL"),
+    ({"factor_exposure": True, "min_obs": 240, "max_ex_ante_vol": 1.0}, "FACTOR_RISK_UNKNOWN"),
+])
+def test_no_preparation_before_schedule_risk_decision(tmp_path, ensemble, policy, reason):
+    import sqlite3
+
+    _, payload = ensemble
+    ws = ResearchStrategyWorkspace(tmp_path)
+    plan = ws.schedule({**payload, **policy}).to_dict()["data"]
+    identity = plan["schedule_id"]
+    tick = {"schedule_id": identity, "now": payload["now"]}
+    with patch.object(ws, "run", side_effect=AssertionError("offline preparation attempted")):
+        result = ws.tick_schedule(tick).to_dict()
+    assert result["state"] == "UNKNOWN" and result["provenance"]["evidence_state"] == reason
+    restarted = ResearchStrategyWorkspace(tmp_path)
+    with patch.object(restarted, "cycle", side_effect=AssertionError("dispatch repeated")):
+        assert restarted.tick_schedule(tick).to_dict() == result
+    recovery = restarted.schedule_recovery({"schedule_id": identity}).to_dict()["data"]
+    assert recovery["schedule_state"] == "STOPPED_BY_RISK_POLICY" and recovery["committed_ticks"] == 0
+    stopped = recovery["preparation_stop"]
+    assert stopped["prepared_orders"] == 0 and stopped["reason"] == reason and not stopped["trading_approved"]
+    if policy.get("alpha_decay_action") == "invalidate":
+        assert restarted.load_invalidation(stopped["invalidation_id"])["reason"] == "ALPHA_DECAY"
+    assert not restarted.due_schedules({"now": payload["now"]}).to_dict()["data"]["rows"]
+    assert not (tmp_path / "execution-engine/oms.sqlite").exists()
+    with sqlite3.connect(ws._path("schedules/" + identity + ".sqlite")) as db:
+        db.execute("DELETE FROM preparation_stop")
+    with pytest.raises(ValueError, match="missing preparation stop"):
+        restarted.tick_schedule(tick)
+
+
+def test_budget_policy_consumed_by_discovery_and_never_forwarded_as_oms_input(tmp_path, ensemble):
+    _, payload = ensemble
+    ws = ResearchStrategyWorkspace(tmp_path)
+    params = {**payload["request"], "model_budget": {"min_active_models": 2, "max_model_weight_bps": 6000}}
+    # In this authored panel the first window gives all the eligible weight to one model.
+    abstain = ws.cycle({**params, "now": payload["now"]}).to_dict()
+    assert abstain["state"] == "UNKNOWN"
+    assert abstain["provenance"]["evidence_state"] == "MODEL_BUDGET_NO_ELIGIBLE_SCREEN"
+    assert not (tmp_path / "execution-engine/oms.sqlite").exists()
+    # Both estimators have positive IC over the second window.
+    result = ws.cycle({**params, "now": payload["now"], "lookback": 25}).to_dict()
+    assert result["state"] == "AVAILABLE", result
+    signal = ws.screens.signals.load(result["data"]["signal_id"])
+    assert signal["model_budget"]["state"] == "AVAILABLE"
+    assert not result["data"]["trading_approved"] and not result["data"]["fills"]

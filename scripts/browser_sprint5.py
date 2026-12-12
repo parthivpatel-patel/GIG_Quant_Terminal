@@ -350,6 +350,18 @@ def main():
                           and "Modeled net per entry dollar" in page.locator("#analysis-summary").inner_text())
                     page.locator("#analysis-summary").screenshot(path=str(output / "matched-decisions.png"))
                     check("matched decisions rebuild identically", action("compare-outcomes-replay", "research-strategy")["data"] == matched)
+                    # A factor-only screen cannot meet a fitted-model IC requirement.
+                    gated = action("research-schedule", "research-strategy", change={
+                        "now": decision, "min_ic_ir": 0., "max_ticks": 1})["data"]
+                    blocked = action("research-schedule-tick", "research-strategy", expect="UNKNOWN", change={
+                        "now": decision, "schedule_id": gated["schedule_id"]})
+                    stopped = action("schedule-recovery", "research-strategy", change={"schedule_id": gated["schedule_id"]})["data"]
+                    check("missing signal quality stops a cycle before intent preparation",
+                          blocked["provenance"]["evidence_state"] == "MIN_IC_IR_UNKNOWN"
+                          and stopped["schedule_state"] == "STOPPED_BY_RISK_POLICY"
+                          and stopped["preparation_stop"]["prepared_orders"] == stopped["committed_ticks"] == 0
+                          and "Stopped before preparation" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "preparation-stop.png"))
                     check("no JavaScript exceptions", not errors, errors)
                     browser.close()
             except Exception as exc:
