@@ -125,3 +125,53 @@ class NativeNumericalReferences(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipIf(module._CPP_NEUTRALIZE is None, "Optional native extension is not built")
+class NativePartialFillTests(unittest.TestCase):
+    def test_vertices_match_every_endpoint_bit_without_mutation(self):
+        from gig._speed import fill_vertices
+
+        rng = np.random.default_rng(520)
+        for n, count in ((2, 0), (2, 2), (15, 7), (32, 12)):
+            first = rng.normal(size=n)
+            last = first.copy()
+            last[rng.choice(n, count, replace=False)] *= -2
+            if count == 0:
+                first[0], last[0] = -0., 0.
+            original = first.copy(), last.copy()
+            result = fill_vertices(first, last)
+            reference = np.repeat(first[None, :], 1 << count, axis=0)
+            for bit, col in enumerate(np.flatnonzero(first != last)):
+                reference[(np.arange(1 << count) >> bit) % 2 == 1, col] = last[col]
+            self.assertEqual(result.shape, reference.shape)
+            self.assertEqual(result.tobytes(), reference.tobytes())
+            result[0, :] = 0
+            self.assertEqual((first.tobytes(), last.tobytes()), tuple(a.tobytes() for a in original))
+
+    def test_adversarial_shapes_bounds_and_nonfinite_inputs(self):
+        from gig._speed import fill_vertices
+
+        for first, last in ((np.ones(1), np.ones(1)), (np.ones(2), np.ones(3)),
+                            (np.ones((2, 2)), np.ones(4)), (np.zeros(33), np.zeros(33)),
+                            (np.ones(13), np.zeros(13)), (np.array([np.inf, 0]), np.ones(2)),
+                            (np.ones(2), np.array([np.nan, 0])), (np.ones(4)[::2], np.zeros(2)),
+                            (np.ones(2, dtype=np.float32), np.ones(2))):
+            with self.subTest(first=first, last=last), self.assertRaises((ValueError, TypeError)):
+                fill_vertices(first, last)
+
+    def test_rounded_risk_and_witness_match_numpy_exactly(self):
+        from gig.risk import partial_fills
+        from gig.risk.factor_model import RiskModel
+
+        rng = np.random.default_rng(817)
+        names = [f"Test{i}" for i in range(25)]
+        model = RiskModel(pd.DataFrame(rng.normal(size=(25, 5)), index=names),
+                          pd.Series(rng.uniform(size=25), index=names), 80, 5, .8)
+        start = dict(zip(names, rng.normal(size=25), strict=True))
+        self.assertIsNotNone(partial_fills._cpp_vertices)
+        for count in (0, 1, 8, 12, 13):
+            end = {**start, **dict.fromkeys(names[::2][:count], 0.)}
+            with patch.object(partial_fills, "_cpp_vertices", None):
+                expected = partial_fills.envelope(model, start, end, 63)
+            self.assertEqual(expected, partial_fills.envelope(model, start, end, 63))

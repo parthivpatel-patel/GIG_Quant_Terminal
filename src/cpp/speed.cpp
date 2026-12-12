@@ -5,6 +5,8 @@
 #include <pybind11/pybind11.h>
 
 #include <algorithm>
+#include <array>
+#include <cstring>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -100,8 +102,52 @@ py::array_t<double> neutralize_cs(
     return out;
 }
 
+// All endpoint combinations for asynchronous fills. Keep the covariance and
+// admission arithmetic in the same NumPy path on every platform. The kernel
+// copies binary64 endpoints only, in the reference binary mask order.
+using Endpoint = py::array_t<double, py::array::c_style>;
+py::array_t<double> fill_vertices(const Endpoint &initial, const Endpoint &target) {
+    if (initial.ndim() != 1 || target.ndim() != 1 ||
+        initial.size() != target.size() || initial.size() < 2 || initial.size() > 32) {
+        throw std::invalid_argument("fill_vertices: two matching vectors of 2 to 32 weights required");
+    }
+    std::array<double, 32> start{}, finish{};
+    std::array<std::size_t, 12> changes{};
+    const auto n = static_cast<std::size_t>(initial.size());
+    const auto bytes = n * sizeof(double);
+    // Snapshot before releasing the GIL, including potentially unaligned input.
+    std::memcpy(start.data(), initial.data(), bytes);
+    std::memcpy(finish.data(), target.data(), bytes);
+    std::size_t count = 0;
+    for (std::size_t j = 0; j < n; ++j) {
+        if (!std::isfinite(start[j]) || !std::isfinite(finish[j])) {
+            throw std::invalid_argument("fill_vertices: nonfinite weight");
+        }
+        if (start[j] != finish[j]) {
+            if (count == changes.size()) throw std::invalid_argument("fill_vertices: at most 12 changes");
+            changes[count++] = j;
+        }
+    }
+    const py::ssize_t rows = py::ssize_t{1} << count;
+    py::array_t<double> output({rows, initial.size()});
+    double *out = output.mutable_data();
+    {
+        py::gil_scoped_release release;
+        std::memcpy(out, start.data(), bytes);
+        std::size_t block = 1;
+        for (std::size_t bit = 0; bit < count; ++bit, block *= 2) {
+            double *second = out + block * n;
+            std::memcpy(second, out, block * bytes);
+            const auto col = changes[bit];
+            for (std::size_t i = 0; i < block; ++i) second[i * n + col] = finish[col];
+        }
+    }
+    return output;
+}
+
 PYBIND11_MODULE(_speed, mod) {
-    mod.doc() = "GIG C++20 categorical sector projection; not a general dense-design OLS kernel";
+    mod.doc() = "GIG C++20 categorical sector projection and bounded partial-fill scenarios";
+    mod.def("fill_vertices", &fill_vertices, py::arg("initial").noconvert(), py::arg("target").noconvert());
     mod.def("neutralize_cs", &neutralize_cs, py::arg("values"), py::arg("dummy"),
             py::arg("mask"), py::arg("demean") = true);
 }
