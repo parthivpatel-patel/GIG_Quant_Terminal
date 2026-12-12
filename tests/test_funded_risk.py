@@ -284,6 +284,35 @@ class FundedRiskTests(unittest.TestCase):
         self.assertNotIn("worst_return_periods", legacy_risk)
         self.assertEqual(legacy_risk["var"], original["var"])
 
+    def test_republished_same_clock_nav_and_risk_are_selected_atomically(self):
+        workspace, request, _ = self.historical_book()
+        initial = workspace.run(request).to_dict()
+        initial_id = initial["data"]["report_id"]
+        original = workspace.book.section("portfolio", request["now"], 60).to_dict()["data"]["snapshot_id"]
+        changed_request = {**request, "limits": {**request["limits"], "max_gross_notional": 500000}}
+        different_risk = workspace.run(changed_request).to_dict()
+        self.assertNotEqual(different_risk["data"]["report_id"], initial_id)
+        repeated = workspace.run(request).to_dict()
+        self.assertEqual(repeated, initial)
+        self.assertEqual(FundedRiskWorkspace(workspace.base_dir).section("risk", request["now"], 60).to_dict(), initial)
+        mark = {"operation": "mark", "now": request["now"], "max_age_seconds": 60}
+        old_mark = (NOW+timedelta(days=20, seconds=-30)).isoformat()
+        workspace.book.run({**mark, "marks": {"A": {"price": "100", "as_of": old_mark}}})
+        invalid = workspace.book.section("portfolio", request["now"], 60).to_dict()["data"]["snapshot_id"]
+        self.assertNotEqual(original, invalid)
+        def fail(stage):
+            if stage == "before_snapshot_commit":
+                raise RuntimeError("injected publication fault")
+        with self.assertRaisesRegex(RuntimeError, "publication fault"):
+            type(workspace.book)(workspace.base_dir, fault_hook=fail).run({**mark, "marks": request["marks"]})
+        self.assertEqual(workspace.book.section("portfolio", request["now"], 60).to_dict()["data"]["snapshot_id"], invalid)
+        republished = workspace.book.run({**mark, "marks": request["marks"]}).to_dict()["data"]["snapshot_id"]
+        self.assertEqual(workspace.book.section("portfolio", request["now"], 60).to_dict()["data"]["snapshot_id"], republished)
+        final = workspace.run(request).to_dict()["data"]["historical_var_es"]
+        self.assertEqual(final["source_snapshot_ids"][-1], republished)
+        self.assertEqual(final["var"], initial["data"]["historical_var_es"]["var"])
+        self.assertEqual(workspace.replay({"report_id": initial_id}).to_dict(), initial)
+
     def test_irregular_funded_nav_history_does_not_fabricate_daily_returns(self):
         workspace, request, _ = self.historical_book(irregular=True)
         risk = workspace.run(request).to_dict()["data"]["historical_var_es"]

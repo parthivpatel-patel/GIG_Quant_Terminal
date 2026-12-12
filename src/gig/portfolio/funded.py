@@ -187,3 +187,41 @@ def funded_account(initial_cash: str, instruments: dict[str, dict[str, Any]],
         "unsupported": ["all opening short positions", "short put assignment liabilities", "American exercise", "physical delivery", "FX", "borrowed cash", "unreported cash flows"],
         "settlement_policy": "EUROPEAN_EXPIRY_AUTOMATIC_CASH_INTRINSIC_EXERCISE_LONG_OPTIONS_ONLY",
         "cost_basis_method": "FIFO_OCCURRENCE_TIMESTAMP_THEN_EVENT_ID", "trading_approved": False}
+
+
+@_exact
+def underlying_pnl(rows, instruments, lifecycle_events, *, nav_change, dividend_change):
+    """Attribute exact USD period P&L to equities and options on the same underlying."""
+    buckets = {}
+    def bucket(symbol):
+        terms = instruments[symbol]
+        underlying = terms["underlying_id"] if terms["kind"] == "OPTION" else symbol
+        if underlying not in buckets:
+            buckets[underlying] = {"instruments": set(), "dividend_event_ids": [], "realized_gross_change": Decimal(0),
+                                   "unrealized_change": Decimal(0), "fees_incurred": Decimal(0), "dividend_income_change": Decimal(0)}
+        result = buckets[underlying]
+        result["instruments"].add(symbol)
+        return result
+
+    for row in rows:
+        group = bucket(row["instrument_id"])
+        for component in ("realized_gross_change", "unrealized_change", "fees_incurred"):
+            group[component] += Decimal(row[component])
+    for event in lifecycle_events:
+        if event["kind"] in {"DIVIDEND_ACCRUAL", "CASH_DIVIDEND"}:
+            group = bucket(event["instrument_id"])
+            group["dividend_income_change"] += Decimal(event.get("income_amount", event["cash_amount"]))
+            group["dividend_event_ids"].append(event["event_id"])
+    result = []
+    attributed = dividends = Decimal(0)
+    for underlying, group in sorted(buckets.items()):
+        income = group["dividend_income_change"]
+        pnl = group["realized_gross_change"] + group["unrealized_change"] + income - group["fees_incurred"]
+        attributed += pnl
+        dividends += income
+        result.append({"underlying_id": underlying, "instruments": sorted(group["instruments"]), "net_pnl_change": str(pnl),
+                       "dividend_event_ids": group["dividend_event_ids"],
+                       **{k: str(group[k]) for k in ("realized_gross_change", "unrealized_change", "fees_incurred", "dividend_income_change")}})
+    if attributed != nav_change or dividends != dividend_change:
+        raise ValueError("underlying contributions must reconcile to NAV and declared dividend income")
+    return result

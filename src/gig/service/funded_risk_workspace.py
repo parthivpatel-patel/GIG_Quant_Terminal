@@ -18,6 +18,7 @@ from gig.options import black_scholes
 from gig.risk.analytics import historical_loss_risk
 from gig.service.contracts import Contract, State
 from gig.service.execution_workspace import _stamp
+from gig.service.funded_publications import latest_publications, record_publication
 from gig.service.funded_workspace import FundedWorkspace
 from gig.service.options_workspace import OptionsWorkspace
 from gig.service.serialization import dumps, loads, public_error
@@ -332,16 +333,10 @@ class FundedRiskWorkspace:
         day = 86400*1_000_000_000
         samples = snapshot.get("risk_nav_samples")
         if samples is None:
-            latest = {}
-            entries = oms.connection.execute("SELECT snapshot_id,as_of FROM funded_snapshots ORDER BY rowid LIMIT 1001").fetchall()
-            if len(entries) > 1000:
-                raise ValueError("historical funded NAV read bound exceeded")
-            for identity, stamp in entries:
-                at = aware_timestamp(stamp)
-                if at <= now and at.value % day == now.value % day:
-                    latest[at.value] = identity
+            latest = latest_publications(oms.connection, "account")
+            clocks = sorted(t for t in latest if t <= now.value and t % day == now.value % day)
             samples, rejected = [], []
-            for instant in sorted(latest)[-21:]:
+            for instant in clocks[-21:]:
                 source = self.book.load(latest[instant])
                 account = source["account"]
                 if (account["mark_state"] != "AVAILABLE" or account["funding_state"] != "AVAILABLE"
@@ -513,6 +508,7 @@ class FundedRiskWorkspace:
         if oms.connection.execute("SELECT COUNT(*) FROM funded_risk_reports").fetchone()[0] >= 1000 and not oms.connection.execute("SELECT 1 FROM funded_risk_reports WHERE report_id=?", (identity,)).fetchone():
             raise ValueError("risk registry retention bound exceeded")
         oms.connection.execute("INSERT OR IGNORE INTO funded_risk_reports VALUES(?,?)", (identity, body["as_of"]))
+        record_publication(oms.connection, "risk", body["as_of"], identity)
         self.hook("risk_indexed")
         if body["state"] == "ERROR" and not oms.kill_switch:
             oms.set_kill_switch(True, now=_stamp(body["as_of"]))
@@ -663,14 +659,12 @@ class FundedRiskWorkspace:
         with sqlite3.connect(path.as_uri()+"?mode=ro", uri=True) as db:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE name='funded_risk_reports'").fetchone():
                 return None
-            entries = db.execute("SELECT report_id,as_of FROM funded_risk_reports ORDER BY rowid LIMIT 1001").fetchall()
-        if len(entries) > 1000:
-            raise ValueError("risk read bound exceeded")
-        choices = [(aware_timestamp(at), n, identity) for n, (identity, at) in enumerate(entries) if aware_timestamp(at) <= cutoff]
-        if not choices:
+            latest = latest_publications(db, "risk")
+        instant = max((t for t in latest if t <= cutoff.value), default=None)
+        if instant is None:
             return None
-        observed, _, identity = max(choices)
-        document = self.load(identity)
+        document = self.load(latest[instant])
+        observed = aware_timestamp(document["as_of"])
         state = State(document["state"])
         if state != State.ERROR:
             state = State.UNKNOWN if maximum is None else State.STALE if _seconds(cutoff, observed) > maximum else State.AVAILABLE

@@ -15,6 +15,7 @@ import sys
 import tempfile
 import urllib.error
 import urllib.request
+from decimal import Decimal
 from pathlib import Path
 
 from browser_terminal_check import ROOT, wait_ready
@@ -131,6 +132,16 @@ def main() -> int:
                 benchmark = next(row["interval_benchmark"] for row in data["fills"] if row["fill_id"] == "authored-hist-1")
                 check("single-source fill benchmark shown", benchmark["state"] == "AVAILABLE"
                       and benchmark["vwap"] == {"$decimal": "20.02"} and "interval_benchmark" in output)
+                spread = next(f["spread_attribution"] for f in data["fills"] if f["fill_id"] == "authored-sim-1")
+                check("simulated effective spread reconciles against realized spread and midpoint movement",
+                      Decimal(spread["effective_spread_per_unit"]["$decimal"]) == Decimal(".02")
+                      and Decimal(spread["realized_spread_per_unit"]["$decimal"]) == Decimal("-.02")
+                      and Decimal(spread["signed_midpoint_move_per_unit"]["$decimal"]) == Decimal(".02"))
+                summary = page.locator("#analysis-summary")
+                check("spread scope and evidence class visible", "Effective spread per unit" in summary.inner_text()
+                      and "SIMULATED" in summary.inner_text() and "USD" in summary.inner_text()
+                      and "Execution spread attribution" in summary.inner_text())
+                summary.screenshot(path=str(out / "execution-spread-attribution.png"))
                 first_hash = data.get("report_sha256")
 
                 status, wire = calculate("engine-book-metrics")

@@ -11,7 +11,7 @@ from pathlib import Path
 
 import httpx
 
-from gig.financial_intelligence import research
+from gig.financial_intelligence import documents, research
 from gig.financial_intelligence.citations import verify_citation
 from gig.financial_intelligence.ingest import (
     NORMALIZATION,
@@ -195,6 +195,35 @@ class StatementTests(Base):
         self.assertEqual(growth["revenue_year_over_year_growth", "Q12024"]["prior_period"], "Q12023")
         self.assertEqual([(c["item"], c["period"], c["first"], c["later"]) for c in result["conflicts"]],
                          [("revenue", "Q22023", "110", "111")])
+
+    def test_disputed_revenue_is_cited_but_never_used_for_arithmetic_or_agreement(self):
+        rows = [*ROWS, ("Revenue", "1000.00", "1,300")]
+        disputed = self.admit(html(html=report(rows)), T[0])["document_id"]
+        other = self.admit(html("another"), T[1])["document_id"]
+        data = research.statements(self.corpus, disputed)
+        self.assertEqual(data["statement_state"], "PARTIAL_CONFLICTING_MENTIONS")
+        self.assertEqual(len(data["conflicts"]), 1)
+        conflict = data["conflicts"][0]
+        self.assertNotEqual(conflict["first_passage_id"], conflict["later_passage_id"])
+        self.assertEqual({conflict["first"], conflict["later"]}, {"1120000000", "1300000000"})
+        self.assertFalse(any(r["period"] == "FY2024" and "revenue" in r["inputs"] for r in data["derived"]))
+        self.assertTrue(any(r["period"] == "FY2023" and r["metric"] == "gross_margin" for r in data["derived"]))
+        self.assertFalse(any(r["period"] == "FY2024" and r["check"] == "gross_profit_identity"
+                             for r in data["consistency_checks"]))
+        comparison = documents.compare(self.corpus, disputed, other)
+        self.assertEqual(comparison["statement_conflicts"]["base"], data["conflicts"])
+        synthesis = research.multi_document_digest(self.corpus, "revenue", T[2])
+        row = next(r for r in synthesis["statement_comparison"] if (r["item"], r["period"]) == ("revenue", "FY2024"))
+        self.assertEqual(row["state"], "UNKNOWN_CONFLICTING_SOURCE")
+        with self.assertRaisesRegex(ValueError, "distinct"):
+            research.multi_document_digest(self.corpus, "revenue", T[2], document_ids=[other, other])
+        legacy = research.statements(self.corpus, disputed, _legacy=True)
+        self.assertTrue(any(r["metric"] == "gross_margin" and r["period"] == "FY2024" for r in legacy["derived"]))
+        self.assertNotEqual(legacy["record_id"], data["record_id"])
+        reopened = FinancialCorpus(self.root)
+        for record in (legacy, data, comparison, synthesis):
+            research.save(self.corpus, record)
+            self.assertEqual(research.replay(reopened, record["record_id"])["record_id"], record["record_id"])
 
     def test_document_without_statement_rows_is_reported_not_invented(self):
         metadata = self.admit({"source_id": "note", "title": "Note", "text": "Revenue was strong.", "license": "GIG-AUTHORED"}, T[0])

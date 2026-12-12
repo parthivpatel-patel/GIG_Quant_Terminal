@@ -216,6 +216,14 @@ def main():
         check("period evidence reproduces against its original knowledge cutoff",
               status == 200 and again["data"]["record_id"] == period_change["record_id"]
               and again["data"]["rows"] == period_change["rows"])
+        conflict_table = "<table><tr><th>Item</th><th>FY2024</th></tr><tr><td>Revenue</td><td>14</td></tr><tr><td>Gross profit</td><td>7</td></tr><tr><td>Revenue</td><td>15</td></tr></table>"
+        status, _, _ = run("html", {"source_id": "conflicting-cited-rows", "html": conflict_table})
+        status, disputed, summary = run("statements")
+        check("conflicting revenue withholds gross margin and cites both rows",
+              status == 200 and "Arithmetic using conflicting rows is withheld." in summary
+              and "14" in summary and "15" in summary and not disputed["data"]["derived"]
+              and disputed["data"]["conflicts"][0]["first_passage_id"] != disputed["data"]["conflicts"][0]["later_passage_id"])
+        page.locator("#analysis-summary").screenshot(path=str(args.evidence_dir / "conflicting-revenue.png"))
         for theme in ("dark", "light"):
             page.evaluate("theme=>document.documentElement.dataset.theme=theme", arg=theme)
             if args.axe:

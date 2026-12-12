@@ -25,7 +25,7 @@
   Object.assign(workspaceActions, { "workspace-pipeline-bars": "bars", "workspace-pipeline-universe": "universe", "workspace-research-dataset": "research-dataset", "workspace-research-model": "research-model", "workspace-research-gpr": "research-model", "workspace-research-rf": "research-model", "workspace-research-xt": "research-model", "workspace-research-svr": "research-model", "workspace-research-knn": "research-model", "workspace-research-bayes": "research-model", "workspace-research-gam": "research-model", "workspace-research-glm": "research-model", "workspace-research-predict": "research-predict", "workspace-research-allocate": "research-allocate", "workspace-research-prepare": "research-prepare", "workspace-portfolio-accounting": "portfolio-accounting", "workspace-offline-dispatch": "execution-engine", "workspace-offline-fill": "execution-engine", "workspace-schedule-twap": "execution-engine", "workspace-advance-clock": "execution-engine" });
   Object.assign(workspaceActions, { "workspace-pairs-research": "pairs-research", "workspace-pairs-replay": "pairs-replay", "workspace-options-admit": "options-admit", "workspace-options-research": "options-research", "workspace-options-replay": "options-replay", "workspace-research-signals": "research-signals", "workspace-research-signals-pairs": "research-signals", "workspace-signals-replay": "signals-replay", "workspace-research-screen": "research-screen", "workspace-research-discover": "research-screen", "workspace-research-factor": "research-screen", "workspace-research-pairs": "research-screen", "workspace-research-options": "research-screen", "workspace-research-options-scan": "research-screen", "workspace-research-options-structures": "research-screen", "workspace-research-monitor": "research-screen", "workspace-research-enrich": "research-screen", "workspace-research-fi-findings": "research-screen", "workspace-fi-findings-replay": "research-screen", "workspace-monitor-replay": "research-screen", "workspace-enrich-replay": "research-screen", "workspace-options-scan-replay": "research-screen", "workspace-options-structures-replay": "research-screen", "workspace-options-link-replay": "research-screen", "workspace-screen-replay": "screen-replay", "workspace-allocate-signals": "research-allocate", "workspace-allocate-screen": "research-allocate", "workspace-allocate-pairs": "research-allocate", "workspace-research-strategy": "research-strategy", "workspace-research-size": "research-strategy", "workspace-size-from-rebalance": "research-strategy", "workspace-research-cycle": "research-strategy", "workspace-research-watch": "research-strategy", "workspace-research-exit-eval": "research-strategy", "workspace-research-feedback": "research-strategy", "workspace-research-invalidate": "research-strategy", "workspace-research-schedule": "research-strategy", "workspace-research-schedule-tick": "research-strategy", "workspace-research-due-schedules": "research-strategy", "workspace-research-tick-due": "research-strategy", "workspace-research-estimate-cost": "research-strategy", "workspace-research-cost-rebalance": "research-strategy", "workspace-cost-rebalance-replay": "research-strategy", "workspace-research-factor-exposure": "research-strategy", "workspace-factor-exposure-replay": "research-strategy", "workspace-research-factor-rebalance": "research-strategy", "workspace-factor-rebalance-replay": "research-strategy", "workspace-research-factor-attribution": "research-strategy", "workspace-factor-attribution-replay": "research-strategy", "workspace-estimate-cost-replay": "research-strategy", "workspace-strategy-replay": "research-strategy", "workspace-size-replay": "research-strategy", "workspace-cycle-replay": "research-strategy", "workspace-watch-replay": "research-strategy", "workspace-exit-eval-replay": "research-strategy", "workspace-feedback-replay": "research-strategy", "workspace-invalidate-replay": "research-strategy" });
   Object.assign(workspaceActions, { "workspace-financial-reference": "financial-intelligence", "workspace-financial-wti": "financial-intelligence", "workspace-financial-search": "financial-intelligence", "workspace-financial-answer": "financial-intelligence", "workspace-financial-replay": "financial-intelligence", "workspace-financial-verify": "financial-intelligence", "workspace-financial-latent": "financial-intelligence", "workspace-financial-hybrid": "financial-intelligence", "workspace-financial-facts": "financial-intelligence", "workspace-financial-entity-protocol": "financial-intelligence", "workspace-financial-entities": "financial-intelligence" });
-  const financialResearchKinds = ["workspace-financial-xbrl-period", "workspace-financial-html", "workspace-financial-statements", "workspace-financial-digest", "workspace-financial-watch", "workspace-financial-watch-check", "workspace-financial-watch-history", "workspace-financial-investigate", "workspace-financial-call", "workspace-financial-transcript", "workspace-financial-compare", "workspace-financial-mention-diff", "workspace-financial-entity-graph", "workspace-financial-record-replay", "workspace-financial-source-review", "workspace-financial-xbrl-admit", "workspace-financial-xbrl", "workspace-financial-xbrl-compare"];
+  const financialResearchKinds = ["workspace-financial-ocr", "workspace-financial-pdf", "workspace-financial-xbrl-period", "workspace-financial-html", "workspace-financial-statements", "workspace-financial-digest", "workspace-financial-watch", "workspace-financial-watch-check", "workspace-financial-watch-history", "workspace-financial-investigate", "workspace-financial-call", "workspace-financial-transcript", "workspace-financial-compare", "workspace-financial-mention-diff", "workspace-financial-entity-graph", "workspace-financial-record-replay", "workspace-financial-source-review", "workspace-financial-xbrl-admit", "workspace-financial-xbrl", "workspace-financial-xbrl-compare"];
   const calculatorJournalKinds = ["workspace-calculator-save", "workspace-calculator-replay", "workspace-calculator-dataset", "workspace-calculator-covariance", "workspace-calculator-factor-neutral", "workspace-calculator-panel-beta", "workspace-calculator-size", "workspace-calculator-screen", "workspace-calculator-options", "workspace-calculator-size-record", "workspace-calculator-local-vol"];
   for (const kind of financialResearchKinds) workspaceActions[kind] = "financial-intelligence";
   workspaceActions["workspace-engine-book-comparison"] = "calculator-journal";
@@ -851,6 +851,10 @@
       { print_id: "authored-print-2", instrument: "SYN002", price: "20.02", size: "600", observed_at: "2026-09-30T14:59:59.500+00:00", knowledge_at: "2026-09-30T14:59:59.500+00:00", source: "authored-tape" } ] };
   examples.provenance = { record_id: "UCI_DOW_JONES_WEEKLY_2011", as_of: "2026-11-04T00:00:00+00:00", purpose: "point_in_time_research" };
   const fixtureTimestamp = (day) => `2026-09-${String(day).padStart(2, "0")}T20:00:00+00:00`;
+  examples["cost-evidence"].fills[0].execution_quote = {
+    instrument: "SYN001", bid: "50.00", ask: "50.04", observed_at: "2026-09-30T14:00:04.999Z",
+    knowledge_at: "2026-09-30T14:00:05Z", max_age_ms: 1, source: "authored-quote"
+  };
   examples["workspace-bars"] = { source: "authored-synthetic-workbench-v1", classification: "SYNTHETIC", corporate_action_policy: "RAW", currency: "USD", rows: Array.from({ length: 28 }, (_, index) => ["SYN001", "SYN002"].map((instrument_id, instrument) => { const close = instrument ? 50 - index * .2 : 100 + index * .5; return { instrument_id, timestamp: fixtureTimestamp(index + 1), available_at: fixtureTimestamp(index + 1), open: close - .2, high: close + 1, low: close - 1, close, volume: 1000000 }; })).flat() };
   examples["workspace-news"] = { as_of: fixtureTimestamp(28), aliases: { "SYN001": "SYN001" }, articles: [{ source: "authored-synthetic-workbench-v1", article_id: "synthetic-fixture-news-1", url: "", license: "Authored synthetic research fixture", title: "SYN001 reports profit growth", body: "This authored synthetic example mentions SYN001. Profit growth is a lexical research input, not an observed article or validated signal.", published_at: fixtureTimestamp(28), available_at: fixtureTimestamp(28), symbols: ["SYN001"] }] };
   examples["workspace-research"] = { source: "authored-synthetic-workbench-v1", classification: "SYNTHETIC", model: "ridge", min_train: 10, test_size: 5, embargo: 1, rows: Array.from({ length: 28 }, (_, index) => ({ timestamp: fixtureTimestamp(index + 1), available_at: fixtureTimestamp(index + 1), label_end: fixtureTimestamp(index + 2), features: { authored_factor: Math.sin(index / 3), lagged_feature: Math.cos(index / 4) }, target: .01 * Math.sin((index + 1) / 3) })) };
@@ -881,6 +885,12 @@
   examples["workspace-financial-facts"] = { ...examples["workspace-financial-answer"], extract_facts: true };
   examples["workspace-financial-entity-protocol"] = { operation: "admit-authored", source_id: "gig-authored-entity-protocol-v2", title: "GIG authored entity syntax protocol", license: "GIG-AUTHORED", text: "GIG AUTHORED SYNTHETIC entity syntax protocol. NYSE:BRK.B and NASDAQ:AAPL are source mention examples only. NYSE:BRK.BOGUS is an unsupported whole candidate. Issuer identity, exchange membership and historical eligibility are UNKNOWN. No market observations or trading approval are supplied." };
   examples["workspace-financial-entities"] = { ...examples["workspace-financial-answer"], query: "entity syntax protocol", extract_facts: true, nlp_profile: "v2" };
+  const authoredFileTypes = {
+    "workspace-financial-pdf": {field: "pdf_base64", label: "Authored PDF · up to 48 KiB", accept: ".pdf,application/pdf", maxBytes: 48*1024},
+    "workspace-financial-ocr": {field: "png_base64", label: "Authored grayscale PNG · up to 32 KiB", accept: ".png,image/png", maxBytes: 32*1024}
+  };
+  examples["workspace-financial-ocr"] = {operation: "admit-scan", source_id: "authored-scan", title: "Authored financial scan", license: "GIG-AUTHORED", png_base64: ""};
+  examples["workspace-financial-pdf"] = {operation: "admit-pdf", source_id: "authored-report", title: "Authored financial report", license: "GIG-AUTHORED", pdf_base64: ""};
   examples["workspace-financial-html"] = { operation: "admit-html", source_id: "gig-authored-northwind-fy2024", title: "Northwind Synthetic Co FY2024 results (GIG authored fixture)", license: "GIG-AUTHORED", html: "<html><body><h1>Northwind Synthetic Co FY2024 annual results</h1><p>GIG AUTHORED SYNTHETIC fixture, not an issuer filing. Revenue grew as subscription demand improved.</p><table><caption>Summary financial statements (USD millions)</caption><tr><th></th><th>FY2023</th><th>FY2024</th></tr><tr><td>Revenue</td><td>1,000</td><td>1,120</td></tr><tr><td>Cost of revenue</td><td>(600)</td><td>(650)</td></tr><tr><td>Gross profit</td><td>400</td><td>470</td></tr><tr><td>Operating income</td><td>150</td><td>190.5</td></tr><tr><td>Net income</td><td>(50)</td><td>80</td></tr><tr><td>Diluted EPS</td><td>(0.50)</td><td>0.78</td></tr><tr><td>Net cash provided by operating activities</td><td>120</td><td>210</td></tr><tr><td>Capital expenditures</td><td>(40)</td><td>(60)</td></tr><tr><td>Total assets</td><td>2,000</td><td>2,290</td></tr><tr><td>Total liabilities</td><td>1,200</td><td>1,350</td></tr><tr><td>Total shareholders' equity</td><td>800</td><td>940</td></tr></table><p>Management expects capital expenditures to moderate.</p></body></html>" };
   examples["workspace-financial-statements"] = { operation: "statements", document_id: "0".repeat(64) };
   examples["workspace-financial-xbrl-admit"] = { operation: "admit-authored", source_id: "gig-authored-xbrl-instance", title: "GIG-authored SYNTHETIC XBRL declarations", license: "GIG-AUTHORED", text: `<?xml version="1.0" encoding="UTF-8"?>
@@ -1021,7 +1031,7 @@
   examples["workspace-funded-mark"] = { operation: "mark", now: fundedNow, marks: { SYN101: { price: "110", as_of: fundedNow }, [fundedOption]: { price: "2.924497", as_of: fundedNow } }, max_age_seconds: 3600 };
   examples["workspace-funded-settle"] = { operation: "settle", now: "2026-12-02T15:49:00Z", settlement_id: "authored-funded-expiry-1", instrument_id: fundedOption, spot: "100", observed_at: "2026-12-02T15:49:00Z", available_at: "2026-12-02T15:49:00Z", fee: "0" };
   examples["workspace-funded-state"] = { operation: "state", now: fundedNow };
-  examples["workspace-funded-period"] = { operation: "period-attribution", now: fundedNow, opening_snapshot_id: "0".repeat(64), closing_snapshot_id: "0".repeat(64) };
+  examples["workspace-funded-period"] = { operation: "period-attribution", group_by: "UNDERLYING", now: fundedNow, opening_snapshot_id: "0".repeat(64), closing_snapshot_id: "0".repeat(64) };
   examples["workspace-funded-replay"] = { operation: "replay", now: fundedNow, snapshot_id: "0".repeat(64) };
   examples["workspace-economic-research"] = { kind: "CPU", run_ids: ["0".repeat(64)], now: pipelineStamp(79), annualization: 98280, cost_bps_grid: [0, 10], slippage_bps_grid: [0, 5], notional: 10000, participation_limit: .1, declared_trials: 4, bootstrap_repetitions: 100, block_size: 5, seed: 17 };
   examples["workspace-economic-replay"] = { report_id: "0".repeat(64) };
@@ -1068,6 +1078,14 @@
   examples["workspace-observed-replay"] = { operation: "replay", report_id: "0".repeat(64) };
   function loadExample() {
     const kind = $("analytics-kind").value;
+    const fileType = authoredFileTypes[kind];
+    $("pdf-upload").classList.toggle("hidden", !fileType);
+    if (fileType) {
+      $("authored-file-label").textContent = fileType.label;
+      $("authored-pdf").accept = fileType.accept;
+    }
+    $("authored-pdf").value = "";
+    $("pdf-status").textContent = "";
     const example = JSON.parse(JSON.stringify(examples[kind]));
     if (["workspace-financial-search", "workspace-financial-answer", "workspace-financial-latent", "workspace-financial-hybrid", "workspace-financial-facts", "workspace-financial-entities", "workspace-financial-digest", "workspace-financial-watch", "workspace-financial-watch-check", "workspace-financial-investigate"].includes(kind)) example.as_of = new Date().toISOString();
     if (["workspace-financial-statements", "workspace-financial-transcript", "workspace-financial-xbrl"].includes(kind) && workflowReferences.financial_document_id) example.document_id = workflowReferences.financial_document_id;
@@ -1260,7 +1278,7 @@
       "workspace-funded-risk-replay": "Replay a saved actual-account risk report by identity. Historical risk evidence does not reapprove a changed account, reset a kill switch or manufacture missing exposures.",
       "workspace-engine-book-comparison": "Save two book exports from the same run, session, instrument and depth. Compare exact metric movements as the journal advances. Missing sides have no numeric change. The saved calculation can be replayed.",
       "engine-book-metrics": "Inspect a version 1.0 book metric export from its original wire_json text. An optional expected_sha256 binds the bytes. This example is authored. Market origin, observation time and executable liquidity remain unknown.",
-      "cost-evidence": "Inspect fees, half-spread, slippage and post-trade price moves. Select one timestamped print source for an interval VWAP benchmark. Positive side-adjusted basis points mean a worse fill before fees. Volume covers only the submitted prints. ESTIMATED, SIMULATED and OBSERVED_HISTORICAL costs are never summed together; simulated fills are never promoted by matching prints; BROKER_RECONCILED is unavailable because no broker is connected.",
+      "cost-evidence": "Inspect fees, slippage and spread costs. A clocked execution quote separates the effective spread from the later realized spread and midpoint move. Select one timestamped print source for an interval VWAP benchmark. Positive side-adjusted basis points mean a worse fill before fees. Volume covers only the submitted prints. ESTIMATED, SIMULATED and OBSERVED_HISTORICAL costs are never summed together; simulated fills are never promoted by matching prints; BROKER_RECONCILED is unavailable because no broker is connected.",
       "provenance": "Evaluate a lineage record and its ancestry for archive inspection, point-in-time research or funded allocation at a cutoff. Missing publication, revision, identity, currency or availability evidence yields UNKNOWN, never ELIGIBLE.",
       "workspace-microstructure-admit": "Admit explicitly authored SYNTHETIC quote and trade-print events with separate observation, acquisition and knowledge clocks. Quotes or displayed depth are not represented as executed liquidity.",
       "workspace-microstructure-research": "Compute causal quote/print diagnostics from admitted events: best-queue OFI, trade classification, Kyle regression and volume-bucket VPIN where supported. Capacity and impact estimates remain model assumptions, not executable liquidity.",
@@ -1347,6 +1365,8 @@
       "workspace-financial-hybrid": "Combine BM25 lexical ranks with corpus-local LSA cosine ranks using explicit reciprocal-rank fusion. Model and corpus identities are saved for replay. Scores are relevance diagnostics, not confidence. Parsed financial mentions retain citations; issuer truth and event occurrence remain UNKNOWN.",
       "workspace-financial-facts": "Extract bounded Decimal-valued financial mentions, units, tenors and entity/event cues from cited passages. Mention parsing does not verify an issuer claim or establish an event. Original bytes and knowledge time remain authoritative; no formula or document instruction executes.",
       "workspace-financial-entity-protocol": "Explicitly admit a GIG-authored SYNTHETIC entity syntax protocol. Source symbols are text examples, with issuer identity, exchange membership and historical eligibility UNKNOWN. This adds no market observations and cannot approve a trade.",
+      "workspace-financial-ocr": "Select an authored 8-bit grayscale PNG with plain raster chunks. The local English OCR engine reads one text block. Verify financial numbers against the original image and pixel boxes.",
+      "workspace-financial-pdf": "Select a PDF you authored, enter its source ID and title, then submit to attest authorship. This reader supports up to 12 text pages with plain or supported Flate-compressed content streams. It indexes the text layer and cites the original page streams.",
       "workspace-financial-html": "Explicitly admit one GIG-authored SYNTHETIC HTML document. Scripts, styles and markup never execute; each visible block becomes a passage cited to its original byte range, and table rows keep their cells. Nothing is fetched from a network and no issuer filing is acquired.",
       "workspace-financial-statements": "Read line items by period from the cited table rows of one admitted document, with exact Decimal values, stated scale, margins, like-for-like growth, free cash flow and accounting-identity checks. Values are parsed mentions, not verified issuer facts, audited figures or XBRL.",
       "workspace-financial-xbrl-period": "Compare consecutive completed reporting periods of equal calendar-month length. Select one context from each extraction and a knowledge cutoff. The last two extractions fill the record IDs. Exact differences and ratios retain the original XML citations.",
@@ -1425,6 +1445,7 @@
     $("workbench-scope").textContent = specialScopes[kind] || (workspaceActions[kind] ? "This explicit action writes caller-supplied evidence or simulated research state to this local service. Submitted source claims are not vendor-verified. No broker orders can be sent." : "This calculation returns model research estimates. It does not admit market observations or approve trading.");
   }
   async function runAnalysis() {
+    showScan(null);
     const output = $("analytics-output");
     $("analysis-summary").classList.add("hidden");
     const sourceText = $("analytics-input").value;
@@ -1540,10 +1561,73 @@
     } catch { $("analysis-summary").classList.add("hidden"); output.textContent = "Analysis response could not be loaded. Check the local service, supported input contract, and retry."; }
     finally { clearTimeout(timer); button.disabled = false; }
   }
+  let scanBitmap = null, scanLines = [], scanGeneration = 0;
+  function drawScanLine() {
+    const line = scanLines[Number($("scan-line").value)];
+    if (!scanBitmap || !line) return;
+    const canvas = $("scan-raster-host").querySelector("canvas");
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(scanBitmap, 0, 0);
+    ctx.strokeStyle = "#005cac";
+    ctx.lineWidth = 3;
+    ctx.strokeRect(line.left, line.top, line.right-line.left, line.bottom-line.top);
+    $("scan-caption").textContent = line.text + " · OCR engine score " + line.min_engine_word_score +
+      " (lowest word). Compare the transcription with the original pixels.";
+  }
+  async function showScan(data) {
+    const generation = ++scanGeneration, figure = $("scan-inspector");
+    figure.classList.add("hidden");
+    if (scanBitmap) scanBitmap.close();
+    scanBitmap = null;
+    scanLines = [];
+    $("scan-raster-host").replaceChildren();
+    if (data?.citation_range !== "COMPLETE_ORIGINAL_PNG") return;
+    try {
+      const bytes = Uint8Array.from(atob(data.source_excerpt), c => c.charCodeAt(0));
+      const bitmap = await createImageBitmap(new Blob([bytes], {type: "image/png"}));
+      if (generation !== scanGeneration || bitmap.width !== data.width_px || bitmap.height !== data.height_px) {
+        bitmap.close();
+        return;
+      }
+      scanBitmap = bitmap;
+      scanLines = data.ocr_lines;
+      const canvas = document.createElement("canvas"), selector = $("scan-line");
+      canvas.id = "scan-raster";
+      canvas.setAttribute("role", "img");
+      canvas.setAttribute("aria-label", "Original authored scan with selected OCR line outlined");
+      $("scan-raster-host").replaceChildren(canvas);
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      selector.replaceChildren(...scanLines.map((line, i) => {
+        const option = document.createElement("option");
+        option.value = String(i); option.textContent = line.text;
+        return option;
+      }));
+      selector.value = "0";
+      drawScanLine();
+      figure.classList.remove("hidden");
+    } catch {
+      // The verified byte citation and textual pixel bounds remain available.
+      figure.classList.add("hidden");
+    }
+  }
+  $("scan-line").addEventListener("change", drawScanLine);
   function renderAnalysisSummary(result) {
     const data = result.data;
     if (!["AVAILABLE", "STALE"].includes(result.state) || !isObject(data)) return;
     const entries = [];
+    showScan(data);
+    if (Array.isArray(data.fills) && data.version === "executed-cost-evidence-v4") {
+      for (const fill of data.fills.filter(f => f.spread_attribution).slice(0, 12)) {
+        const spread = fill.spread_attribution;
+        entries.push([fill.fill_id, fill.evidence_class + " · " + spread.quote_source]);
+        if (spread.state === "AVAILABLE") {
+          entries.push(["Effective spread per unit", scalarTag(spread.effective_spread_per_unit) + " USD"],
+            ["Realized spread per unit", spread.realized_state === "AVAILABLE" ? scalarTag(spread.realized_spread_per_unit) + " USD" : spread.realized_state],
+            ["Signed midpoint move per unit", spread.realized_state === "AVAILABLE" ? scalarTag(spread.signed_midpoint_move_per_unit) + " USD" : "Unknown"]);
+        } else entries.push(["Spread attribution", spread.reason.replaceAll("_", " ")]);
+      }
+    }
     if (isObject(data.historical_var_es)) {
       const tail = data.historical_var_es;
       if (tail.state === "AVAILABLE") {
@@ -1617,6 +1701,12 @@
         ["Period P&L (USD)", data.nav_change], ["Cash movement", data.cash_change],
         ["Position market value movement", data.market_value_change], ["Dividend receivable movement", data.dividend_receivable_change],
         ["Dividend income", data.dividend_income_change], ["Reserved cash movement", data.reserved_cash_change]);
+      for (const group of (data.underlying_contributions || []).slice(0, 64)) {
+        entries.push([group.underlying_id + " net P&L (USD)", group.net_pnl_change],
+          [group.underlying_id + " attribution", "Instruments " + group.instruments.join(", ") +
+            " · realized " + group.realized_gross_change + " · unrealized " + group.unrealized_change +
+            " · dividend income " + group.dividend_income_change + " · fees " + group.fees_incurred]);
+      }
       for (const row of data.rows.slice(0, 16)) entries.push([row.instrument_id,
         "Realized " + row.realized_gross_change + " · unrealized " + row.unrealized_change + " · fees " + row.fees_incurred]);
     }
@@ -1633,7 +1723,13 @@
     }
     if (data.findings_id && data.evidence_as_of) entries.push(["Screen as of", data.screen_as_of], ["Financial evidence as of", data.evidence_as_of], ["Annotation available from", data.as_of]);
     if (typeof data.verification_id === "string") {
-      entries.push(["Verification scope", "Immutable byte provenance only"], ["Verification ID", data.verification_id], ["Saved query", data.snapshot_id], ["Passage", data.passage_id], ["Source bytes SHA-256", data.source_bytes_sha256], ["Quoted bytes SHA-256", data.quoted_bytes_sha256], ["Original source quote", data.source_excerpt], ["Normalized passage", data.normalized_passage], ["Text / byte relationship", data.direct_text_byte_match ? "Exact UTF-8 source text" : "Rendered text; original source bytes shown separately"], ["Original-byte range", `${data.source_start}–${data.source_end}`], ["Source license", data.source_license], ["Financial truth / issuer identity", `${data.content_truth_state} / ${data.issuer_identity_state}`], ["Signature / freshness", `${data.signature_state} / ${data.freshness_state}`], ["Persistence", "Read only · no new state written"]);
+      if (data.citation_range === "COMPLETE_ORIGINAL_PNG") {
+        entries.push(["OCR engine", data.extractor], ["Original raster (pixels)", data.width_px + " × " + data.height_px], ["Human transcription review", "Unverified"]);
+        for (const line of data.ocr_lines) entries.push([line.text, "Pixel bounds (" + line.left + ", " + line.top + ") to (" + line.right + ", " + line.bottom + ")"]);
+      }
+      if (data.citation_range === "ORIGINAL_PDF_PAGE_CONTENT_STREAM") entries.push(["PDF page", data.page_number],
+        ["Cited bytes", "Original page content stream"], ["Text extractor", data.extractor + " " + data.extractor_version]);
+      entries.push(["Verification scope", "Immutable byte provenance only"], ["Verification ID", data.verification_id], ["Saved query", data.snapshot_id], ["Passage", data.passage_id], ["Source bytes SHA-256", data.source_bytes_sha256], ["Quoted bytes SHA-256", data.quoted_bytes_sha256], [data.citation_range === "COMPLETE_ORIGINAL_PNG" ? "Original image bytes (base64)" : data.source_excerpt_encoding === "BASE64" ? "Original stream bytes (base64)" : "Original source quote", data.source_excerpt], ["Normalized passage", data.normalized_passage], ["Text / byte relationship", data.direct_text_byte_match ? "Exact UTF-8 source text" : "Rendered text; original source bytes shown separately"], ["Original-byte range", `${data.source_start}–${data.source_end}`], ["Source license", data.source_license], ["Financial truth / issuer identity", `${data.content_truth_state} / ${data.issuer_identity_state}`], ["Signature / freshness", `${data.signature_state} / ${data.freshness_state}`], ["Persistence", "Read only · no new state written"]);
     }
     if (typeof data.record_id === "string" && typeof data.operation === "string") {
       entries.push(["Research record", data.record_id], ["Source scope", data.classification], ["Generative model", data.generative_state || "UNAVAILABLE"]);
@@ -1661,14 +1757,19 @@
       }
       if (data.operation === "statements") {
         entries.push(["Statement state", data.statement_state], ["Periods", data.periods.join(", ") || "None recognized"], ["Value kind", "Parsed cited mentions · not verified issuer facts"]);
-        entries.push(["Cited line items", data.facts.slice(0, 24).map(fact => `${fact.item} ${fact.period}: ${fact.decimal_value} ${fact.unit} (quoted ${fact.quoted})`).join("\n") || "No recognized statement rows"]);
+        entries.push(["Cited line items", data.facts.slice(0, 24).map(fact => `${fact.item} ${fact.period}: ${fact.decimal_value} ${fact.unit} (quoted ${fact.quoted})${fact.selection_state ? " · conflicting source rows" : ""}`).join("\n") || "No recognized statement rows"]);
         if (data.derived.length) entries.push(["Derived arithmetic", data.derived.slice(0, 24).map(row => `${row.metric} ${row.period}: ${row.value ?? "UNAVAILABLE"}`).join("\n")]);
         if (data.consistency_checks.length) entries.push(["Accounting identity checks", data.consistency_checks.map(row => `${row.check} ${row.period}: ${row.state} (difference ${row.difference})`).join("\n")]);
-        if (data.conflicts.length) entries.push(["Conflicting repeated rows", data.conflicts.map(row => `${row.item} ${row.period}: ${row.first} vs ${row.later}`).join("\n")]);
+        if (data.conflicts.length) {
+          entries.push(["Conflicting repeated rows", data.conflicts.map(row => `${row.item} ${row.period}: ${row.first} ${row.first_unit || ""} vs ${row.later} ${row.later_unit || ""}`).join("\n")]);
+          entries.push(["Calculation policy", data.statement_policy ? "Arithmetic using conflicting rows is withheld." : "Archived calculation used the first reported row."]);
+        }
       }
       if (data.operation === "digest") {
         entries.push(["Digest", "Extractive cited passages · not generated"], ["Documents matched", `${data.documents_matched} of ${data.documents_visible}`], ["Statement disagreements", data.statement_disagreements]);
         entries.push(["Cited passages by document", data.sections.map(section => `${section.title}\n${section.rows.map(row => `  ${row.text} [${row.passage_id.slice(0, 12)}]`).join("\n")}`).join("\n") || "No matching passage"]);
+        const unresolved = data.statement_comparison.filter(row => row.state === "UNKNOWN_CONFLICTING_SOURCE");
+        if (unresolved.length) entries.push(["Agreement unknown", unresolved.map(row => `${row.item} ${row.period} · conflicting rows within a source`).join("\n")]);
         const differ = data.statement_comparison.filter(row => row.state === "DIFFER");
         if (differ.length) entries.push(["Values that differ across documents", differ.map(row => `${row.item} ${row.period}: ${row.reports.map(report => report.decimal_value).join(" vs ")}`).join("\n")]);
       }
@@ -1691,6 +1792,8 @@
       if (data.operation === "compare") {
         entries.push(["Comparison", "Text differences with citations · not an interpretation"], ["Unchanged passages", data.unchanged_passages], ["Added / removed", `${data.counts.ADDED} / ${data.counts.REMOVED}`], ["Reworded / number-only", `${data.counts.REWORDED} / ${data.counts.NUMERIC_ONLY}`]);
         entries.push(["Changes", data.changes.slice(0, 24).map(row => row.base && row.revised ? `${row.kind}\n  − ${row.base.text}\n  + ${row.revised.text}` : row.base ? `REMOVED\n  − ${row.base.text}` : `ADDED\n  + ${row.revised.text}`).join("\n") || "The documents have identical passages"]);
+        if (data.statement_conflicts?.base.length || data.statement_conflicts?.revised.length)
+          entries.push(["Excluded from numerical comparison", [...data.statement_conflicts.base, ...data.statement_conflicts.revised].map(row => `${row.item} ${row.period} · conflicting source rows`).join("\n")]);
         entries.push(["Statement values that differ", data.statement_value_changes.map(row => `${row.item} ${row.period}: ${row.base} → ${row.revised} (difference ${row.difference})`).join("\n") || "None among recognized rows"]);
       }
       if (data.operation === "watch") entries.push(["Monitoring", "Explicit checks only · nothing runs in the background"], ["Baseline query", data.query], ["Baseline passages", data.baseline_passage_ids.length]);
@@ -1771,6 +1874,10 @@
     }));
     $("analysis-summary-title").textContent = data.operation === "calculator" ? "Saved calculation" : calculator ? "Calculation summary" : "Saved evidence summary";
     $("analysis-summary-note").textContent = data.operation === "calculator" ? "Saved from the inputs in this record and recomputed on replay. No order, allocation or trading approval is established." : calculator ? "Model estimate computed from the inputs you supplied. Nothing was saved or sent. No order, allocation or trading approval is established." : isObject(data.account) ? "SIMULATED supported-scope account. A dividend receivable is not available cash. Unknown valuation remains unknown; funding is not independently certified." : "Saved research diagnostics. Output units, missing folds and uncertainty remain explicit. No profitability, calibrated trading confidence or trading approval is established.";
+    if (data.version === "executed-cost-evidence-v4") {
+      $("analysis-summary-title").textContent = "Execution spread attribution";
+      $("analysis-summary-note").textContent = "Full spreads use the submitted quote midpoint and fill direction. The signed midpoint change describes the selected horizon. Venue coverage and causal market impact remain unknown.";
+    }
     if (data.wire_schema === "gig.metric_result") {
       $("analysis-summary-title").textContent = "Engine book metrics";
       $("analysis-summary-note").textContent = "Exact fractions and missing codes from the submitted export. Inspection is read only. Market origin and observation time remain unknown.";
@@ -1857,6 +1964,26 @@
     renderTable();
   });
   $("export-csv").addEventListener("click", exportCsv);
+  $("authored-pdf").addEventListener("change", async () => {
+    const picker = $("authored-pdf"), editor = $("analytics-input"), status = $("pdf-status");
+    const file = picker.files[0], kind = $("analytics-kind").value, fileType = authoredFileTypes[kind];
+    if (!fileType) return;
+    try {
+      const request = JSON.parse(editor.value);
+      request[fileType.field] = "";
+      editor.value = JSON.stringify(request, null, 2);
+      if (!file) { status.textContent = ""; return; }
+      if (!file.size || file.size > fileType.maxBytes) throw new Error();
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (picker.files[0] !== file || $("analytics-kind").value !== kind) return;
+      const current = JSON.parse(editor.value);
+      current[fileType.field] = btoa(Array.from(bytes, b => String.fromCharCode(b)).join(""));
+      editor.value = JSON.stringify(current, null, 2);
+      status.textContent = file.name + " selected locally. Review the document identity before submitting.";
+    } catch {
+      if (picker.files[0] === file) status.textContent = fileType.label + ". Check the file size and JSON inputs.";
+    }
+  });
   $("analytics-kind").addEventListener("change", loadExample);
   $("load-example").addEventListener("click", loadExample);
   $("run-analysis").addEventListener("click", runAnalysis);

@@ -12,9 +12,10 @@ from gig.execution.offline_adapter import OfflinePaperAdapter
 from gig.execution.oms import TERMINAL, WORKING, OfflineOMS, _decimal, _exact, _text
 from gig.execution.outbox import ExecutionOutbox, event_value
 from gig.execution.scheduler import DurableTWAPScheduler
-from gig.portfolio.funded import funded_account
+from gig.portfolio.funded import funded_account, underlying_pnl
 from gig.service.contracts import Contract, State
 from gig.service.execution_workspace import _stamp
+from gig.service.funded_publications import latest_publications, record_publication
 from gig.service.serialization import dumps, loads, public_error
 from gig.service.workspace import TerminalWorkspace, _age, _fields
 from gig.timestamps import aware_timestamp
@@ -24,6 +25,22 @@ VERSION = "funded-simulation-v1"
 
 def _hash(value):
     return hashlib.sha256(dumps(value).encode()).hexdigest()
+
+
+def _funded_identity(value, field):
+    _text(value, field)
+    if value != value.strip() or not value.strip():
+        raise ValueError("canonical funded instrument identity required")
+    if value.upper().startswith(("ECB:EXR:", "FX:", "REFERENCE:", "DJIA_MEMBER_LABEL:", "CFTC:")):
+        raise ValueError("reference and positioning observations are ineligible for funded instruments")
+
+
+def _orderable_terms(terms, at):
+    _funded_identity(terms["instrument_id"], "instrument_id")
+    if terms["kind"] == "OPTION":
+        _funded_identity(terms["underlying_id"], "underlying_id")
+        if _stamp(terms["expiry"]) <= at:
+            raise ValueError("cannot submit an expired option")
 
 
 class FundedWorkspace:
@@ -174,18 +191,16 @@ class FundedWorkspace:
         option = {"underlying_id", "expiry", "strike", "right", "style", "settlement"}
         _fields(value, base|option, base)
         item = loads(dumps(value))
-        _text(item["instrument_id"], "instrument_id")
+        _funded_identity(item["instrument_id"], "instrument_id")
         if item["currency"] != "USD" or isinstance(item["multiplier"], bool) or not isinstance(item["multiplier"], int) or not 1 <= item["multiplier"] <= 1000000:
             raise ValueError("explicit USD currency and positive integer multiplier required")
         if item["kind"] == "EQUITY":
-            if item["instrument_id"].upper().startswith(("ECB:EXR:", "FX:", "REFERENCE:", "DJIA_MEMBER_LABEL:")):
-                raise ValueError("reference observations and unverified archive labels are not funded equity instruments")
             if set(item) != base or item["multiplier"] != 1:
                 raise ValueError("equities require unit multiplier and no option terms")
         elif item["kind"] == "OPTION":
             if set(item) != base|option or item["right"] not in {"CALL", "PUT"} or item["style"] != "EUROPEAN" or item["settlement"] != "CASH":
                 raise ValueError("only European cash-settled CALL/PUT contracts supported")
-            _text(item["underlying_id"], "underlying_id")
+            _funded_identity(item["underlying_id"], "underlying_id")
             item["expiry"] = _stamp(item["expiry"]).isoformat()
             item["strike"] = str(_decimal(item["strike"]))
         else:
@@ -193,7 +208,7 @@ class FundedWorkspace:
         return item
 
     @_exact
-    def period_attribution(self, opening_id: str, closing_id: str, cutoff) -> Contract:
+    def period_attribution(self, opening_id: str, closing_id: str, cutoff, *, by_underlying=False) -> Contract:
         try:
             opening, closing = self.load(opening_id), self.load(closing_id)
         except FileNotFoundError:
@@ -251,6 +266,11 @@ class FundedWorkspace:
                 "dividend_income_change": str(change("dividend_income")), "reserved_cash_change": str(change("reserved_cash")),
                 "rows": rows, "currency": "USD", "classification": "SIMULATED", "trading_approved": False,
                 "fully_funded_certified": False, "external_counterparty_reconciliation": "UNKNOWN"}
+        if by_underlying:
+            events = closing.get("lifecycle_events", [])[len(opening.get("lifecycle_events", [])):]
+            body.update(schema_version="funded-period-underlying-attribution-v1", group_by="UNDERLYING",
+                        underlying_contributions=underlying_pnl(rows, closing["instruments"], events,
+                            nav_change=nav_delta, dividend_change=change("dividend_income")))
         identity = _hash(body)
         return Contract.admit(State.AVAILABLE, {**body, "period_id": identity, "title": "Simulated USD period attribution"},
                               source="funded-offline-account", classification="SYNTHETIC", as_of=end.isoformat(),
@@ -264,6 +284,7 @@ class FundedWorkspace:
         if oms.connection.execute("SELECT COUNT(*) FROM funded_snapshots").fetchone()[0] >= 1000 and not oms.connection.execute("SELECT 1 FROM funded_snapshots WHERE snapshot_id=?", (identity,)).fetchone():
             raise ValueError("funded snapshot retention bound exceeded")
         oms.connection.execute("INSERT OR IGNORE INTO funded_snapshots VALUES(?,?)", (identity, document["as_of"]))
+        record_publication(oms.connection, "account", document["as_of"], identity)
         if request_id:
             oms.connection.execute("INSERT INTO funded_requests VALUES(?,?)", (request_id, identity))
         oms.connection.execute("INSERT INTO funded_config VALUES('clock',?) ON CONFLICT(name) DO UPDATE SET wire=excluded.wire", (dumps(document["as_of"]),))
@@ -289,9 +310,13 @@ class FundedWorkspace:
         fields = {"operation", "now"}|allowed[operation]
         if operation == "event":
             fields = fields | {"settlement_at"}
-        _fields(request, fields, fields-({"settlement_at"} if operation == "event" else set()))
         if operation == "period-attribution":
-            return self.period_attribution(request["opening_snapshot_id"], request["closing_snapshot_id"], at)
+            _fields(request, fields | {"group_by"}, fields)
+            if "group_by" in request and request["group_by"] != "UNDERLYING":
+                raise ValueError("unsupported attribution grouping")
+            return self.period_attribution(request["opening_snapshot_id"], request["closing_snapshot_id"], at,
+                                           by_underlying="group_by" in request)
+        _fields(request, fields, fields-({"settlement_at"} if operation == "event" else set()))
         if operation == "replay":
             try:
                 document = self.load(request["snapshot_id"])
@@ -328,7 +353,12 @@ class FundedWorkspace:
                 DurableTWAPScheduler(oms, outbox, create=False).ensure_not_before(at)
                 with_adapter = OfflinePaperAdapter(self._path("counterparty.sqlite"))
                 try:
-                    operation_result = outbox.dispatch(with_adapter, now=at)
+                    def validate_submission(order):
+                        row = oms.connection.execute("SELECT wire FROM funded_instruments WHERE instrument_id=?", (order["symbol"],)).fetchone()
+                        if row is None:
+                            raise ValueError("funded submission requires a registered instrument")
+                        _orderable_terms(loads(row[0]), at)
+                    operation_result = outbox.dispatch(with_adapter, now=at, validate_submission=validate_submission)
                 finally:
                     with_adapter.close()
             with oms._transaction():
@@ -408,9 +438,10 @@ class FundedWorkspace:
         if symbol not in registry:
             raise ValueError("reserve requires a registered instrument")
         terms = registry[symbol]
+        _orderable_terms(terms, at)
         quantity, price = _decimal(request["quantity"]), _decimal(request["limit_price"])
         _decimal(request["fee_budget"], positive=False)
-        if terms["kind"] == "OPTION" and (quantity != quantity.to_integral_value() or _stamp(terms["expiry"]) <= at):
+        if terms["kind"] == "OPTION" and quantity != quantity.to_integral_value():
             raise ValueError("whole live option contracts required")
         if self._snapshot(oms, at)["account"]["pending_expiries"]:
             raise ValueError("expired unsettled obligations block new orders")
@@ -520,15 +551,14 @@ class FundedWorkspace:
         with sqlite3.connect(path.as_uri()+"?mode=ro", uri=True) as connection:
             if not connection.execute("SELECT 1 FROM sqlite_master WHERE name='funded_snapshots'").fetchone():
                 return None
-            rows = connection.execute("SELECT snapshot_id,as_of FROM funded_snapshots ORDER BY rowid LIMIT 1001").fetchall()
-        if len(rows) > 1000:
-            raise ValueError("funded history read bound exceeded")
-        eligible = [(aware_timestamp(stamp), n, identity) for n, (identity, stamp) in enumerate(rows) if aware_timestamp(stamp) <= cutoff]
-        if not eligible:
+            latest = latest_publications(connection, "account")
+        instant = max((t for t in latest if t <= cutoff.value), default=None)
+        if instant is None:
             return None
-        stamp, _, identity = max(eligible)
-        state = State.UNKNOWN if max_age_seconds is None else State.STALE if (cutoff-stamp).total_seconds() > max_age_seconds else State.AVAILABLE
+        identity = latest[instant]
         document = self.load(identity)
+        stamp = aware_timestamp(document["as_of"])
+        state = State.UNKNOWN if max_age_seconds is None else State.STALE if (cutoff-stamp).total_seconds() > max_age_seconds else State.AVAILABLE
         if document["account"]["funding_state"] == "ERROR" or document.get("operation_state") == "ERROR":
             state = State.ERROR
         elif document["account"]["reconciliation_state"] != "AVAILABLE":

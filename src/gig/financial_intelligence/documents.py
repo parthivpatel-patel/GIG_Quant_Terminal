@@ -16,7 +16,7 @@ from difflib import SequenceMatcher
 from typing import Any
 
 from gig.financial_intelligence import nlp, nlp_v2
-from gig.financial_intelligence.research import IMPLEMENTATION, statements
+from gig.financial_intelligence.research import IMPLEMENTATION, STATEMENT_POLICY, statements
 from gig.financial_intelligence.store import FinancialCorpus, digest
 from gig.timestamps import aware_timestamp
 
@@ -287,7 +287,7 @@ def mention_diff(corpus: FinancialCorpus, base_document_id: str, revised_documen
     return {**body, "record_id": digest(body)}
 
 
-def compare(corpus: FinancialCorpus, base_document_id: str, revised_document_id: str) -> dict[str, Any]:
+def compare(corpus: FinancialCorpus, base_document_id: str, revised_document_id: str, *, _legacy=False) -> dict[str, Any]:
     """Passage-level differences between two admitted documents, with statement value changes."""
     base, revised = corpus.document(base_document_id), corpus.document(revised_document_id)
     if base["metadata"]["document_id"] == revised["metadata"]["document_id"]:
@@ -323,12 +323,13 @@ def compare(corpus: FinancialCorpus, base_document_id: str, revised_document_id:
             removed(passage)
         for passage in after[j1+paired:j2]:
             added(passage)
-    first, second = statements(corpus, base_document_id), statements(corpus, revised_document_id)
+    first = statements(corpus, base_document_id, _legacy=_legacy)
+    second = statements(corpus, revised_document_id, _legacy=_legacy)
     earlier = {(fact["item"], fact["period"]): fact for fact in first["facts"]}
     restated = []
     for fact in second["facts"]:
         prior = earlier.get((fact["item"], fact["period"]))
-        if prior and prior["decimal_value"] != fact["decimal_value"]:
+        if prior and "selection_state" not in prior and "selection_state" not in fact and prior["decimal_value"] != fact["decimal_value"]:
             restated.append({"item": fact["item"], "period": fact["period"], "base": prior["decimal_value"],
                              "revised": fact["decimal_value"],
                              "difference": str(Decimal(fact["decimal_value"])-Decimal(prior["decimal_value"])),
@@ -354,6 +355,9 @@ def compare(corpus: FinancialCorpus, base_document_id: str, revised_document_id:
                             "A pair below one half word similarity is reported as a removal and an addition",
                             "Statement value changes compare parsed mentions, not verified issuer restatements",
                             "No language model generated or interpreted any text"]}
+    if not _legacy:
+        body["statement_policy"] = STATEMENT_POLICY
+        body["statement_conflicts"] = {"base": first["conflicts"], "revised": second["conflicts"]}
     return {**body, "record_id": digest(body)}
 
 

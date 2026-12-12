@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 from pathlib import Path
@@ -99,6 +100,62 @@ def main():
         page.locator("#workbench").screenshot(path=str(args.evidence_dir/"wti-byte-citation.png"))
         status, _ = action("financial-verify", payload)
         check("authored citation still accessible", status == 200)
+        fixture = Path(__file__).resolve().parents[1] / "tests/fixtures/financial/authored-two-page.pdf"
+        page.locator("#analytics-kind").select_option("workspace-financial-pdf")
+        count = len(posts)
+        page.locator("#authored-pdf").set_input_files(str(fixture))
+        page.wait_for_function("JSON.parse(document.getElementById('analytics-input').value).pdf_base64.length > 0")
+        check("PDF selection stays local before submission", len(posts) == count and "selected locally" in page.locator("#pdf-status").inner_text())
+        with page.expect_response(lambda r: r.url.endswith("/api/v1/workspace/financial-intelligence")) as posted:
+            page.locator("#run-analysis").click()
+        receipt = posted.value.json()
+        check("two actual PDF pages admitted", posted.value.status == 200 and receipt["data"]["page_count"] == 2)
+        status, result = action("financial-search", {"operation": "search", "query": "authored revenue million",
+            "as_of": receipt["data"]["metadata"]["known_at"], "limit": 5})
+        pdf_row = next(row for row in result["data"]["rows"] if row["document_id"] == receipt["data"]["document_id"])
+        status, result = action("financial-verify", {"operation": "verify-citation", "snapshot_id": result["data"]["snapshot_id"],
+            "passage_id": pdf_row["passage_id"]})
+        audit = result["data"]
+        check("PDF citation binds page two to original content bytes", status == 200 and audit["page_number"] == 2
+              and fixture.read_bytes()[audit["source_start"]:audit["source_end"]].decode("ascii") == audit["source_excerpt"])
+        check("PDF page identity and text-layer scope visible", "PDF page" in page.locator("#analysis-summary").inner_text()
+              and "Original page content stream" in page.locator("#analysis-summary").inner_text())
+        page.locator("#analysis-summary").screenshot(path=str(args.evidence_dir/"authored-pdf-citation.png"))
+        compressed = fixture.with_name("authored-compressed.pdf")
+        status, receipt = action("financial-pdf", {"operation": "admit-pdf", "source_id": "authored-compressed",
+            "license": "GIG-AUTHORED", "title": "Compressed authored income report", "pdf_base64": base64.b64encode(compressed.read_bytes()).decode()})
+        status, result = action("financial-search", {"operation": "search", "query": "operating income trial",
+            "as_of": receipt["data"]["metadata"]["known_at"], "limit": 1})
+        status, result = action("financial-verify", {"operation": "verify-citation", "snapshot_id": result["data"]["snapshot_id"],
+            "passage_id": result["data"]["rows"][0]["passage_id"]})
+        proof = result["data"]
+        check("compressed page audit verifies original encoded bytes", status == 200 and proof["source_excerpt_encoding"] == "BASE64"
+              and base64.b64decode(proof["source_excerpt"]) == compressed.read_bytes()[proof["source_start"]:proof["source_end"]])
+        check("encoded source labeled separately from text layer", "Original stream bytes (base64)" in page.locator("#analysis-summary").inner_text()
+              and "Operating income USD 18 million" in proof["normalized_passage"])
+        page.locator("#analysis-summary").screenshot(path=str(args.evidence_dir/"compressed-pdf-citation.png"))
+        scan = fixture.with_name("authored-revenue-scan.png")
+        page.locator("#analytics-kind").select_option("workspace-financial-ocr")
+        page.locator("#authored-pdf").set_input_files(str(scan))
+        page.wait_for_function("JSON.parse(document.getElementById('analytics-input').value).png_base64.length > 0")
+        with page.expect_response(lambda r: r.url.endswith("/api/v1/workspace/financial-intelligence")) as posted:
+            page.locator("#run-analysis").click()
+        receipt = posted.value.json()
+        check("authored financial scan indexed by offline English OCR", posted.value.status == 200 and not receipt["data"]["ocr_verified_by_human"])
+        status, found = action("financial-search", {"operation": "search", "query": "financial research fixture", "limit": 10,
+            "as_of": receipt["data"]["metadata"]["known_at"]})
+        hit = next(r for r in found["data"]["rows"] if r["document_id"] == receipt["data"]["document_id"])
+        status, result = action("financial-verify", {"operation": "verify-citation", "snapshot_id": found["data"]["snapshot_id"], "passage_id": hit["passage_id"]})
+        check("saved OCR result binds original raster and model weights", status == 200 and result["data"]["source_bytes_sha256"] == hashlib.sha256(scan.read_bytes()).hexdigest()
+              and result["data"]["traineddata_sha256"] == receipt["data"]["metadata"]["traineddata_sha256"])
+        page.locator("#scan-inspector").wait_for(state="visible")
+        page.locator("#scan-line").select_option(label="Revenue USD 72 million")
+        check("keyboard-accessible selection inspects original pixels and OCR text", "Revenue USD 72 million" in page.locator("#scan-caption").inner_text()
+              and page.locator("#scan-raster").evaluate("c=>c.width===850 && c.height===160"))
+        page.locator("#scan-inspector").screenshot(path=str(args.evidence_dir/"ocr-line-inspection.png"))
+        action("financial-verify", payload)
+        check("original raster clears on another saved citation", not page.locator("#scan-inspector").is_visible()
+              and page.locator("#scan-raster").count() == 0)
         for theme in ("dark", "light"):
             page.evaluate("theme=>document.documentElement.dataset.theme=theme", arg=theme)
             if args.axe:
