@@ -216,6 +216,16 @@ class PersistedDataTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "index"):
             self.workspace.load(identity)
 
+    def test_failed_contract_is_never_remembered(self):
+        seed_persisted_fixture(self.base, periods=46)
+        identity = self.build(dataset_request(periods=46))["data"]["dataset_id"]
+        with patch.object(PersistedDatasetWorkspace, "_contract", side_effect=ValueError("invalid envelope")) as admit:
+            for _ in range(2):
+                with self.assertRaisesRegex(ValueError, "invalid envelope"):
+                    self.workspace.load(identity)
+            self.assertEqual(admit.call_count, 2)
+        self.assertEqual(self.workspace.load(identity)["dataset_id"], identity)
+
     def test_dataset_and_index_corruption_are_rejected_after_restart(self):
         seed_persisted_fixture(self.base)
         admitted = self.build()

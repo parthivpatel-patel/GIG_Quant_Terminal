@@ -46,6 +46,9 @@ def _verified_panel(dataset_id: str, encoded: bytes) -> dict[str, Any]:
     body = {k: v for k, v in document.items() if k != "dataset_id"}
     if digest(body) != dataset_id or dumps(document).encode() != encoded:
         raise ValueError("persisted dataset integrity failure")
+    # Verify the entire envelope before recording this digest. The immutable
+    # research envelope has no caller, current-time or freshness dependencies.
+    PersistedDatasetWorkspace._contract(document)
     with _VERIFY_LOCK:
         _VERIFIED[key] = None
         if len(_VERIFIED) > 128:
@@ -123,7 +126,6 @@ class PersistedDatasetWorkspace:
             document = _verified_panel(dataset_id, handle.read(DEFAULT_LIMITS.max_bytes + 1))
         if document["schema_version"] != IMPLEMENTATION or document["as_of"] != row[0]:
             raise ValueError("dataset index differs from immutable source")
-        self._contract(document)
         return document
 
     def section(self, section: str, as_of: Any, max_age_seconds: float | None) -> Contract | None:

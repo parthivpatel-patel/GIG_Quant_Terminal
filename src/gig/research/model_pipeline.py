@@ -564,8 +564,8 @@ def saved_predict(state: dict[str, Any], dataset: dict[str, Any]) -> list[dict[s
         observed = {r["timestamp"]: value for r, value in zip(own, returns, strict=True)}
         if any(observed.get(k) != value for k, value in expected.items()):
             raise ValueError("saved state inference requires its unchanged admitted training history")
-        state_values, uncertainty = _state_values(state, returns)
-        output = [dict(r, prediction=float(v), uncertainty=u) for r, v, u in zip(own, state_values, uncertainty, strict=True)]
+        state_values, state_intervals = _state_values(state, returns)
+        output = [dict(r, prediction=float(v), uncertainty=u) for r, v, u in zip(own, state_values, state_intervals, strict=True)]
     cutoff = aware_timestamp(state["training_cutoff"])
     model_id = identity(state)
     final = []
