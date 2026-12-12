@@ -996,7 +996,7 @@
   examples["workspace-research-schedule"] = { operation: "schedule", action: "cycle", cadence_seconds: 3600, max_ticks: 8, now: pipelineStamp(79), request: { dataset_id: "0".repeat(64), mode: "market_neutral_momentum", momentum_lookback: 20, reversion_lookback: 5, buy_threshold: .25, sell_threshold: -.25, portfolio_notional: "100000", max_name_notional: "25000", lot_size: 1, vol_scale: "1", estimate_cost: true, spread_bps: "4", impact_eta: "0.10", adv_lookback_bars: 20, initial_cash: "100000", n_long: 2, n_short: 2, gross_leverage: "1", max_name_weight: "0.5", max_age_seconds: 86400, annualization: 252, metadata: pipelineMetadata, limits: pipelineLimits, fill: false }, exit_eval: true, stop_loss_pct: "0.05", take_profit_pct: "0.10", horizon_bars: 5, feedback_every_n_ticks: 2, min_ic_ir: 0.0, min_ic_half_life_steps: 1.0, alpha_decay_action: "soft_skip", cost_rebalance: true, rebalance_mode: "SKIP_BELOW_COST", min_trade_notional: "100", factor_exposure: true, n_factors: 3, min_obs: 40, lookback: 40, max_ex_ante_vol: "0.35", factor_breach_action: "soft_skip", factor_rebalance: true, factor_rebalance_mode: "SHRINK_TO_VOL", materialize_rebalance: true, factor_attribution: true, attribution_horizon_bars: 5 };
   examples["workspace-schedule-recovery"] = {operation: "schedule-recovery", schedule_id: "0".repeat(64)};
   examples["workspace-schedule-outcome-replay"] = { operation: "schedule-outcome-replay", outcome_id: "0".repeat(64) };
-  examples["workspace-schedule-outcome"] = { operation: "schedule-outcome", schedule_id: "0".repeat(64), tick_id: "0".repeat(64), outcome_dataset_id: "0".repeat(64), now: pipelineStamp(79) };
+  examples["workspace-schedule-outcome"] = { operation: "schedule-outcome", one_way_cost_bps: [0, 5, 10, 25], schedule_id: "0".repeat(64), tick_id: "0".repeat(64), outcome_dataset_id: "0".repeat(64), now: pipelineStamp(79) };
   examples["workspace-research-schedule-tick"] = { operation: "schedule-tick", schedule_id: "0".repeat(64), now: pipelineStamp(79) };
   examples["workspace-research-due-schedules"] = { operation: "due-schedules", now: "2026-03-22T21:00:00+00:00", limit: 32 };
   examples["workspace-research-tick-due"] = { operation: "tick-due", now: "2026-03-22T21:00:00+00:00", limit: 8 };
@@ -1719,6 +1719,18 @@
       entries.push(["Decision clock", data.decision_as_of], ["Outcome cutoff", data.as_of],
         ["Completed paths", data.metrics.observed_paths], ["Incomplete paths", data.metrics.PARTIAL_PATH],
         ["Missing paths", data.metrics.NO_FORWARD_PATH], ["Horizon in bars", data.barriers.horizon_bars]);
+      const costs = data.cost_sensitivity;
+      if (costs) {
+        entries.push(["Modeled round trip", costs.state + " · completed paths only"],
+          ["Entry value covered", costs.covered_entry + " of " + costs.total_entry],
+          ["Break-even cost per side", costs.break_even_one_way_bps == null ? "Unavailable" : Number(costs.break_even_one_way_bps).toFixed(2) + " bps"]);
+        for (const scenario of costs.scenarios) {
+          const net = scenario.net_return_on_covered_entry;
+          entries.push([scenario.one_way_bps + " bps per side", net == null ? "Unavailable" :
+            (Number(net) * 100).toFixed(4) + "% net on covered entry value"]);
+        }
+        entries.push(["Cost assumptions", "Constant rates on entry and implied exit values. Funding, borrow and actual fills are unknown."]);
+      }
       for (const row of data.rows.slice(0, 16)) entries.push([row.instrument_id,
         row.outcome + " · " + row.bars_observed + " bars" + (row.path_return == null ? "" :
           " · gross path return " + (row.path_return * 100).toFixed(2) + "%")]);

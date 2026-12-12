@@ -338,6 +338,17 @@ class StrategyTests(unittest.TestCase):
         self.assertEqual(saved["data"]["outcome_dataset_id"], self.screen["dataset_id"])
         self.assertFalse(saved["data"]["trading_approved"])
         self.assertEqual(ResearchStrategyWorkspace(self.base).schedule_outcome(review).to_dict(), saved)
+        costed = self.strategies.schedule_outcome({**review, "one_way_cost_bps": [0, 10]}).to_dict()
+        self.assertNotEqual(costed["data"]["outcome_id"], saved["data"]["outcome_id"])
+        self.assertEqual(costed["data"]["exit_eval_id"], saved["data"]["exit_eval_id"])
+        costs = costed["data"]["cost_sensitivity"]
+        self.assertEqual(len(costs["paths"]), saved["data"]["metrics"]["observed_paths"])
+        self.assertAlmostEqual(float(costs["scenarios"][1]["net_change"]),
+                               float(costs["gross_change"]) - .001*float(costs["turnover"]))
+        reopened = ResearchStrategyWorkspace(self.base)
+        self.assertEqual(reopened.replay_schedule_outcome({"outcome_id": costed["data"]["outcome_id"]}).to_dict(), costed)
+        with self.assertRaisesRegex(ValueError, "cost levels"):
+            self.strategies.schedule_outcome({**review, "one_way_cost_bps": [0, False]})
         replay = {"outcome_id": saved["data"]["outcome_id"]}
         self.assertEqual(ResearchStrategyWorkspace(self.base).replay_schedule_outcome(replay).to_dict(), saved)
         self.assertEqual(self.strategies.load_schedule_state(schedule), before)
