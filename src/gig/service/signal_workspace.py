@@ -9,6 +9,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from scipy.stats import t as student_t
 
 from gig.artifacts import write_immutable
 from gig.research.factor_screen import FACTOR_SCHEMA, score_factor_dataset
@@ -137,6 +138,39 @@ def score_pair_run(pair_run: dict[str, Any], request: dict[str, Any]) -> dict[st
             "No broker order or trading approval is established.",
         ],
     }
+
+
+def _trial_control(diagnostics, control):
+    """Screen estimators before reweighting. Never reduce the family for missing or rejected trials."""
+    count = integer(control["declared_trials"], len(diagnostics), 10000, "declared_trials")
+    alpha = integer(control["family_alpha_bps"], 1, 1000, "family_alpha_bps") / 10000
+    for row in diagnostics:
+        n = row["observations"]
+        reason = None
+        if row["two_instrument_dates"]:
+            reason = "TWO_NAME_IC"
+        elif n < 20 or row["ic_state"] != "AVAILABLE":
+            reason = "INSUFFICIENT_DATES"
+        elif row["ic_nw_state"] != "AVAILABLE" or np.ptp([point["ic"] for point in row["dates"]]) < 1e-12:
+            reason = "UNIDENTIFIED_STANDARD_ERROR"
+        adjusted = None
+        if reason is None:
+            # Survival function avoids losing the upper tail to cancellation in 1 - CDF.
+            raw = float(2 * student_t.sf(abs(row["ic_tstat_nw"]), n - 1))
+            if not 0 < raw <= 1:
+                reason = "UNRESOLVED_NUMERIC_TAIL"
+            else:
+                adjusted = min(1., raw * count)
+        state = "UNKNOWN" if adjusted is None else "PASS" if adjusted <= alpha else "REJECT"
+        row["trial_control"] = {"state": state, "reason": reason, "adjusted_pvalue": adjusted,
+                                "pre_screen_weight": row["raw_adaptive_weight"]}
+        if state != "PASS":
+            row["raw_adaptive_weight"] = 0.
+        if state == "UNKNOWN":
+            row["unavailable_budget_gates"].append("multiple_testing")
+    return {"method": "BONFERRONI_TWO_SIDED_NW_IC_V1", "declared_trials": count, "family_alpha": alpha,
+            "nominated": len(diagnostics), "trial_count_verified": False,
+            "scope": "Approximate HAC inference over a declared fixed family. Repeated monitoring is not controlled."}
 
 
 def _budgeted_weights(diagnostics, policy):
@@ -290,12 +324,16 @@ def score_runs(runs, dataset, request):
             **({"unavailable_budget_gates": missing_gates} if "model_budget" in request else {}),
             "raw_adaptive_weight": weight, "adaptive_weight": 0.,
             "confidence": {"state": "UNKNOWN", "value": None, "method": "NO_PROBABILITY_CALIBRATION"}})
-    total = sum(d["raw_adaptive_weight"] for d in diagnostics)
     budget = request.get("model_budget")
+    control = budget.get("multiple_testing") if budget is not None else None
+    trial_report = _trial_control(diagnostics, control) if control is not None else None
+    total = sum(d["raw_adaptive_weight"] for d in diagnostics)
     report = None
     weights = [d["raw_adaptive_weight"] / total if total > 0 else 0. for d in diagnostics]
     if budget is not None:
         weights, report = _budgeted_weights(diagnostics, budget)
+        if trial_report is not None:
+            report["multiple_testing"] = trial_report
     eligible = [values for values, w in zip(latest, weights, strict=True) if budget is None or w > 0]
     symbols = sorted(set.intersection(*[{r["instrument_id"] for r in values} for values in eligible])) if eligible else []
     rows = []
@@ -407,11 +445,18 @@ class SignalWorkspace:
             "min_ic_observations": integer(fields.get("min_ic_observations", 5), 2, 200, "min_ic_observations")}
         if "model_budget" in fields:
             keys = {"min_active_models", "max_model_weight_bps"}
-            policy = _fields(fields["model_budget"], keys, keys)
+            policy = _fields(fields["model_budget"], keys | {"multiple_testing"}, keys)
             request["model_budget"] = {
                 "min_active_models": integer(policy["min_active_models"], 2, 8, "min_active_models"),
                 "max_model_weight_bps": integer(policy["max_model_weight_bps"], 1250, 10000, "max_model_weight_bps"),
             }
+            if "multiple_testing" in policy:
+                required = {"family_alpha_bps", "declared_trials"}
+                control = _fields(policy["multiple_testing"], required, required)
+                request["model_budget"]["multiple_testing"] = {
+                    "declared_trials": integer(control["declared_trials"], len(ids), 10000, "declared_trials"),
+                    "family_alpha_bps": integer(control["family_alpha_bps"], 1, 1000, "family_alpha_bps"),
+                }
         if "max_ic_drift_psi" in fields:
             limit = float(fields["max_ic_drift_psi"])
             if not np.isfinite(limit) or limit <= 0:
