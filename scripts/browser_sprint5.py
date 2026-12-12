@@ -144,11 +144,26 @@ def main():
                     check("session comparison retains submitted identities", page.locator("#experiment-comparison").is_visible()
                           and "Session-only comparison" in page.locator("#comparison-policy").inner_text())
                     action("research-factor", "research-screen", change={"buy_threshold": 0.0, "sell_threshold": -0.0000001})
+                    for name in ("options", "options-scan"):
+                        linked = action("research-" + name, "research-screen")
+                        replay_kind = "options-link-replay" if name == "options" else "options-scan-replay"
+                        check(name + " replay uses the latest explicit selection", linked == action(replay_kind, "research-screen"))
                     spreads = action("research-options-structures", "research-screen")
                     check("paired contract risk is presented with modeled spread costs",
                           bool(spreads["data"]["rows"]) and "buy ask / sell bid USD" in page.locator("#analysis-summary").inner_text()
                           and "underlying units" in page.locator("#analysis-summary").inner_text())
                     page.locator("#analysis-summary").screenshot(path=str(output / "vertical-spread-evidence.png"))
+                    basket = action("research-options-basket", "research-screen")["data"]
+                    check("two-sided spot shocks retain the flat alternative",
+                          basket["basis_structures_id"] == spreads["data"]["structures_id"] and
+                          basket["basket"]["selection"] == "ABSTAIN" and basket["basket"]["grid_size"] == 5 and
+                          "Worst sampled P&L" in page.locator("#analysis-summary").inner_text())
+                    check("comparison retains the rejected one-unit loss", "Worst sampled P&L per unit" in
+                          page.locator("#analysis-summary").inner_text() and
+                          float(basket["basket"]["allocation"][0]["one_unit_worst_sampled_pnl_usd"]) < 0)
+                    page.locator("#analysis-summary").screenshot(path=str(output / "expiry-comparison.png"))
+                    check("saved expiry allocation replays with its source spreads", basket ==
+                          action("options-structures-replay", "research-screen")["data"])
                     page.locator("#replay-asof").fill("2026-11-02T15:49:00Z")
                     page.locator("#replay-asof").press("Tab")
                     page.wait_for_function(ready)

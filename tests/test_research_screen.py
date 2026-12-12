@@ -475,6 +475,20 @@ class ScreenFlowTests(unittest.TestCase):
         self.assertEqual(structures_replay["data"]["structures_id"],
                          structures["data"]["structures_id"])
         self.assertEqual(structures_replay["data"]["rows"], structures["data"]["rows"])
+        basket = self.screens.allocate_option_structures({
+            "structures_id": body["structures_id"], "basket_policy": {
+                "ranks": [1], "max_units_each": 3, "max_debit_usd": "2000", "entry_fee_per_contract_usd": "0.50",
+                "max_abs_vega_usd": "1000", "spot_shocks_bps": [-10000, 0, 10000]}}).to_dict()
+        self.assertEqual(basket["data"]["basket"]["selection"], "ABSTAIN")
+        self.assertFalse(basket["data"]["usable_for_portfolio"])
+        query = {"structures_id": basket["data"]["structures_id"]}
+        reopened = ResearchScreenWorkspace(self.base)
+        self.assertEqual(reopened.replay_option_structures(query).to_dict(), basket)
+        source = options._path("runs/" + selected["options_run_id"] + ".json")
+        source.write_bytes(source.read_bytes() + b" ")
+        with self.assertRaisesRegex(ValueError, "integrity"):
+            reopened.replay_option_structures(query)
+
 
 
 class ScreenHTTPTests(unittest.IsolatedAsyncioTestCase):

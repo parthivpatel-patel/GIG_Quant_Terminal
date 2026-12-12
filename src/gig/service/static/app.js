@@ -969,6 +969,10 @@
   examples["workspace-research-factor"] = { operation: "from-dataset", dataset_id: "0".repeat(64), now: pipelineStamp(79), mode: "market_neutral_momentum", momentum_lookback: 20, reversion_lookback: 5, momentum_weight: .5, reversion_weight: .5, buy_threshold: .25, sell_threshold: -.25 };
   examples["workspace-research-options"] = { operation: "link-options", screen_id: "0".repeat(64), options_run_id: "0".repeat(64) };
   examples["workspace-research-options-scan"] = { operation: "scan-options", screen_id: "0".repeat(64), options_run_ids: ["0".repeat(64), "1".repeat(64)] };
+  workspaceActions["workspace-research-options-basket"] = "research-screen";
+  examples["workspace-research-options-basket"] = { operation: "options-basket", structures_id: "0".repeat(64),
+    basket_policy: { ranks: [1], max_units_each: 4, max_debit_usd: "3000", entry_fee_per_contract_usd: "0.65",
+      max_abs_vega_usd: "100", spot_shocks_bps: [-2000, 0, 2000] } };
   examples["workspace-research-options-structures"] = { operation: "options-structures", screen_id: "0".repeat(64), options_run_ids: ["0".repeat(64)], width_strikes: 1 };
   examples["workspace-research-monitor"] = { operation: "monitor", signal_ids: ["0".repeat(64), "1".repeat(64)], buy_threshold: .25, sell_threshold: -.25 };
   examples["workspace-research-enrich"] = { operation: "enrich-mentions", screen_id: "0".repeat(64), document_id: "0".repeat(64), nlp_profile: "v2" };
@@ -1179,6 +1183,7 @@
     if (kind === "workspace-monitor-replay" && workflowReferences.monitor_id) example.monitor_id = workflowReferences.monitor_id;
     if (kind === "workspace-enrich-replay" && workflowReferences.enrichment_id) example.enrichment_id = workflowReferences.enrichment_id;
     if (kind === "workspace-options-scan-replay" && workflowReferences.scan_id) example.scan_id = workflowReferences.scan_id;
+    if (kind === "workspace-research-options-basket" && workflowReferences.basis_structures_id) example.structures_id = workflowReferences.basis_structures_id;
     if (kind === "workspace-options-structures-replay" && workflowReferences.structures_id) example.structures_id = workflowReferences.structures_id;
     if (kind === "workspace-options-link-replay" && workflowReferences.link_id) example.link_id = workflowReferences.link_id;
     if (kind === "workspace-strategy-replay" && workflowReferences.strategy_id) example.strategy_id = workflowReferences.strategy_id;
@@ -1332,6 +1337,7 @@
       "workspace-research-discover": "Build the IC-weighted ensemble from saved model runs and label research buy/hold/sell in one step. Still research-only; no order or trading approval.",
       "workspace-research-options": "Join a saved equity research screen to a saved European options run. CALL/PUT candidates follow RESEARCH_BUY/SELL only. No order or trading approval.",
       "workspace-research-options-scan": "Scan multiple saved options runs against one equity research screen and list CALL/PUT research candidates. No order or trading approval.",
+      "workspace-research-options-basket": "Select non-overlapping spread ranks from the last saved discovery at one expiration. Maximize the lowest scenario P&L subject to debit and parallel vega caps. The grid includes staying flat.",
       "workspace-research-options-structures": "Discover same-expiry debit call/put verticals on equity-linked options opportunities using midpoint premiums. Expiry P&L only; no order or trading approval.",
       "workspace-research-monitor": "Chain saved signals into successive research screens and summarize entry/exit timing. Not a live feed. No order or trading approval.",
       "workspace-research-enrich": "Match Financial Intelligence entity mentions onto a saved research screen by exact lexical overlap. Mentions stay unlinked to issuers. No order or trading approval.",
@@ -1556,6 +1562,12 @@
           workflowReferences.funded_snapshot_at = result.data.as_of;
         }
         if (action === "economic-research" && identity(result.data.report_id)) workflowReferences.economic_report_id = result.data.report_id;
+        if (action === "research-screen") {
+          for (const key of ["structures_id", "scan_id", "link_id", "monitor_id", "enrichment_id"]) {
+            if (identity(result.data[key])) workflowReferences[key] = result.data[key];
+          }
+          if (identity(result.data.structures_id)) workflowReferences.basis_structures_id = result.data.basis_structures_id || result.data.structures_id;
+        }
         if (action === "microstructure-admit" && identity(result.data.snapshot_id)) workflowReferences.microstructure_snapshot_id = result.data.snapshot_id;
         if (action === "microstructure-research" && identity(result.data.report_id)) {
           const key = result.data.schema_version === "synthetic-displayed-routing-v1" ? "route_report_id" : "microstructure_report_id";
@@ -1600,7 +1612,7 @@
         if (action === "research-allocate" && identity(result.data.allocation_id)) { workflowReferences.allocation_id = result.data.allocation_id; workflowReferences.prepared_client_ids = []; }
         if (action === "research-prepare" && Array.isArray(result.data.prepared_client_ids)) workflowReferences.prepared_client_ids = result.data.prepared_client_ids.filter(value => typeof value === "string" && value.length <= 128);
         if (action === "depth" && typeof result.data.instrument_id === "string") $("depth-instrument").value = result.data.instrument_id;
-        $("workflow-identities").textContent = ["calculator_record_id", "calculator_covariance_id", "financial_investigation_id", "financial_snapshot_id", "financial_passage_id", "financial_verification_id", "financial_document_id", "financial_base_document_id", "financial_record_id", "financial_watch_id", "equity_snapshot_id", "dataset_id", "run_id", "pair_run_id", "options_snapshot_id", "options_run_id", "signal_id", "screen_id", "strategy_id", "schedule_id", "allocation_id", "checkpoint_id", "overlay_id", "funded_snapshot_id", "funded_risk_id", "economic_report_id", "microstructure_snapshot_id", "route_report_id", "microstructure_report_id", "lifecycle_action_hash", "statement_hash", "statement_report_id", "observed_snapshot_id", "observed_report_id", "observed_evaluation_id"].map(key => `${human(key)}: ${workflowReferences[key] || "No successful result selected"}`).join("\n");
+        $("workflow-identities").textContent = ["calculator_record_id", "calculator_covariance_id", "financial_investigation_id", "financial_snapshot_id", "financial_passage_id", "financial_verification_id", "financial_document_id", "financial_base_document_id", "financial_record_id", "financial_watch_id", "equity_snapshot_id", "dataset_id", "run_id", "pair_run_id", "options_snapshot_id", "options_run_id", "signal_id", "screen_id", "link_id", "scan_id", "basis_structures_id", "structures_id", "strategy_id", "schedule_id", "allocation_id", "checkpoint_id", "overlay_id", "funded_snapshot_id", "funded_risk_id", "economic_report_id", "microstructure_snapshot_id", "route_report_id", "microstructure_report_id", "lifecycle_action_hash", "statement_hash", "statement_report_id", "observed_snapshot_id", "observed_report_id", "observed_evaluation_id"].map(key => `${human(key)}: ${workflowReferences[key] || "No successful result selected"}`).join("\n");
       }
       output.textContent = `${response.ok ? "" : `HTTP ${response.status}\n`}${result.state}${action ? " · Local workspace action; no broker orders" : " · Research calculation"}\n${JSON.stringify(result, null, 2)}`;
       if (action && response.ok && result.state === "AVAILABLE" && state.mode === "local") await loadSection();
@@ -1816,11 +1828,23 @@
         "Realized " + row.realized_gross_change + " · unrealized " + row.unrealized_change + " · fees " + row.fees_incurred]);
     }
     if (data.structures_id && data.greek_units && Array.isArray(data.rows)) {
+      if (data.basket) {
+        const b = data.basket;
+        const showUSD = text => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(Number(text));
+        const vega = new Intl.NumberFormat("en-US", {maximumSignificantDigits: 6}).format(Number(b.parallel_vega_usd_per_point));
+        entries.push(["Expiry allocation", b.selection + " · " + b.feasible_combinations + " of " + b.grid_size + " feasible"],
+          ["Debit with entry fees", showUSD(b.debit_including_fees_usd)], ["Worst sampled P&L", showUSD(b.worst_sampled_pnl_usd)],
+          ["Parallel vega", vega + " USD per point"]);
+        for (const row of b.allocation) entries.push(["Spread rank " + row.structure_rank, row.units + " units · One unit costs " +
+          showUSD(row.one_unit_debit_usd) + " · Worst sampled P&L per unit " + showUSD(row.one_unit_worst_sampled_pnl_usd)]);
+        for (const row of b.scenarios) entries.push([row.shock_bps / 100 + "% expiry move", showUSD(row.expiry_pnl_usd)]);
+        entries.push(["Scenario limits", b.scope]);
+      }
       entries.push(["Research decision", data.as_of], ["Eligible verticals", data.rows.length],
         ["Excluded leg pairs", Object.entries(data.exclusions).map(([key, count]) => key.replaceAll("_", " ") + " " + count).join(" · ")]);
       for (const row of data.rows.slice(0, 6)) {
         const side = row.quote_side_scenario;
-        entries.push([row.long_contract_id + " / " + row.short_contract_id,
+        entries.push(["#" + row.structure_rank + " · " + row.long_contract_id + " / " + row.short_contract_id,
           "Midpoint debit USD " + row.net_premium.toFixed(2) + " · buy ask / sell bid USD " + side.premium_usd.toFixed(2)
           + " · modeled delta " + row.modeled_greeks.delta.toFixed(2) + " underlying units"]);
       }

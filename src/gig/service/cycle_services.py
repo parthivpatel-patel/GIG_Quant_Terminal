@@ -157,6 +157,8 @@ class CycleServices:
         if isinstance(payload, dict) and payload.get("operation") == "scan-options":
             body = {key: value for key, value in payload.items() if key != "operation"}
             return self._screens().scan_options(body)
+        if isinstance(payload, dict) and payload.get("operation") == "options-basket":
+            return self._screens().allocate_option_structures({k: v for k, v in payload.items() if k != "operation"})
         if isinstance(payload, dict) and payload.get("operation") == "options-structures":
             body = {key: value for key, value in payload.items() if key != "operation"}
             return self._screens().discover_option_structures(body)

@@ -838,12 +838,16 @@ class ResearchScreenWorkspace:
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-screen",
                                   classification="UNAVAILABLE", scope="workspace.research-screen.options",
                                   error=public_error("DATA_UNAVAILABLE"))
+        return self._publish_structures(self._structure_body(screen, runs, decision, width, ids))
+
+    @staticmethod
+    def _structure_body(screen, runs, decision, width, ids) -> dict[str, Any]:
         from gig.options.exotics import strategy as option_strategy
         structures: list[dict[str, Any]] = []
         exclusions = {"stale_or_expired": 0, "incompatible_multiplier": 0, "invalid_debit": 0}
         evidence = []
         for options in runs:
-            linked = self._option_context(screen, options, decision)
+            linked = ResearchScreenWorkspace._option_context(screen, options, decision)
             evidence.append({"options_run_id": options["run_id"], **linked})
             if linked["option_candidate"] == "RESEARCH_STALE_EVIDENCE":
                 exclusions["stale_or_expired"] += 1
@@ -961,6 +965,9 @@ class ResearchScreenWorkspace:
                 "trading_approved": False,
             },
         }
+        return body
+
+    def _publish_structures(self, body: dict[str, Any]) -> Contract:
         identity = _hash(body)
         document = {**body, "structures_id": identity}
         self._persist_artifact("options-structures", "structures_id", document)
@@ -978,9 +985,44 @@ class ResearchScreenWorkspace:
             readiness="RESEARCH_ONLY",
         )
 
+    def _reconstruct_structures(self, source_id):
+        document = self._load_artifact("options-structures", "structures_id", source_id, OPTIONS_STRUCTURES)
+        if "basket" in document:
+            raise ValueError("select an original vertical discovery for allocation")
+        ids = document["options_run_ids"]
+        screen, runs, clock = self._option_inputs({"screen_id": document["screen_id"], "decision_at": document["as_of"]}, ids)
+        body = self._structure_body(screen, runs, clock, document["request"]["width_strikes"], ids)
+        if _hash(body) != source_id:
+            raise ValueError("vertical evidence differs from pinned screen and option runs")
+        return body, runs
+
+    def _basket_body(self, source_id, policy):
+        from gig.options.vertical_budget import allocate_verticals
+
+        body, runs = self._reconstruct_structures(source_id)
+        basket = allocate_verticals(body["rows"], runs, policy)
+        return {**body, "basis_structures_id": source_id, "basket": basket,
+                "request": {**body["request"], "basket_policy": policy}}
+
+    def allocate_option_structures(self, payload: dict[str, Any]) -> Contract:
+        _fields(payload, {"structures_id", "basket_policy"}, {"structures_id", "basket_policy"})
+        try:
+            body = self._basket_body(sha256(payload["structures_id"]), loads(dumps(payload["basket_policy"])))
+        except FileNotFoundError:
+            return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-screen",
+                                  classification="UNAVAILABLE", scope="workspace.research-screen.options",
+                                  error=public_error("DATA_UNAVAILABLE"))
+        return self._publish_structures(body)
+
     def load_option_structures(self, structures_id: str) -> dict[str, Any]:
-        return self._load_artifact("options-structures", "structures_id", structures_id,
-                                   OPTIONS_STRUCTURES)
+        document = self._load_artifact("options-structures", "structures_id", structures_id, OPTIONS_STRUCTURES)
+        if "basket" in document:
+            body = self._basket_body(document["basis_structures_id"], document["request"]["basket_policy"])
+            if _hash(body) != structures_id:
+                raise ValueError("vertical allocation differs from pinned evidence")
+        else:
+            self._reconstruct_structures(structures_id)
+        return document
 
     def replay_option_structures(self, payload: dict[str, Any]) -> Contract:
         _fields(payload, {"structures_id"}, {"structures_id"})
