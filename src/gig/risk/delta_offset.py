@@ -60,3 +60,74 @@ def assess_offset(report, spec, lower, upper):
             "cash_remaining_above_floor_usd": str(free - cash_use), "saved_spot_usd": str(spot),
             "before_worst_abs_delta_shares": float(max(abs(low), abs(high))),
             "after_worst_abs_delta_shares": float(max(abs(low + change), abs(high + change)))}
+
+
+@_exact
+def stress_offset(report, lots, low, high, evaluate):
+    """Find the largest admissible prefix of the unconstrained delta offset.
+
+    Under independent asynchronous fills, each larger quantity includes every
+    smaller exposure. Loss and absolute budgets cannot fall as the fill box
+    grows. Fees and cash reservations are also nondecreasing. A zero offset
+    leaves the original, already verified report intact.
+    """
+    base = {"method": "PINNED_ASYNC_HEDGE_STRESS_V1", "trading_approved": False,
+            "orders_submitted": 0, "fully_funded_certified": False,
+            "scope": "Hypothetical working shares at the saved mark. Includes a zero-fill path. "
+                     "No current risk approval, fill forecast or liquidity assurance."}
+    if lots["state"] != "AVAILABLE":
+        return {**base, "state": "UNAVAILABLE", "reason": lots["reason"]}
+    spec = lots["request"]
+    symbol = spec["underlying_id"]
+    lot = spec["lot_size"]
+    signed = lots["signed_shares"]
+    sign = 1 if signed >= 0 else -1
+    maximum = abs(signed) // lot
+    fee = Decimal(spec["fee_per_share_usd"])
+    spot = Decimal(lots["saved_spot_usd"])
+    checked = {0: report}
+    # No existing fee or fill may be attributed to the hypothetical leg.
+    client = "stress:" + report["report_id"]
+    if any(row["client_id"] == client for row in report["account_snapshot"]["orders"]):
+        raise ValueError("stress identity collision")
+
+    def probe(count):
+        if count not in checked:
+            qty = count * lot
+            checked[count] = evaluate({"client_id": client, "instrument_id": symbol,
+                "quantity": str(qty), "side": "buy" if sign > 0 else "sell",
+                "limit_price": str(spot), "fee_budget": str(fee * qty)})
+        return checked[count]
+
+    feasible, upper = 0, maximum
+    while feasible < upper:
+        mid = (feasible + upper + 1) // 2
+        result = probe(mid)
+        if result["state"] == "AVAILABLE":
+            feasible = mid
+        elif result["state"] == "ERROR" and result["violations"]:
+            upper = mid - 1
+        else:
+            raise ValueError("unsupported simulated risk decision")
+    selected = probe(feasible)
+    rejected = probe(feasible + 1) if feasible < maximum else None
+    change = sign * feasible * lot
+    held = {r["name"]: r for r in report["scenarios"]}
+    rows = []
+    for row in selected["scenarios"]:
+        before = held[row["name"]]["worst_async_model_pnl"]
+        shock = report["request"]["scenarios"][len(rows)]
+        if shock["name"] != row["name"]:
+            raise ValueError("scenario order differs from the pinned report")
+        move = float(spot) * shock["spot_shocks"][symbol] * change
+        rows.append({"name": row["name"], "before_usd": before,
+                     "full_offset_usd": before + move - float(fee * abs(change)),
+                     "worst_async_usd": row["worst_async_model_pnl"]})
+    return {**base, "state": "AVAILABLE", "signed_shares": change, "cash_and_inventory_limited_shares": signed,
+            "next_rejected_shares": sign*(feasible+1)*lot if rejected else None,
+            "next_violations": rejected["violations"] if rejected else [], "checks": len(checked)-1,
+            "after_worst_abs_delta_shares_if_filled": float(max(abs(low+change), abs(high+change))),
+            "cash_required_usd": str(max(0, change)*spot + abs(change)*fee),
+            "before_max_loss_usd": report["metrics"]["max_scenario_loss"],
+            "bounded_max_loss_usd": selected["metrics"]["max_scenario_loss"],
+            "limits": report["request"]["limits"], "scenarios": rows}

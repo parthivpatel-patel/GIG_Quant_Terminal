@@ -129,6 +129,64 @@ class FundedDeltaBandTests(unittest.TestCase):
         self.assertEqual(limited["signed_shares"], 1)
         self.assertEqual(limited["cash_remaining_above_floor_usd"], "99.999999999999")
 
+    def test_hedge_stress_rechecks_portfolio_limits_and_no_fill_after_restart(self):
+        ids = [model_run(self.base, "B", "BP", "PUT")]
+        self.reserve("put", "BP", 1)
+        self.fill("put", 1, 1)
+        request = risk_request(ids)
+        request["limits"]["max_gross_notional"] = 850
+        self.book.run({"operation": "mark", "now": NOW.isoformat(), "marks": request["marks"], "max_age_seconds": 60})
+        saved = self.risk.run(request).to_dict()["data"]
+        spec = dict(underlying_id="B", lot_size=2, max_shares=20, fee_per_share_usd="0.015")
+        query = {"report_id": saved["report_id"], "offset": spec, "stress_offset": True}
+        snapshot = self.book.run({"operation": "state", "now": NOW.isoformat()}).to_dict()
+        result = self.risk.delta_bands(query).to_dict()
+        self.assertEqual(FundedRiskWorkspace(self.base).delta_bands(query).to_dict(), result)
+        self.assertEqual(snapshot, self.book.run({"operation": "state", "now": NOW.isoformat()}).to_dict())
+        stress = result["data"]["offset_stress"]
+        self.assertEqual(stress["cash_and_inventory_limited_shares"], 20)
+        self.assertEqual(stress["signed_shares"], 6)
+        self.assertEqual(stress["next_rejected_shares"], 8)
+        self.assertIn("max_gross_notional", stress["next_violations"])
+        self.assertEqual(Decimal(stress["cash_required_usd"]), Decimal("600.090"))
+        self.assertFalse(stress["trading_approved"] or stress["fully_funded_certified"] or stress["orders_submitted"])
+        down, up = stress["scenarios"]
+        self.assertAlmostEqual(down["worst_async_usd"], down["before_usd"] - 60.09)
+        self.assertAlmostEqual(up["full_offset_usd"], up["before_usd"] + 59.91)
+        self.assertAlmostEqual(up["worst_async_usd"], up["before_usd"] - .09)
+        self.assertLessEqual(stress["checks"], 5)
+        for invalid in ({"stress_offset": 1}, {"stress_offset": "true"}, {"offset": None}):
+            with self.assertRaises(ValueError):
+                self.risk.delta_bands({**query, **invalid})
+
+    def test_hedge_cannot_assume_liquidity_or_override_a_loss_budget(self):
+        self.reserve("stock", "A", 10)
+        self.fill("stock", 10, 100)
+        request = risk_request([])
+        request["limits"]["max_scenario_loss"] = 100.025
+        self.book.run({"operation": "mark", "now": NOW.isoformat(), "marks": request["marks"], "max_age_seconds": 60})
+        saved = self.risk.run(request).to_dict()["data"]
+        spec = dict(underlying_id="A", lot_size=1, max_shares=10, fee_per_share_usd="0.01")
+        stress = self.risk.delta_bands({"report_id": saved["report_id"], "offset": spec,
+            "stress_offset": True}).to_dict()["data"]["offset_stress"]
+        self.assertEqual(stress["signed_shares"], -2)
+        self.assertEqual(stress["next_violations"], ["max_scenario_loss"])
+        self.assertAlmostEqual(stress["bounded_max_loss_usd"], 100.02)
+        self.assertEqual(Decimal(stress["cash_required_usd"]), Decimal(".02"))
+
+    def test_missing_equity_volume_allows_no_positive_purchase(self):
+        ids = [model_run(self.base, "B", "BP", "PUT")]
+        self.reserve("put", "BP", 1)
+        self.fill("put", 1, 1)
+        request = risk_request(ids, max_participation_rate=.1, liquidity={"BP": {
+            "as_of": NOW.isoformat(), "executed_volume": 100, "source_identity": "authored-test", "kind": "EXECUTED_PRINTS"}})
+        self.book.run({"operation": "mark", "now": NOW.isoformat(), "marks": request["marks"], "max_age_seconds": 60})
+        saved = self.risk.run(request).to_dict()["data"]
+        stress = self.risk.delta_bands({"report_id": saved["report_id"], "stress_offset": True,
+            "offset": dict(underlying_id="B", lot_size=1, max_shares=5, fee_per_share_usd="0")}).to_dict()["data"]["offset_stress"]
+        self.assertEqual(stress["signed_shares"], 0)
+        self.assertEqual(stress["next_violations"], ["liquidity:B"])
+
     def test_breached_report_withholds_lot_comparison(self):
         self.reserve("stock", "A", 5)
         self.fill("stock", 5, 100)

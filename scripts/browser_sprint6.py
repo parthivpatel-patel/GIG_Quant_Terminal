@@ -239,11 +239,19 @@ def main():
                               summary.is_visible() and "Funded delta exposure" in summary.inner_text()
                               and delta["underlying_id"] in summary.inner_text())
                         summary.screenshot(path=str(output / "funded-delta-bands.png"))
-                        comparison = action("funded-delta-lots", "funded-delta-bands")["data"]["lot_comparison"]
+                        reviewed = action("funded-delta-lots", "funded-delta-bands")["data"]
+                        comparison = reviewed["lot_comparison"]
                         check("whole-lot comparison includes fees and respects the saved put delta and share limit",
                               comparison["signed_shares"] == 20 and Decimal(comparison["cash_required_usd"]) == Decimal("2200.20")
                               and comparison["after_worst_abs_delta_shares"] < comparison["before_worst_abs_delta_shares"]
                               and "Whole-lot comparison" in summary.inner_text() and comparison["orders_submitted"] == 0)
+                        stress = reviewed["offset_stress"]
+                        check("whole lots reprice the saved portfolio with adverse and absent fills",
+                              stress["signed_shares"] == 20 and stress["orders_submitted"] == 0
+                              and stress["state"] == "AVAILABLE" and len(stress["scenarios"]) == 2
+                              and all(row["worst_async_usd"] <= row["before_usd"] for row in stress["scenarios"])
+                              and "After saved risk limits" in summary.inner_text()
+                              and "Worst fill" in summary.inner_text())
                         summary.screenshot(path=str(output / "funded-offset.png"))
                         check("risk remains an unapproved simulation result", risk["data"]["trading_approved"] is False)
                     check("submicrosecond execution timestamp is rejected explicitly", action("funded-initialize", "funded-account", change={"now": "2026-11-02T15:49:00.000000001Z"}, expect="ERROR", status=422)["data"] is None)
