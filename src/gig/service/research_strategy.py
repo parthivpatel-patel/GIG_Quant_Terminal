@@ -29,7 +29,7 @@ from gig.service.allocation_workspace import ResearchAllocationWorkspace
 from gig.service.contracts import Contract, State
 from gig.service.dataset_workspace import PersistedDatasetWorkspace
 from gig.service.execution_workspace import ExecutionWorkspace
-from gig.service.research_screen import ResearchScreenWorkspace
+from gig.service.research_screen import ResearchScreenWorkspace, screen_expired
 from gig.service.serialization import dumps, loads, public_error
 from gig.service.workspace import TerminalWorkspace, _fields
 from gig.timestamps import aware_timestamp
@@ -236,7 +236,7 @@ class ResearchStrategyWorkspace:
         """
         allowed = {"run_ids", "dataset_id", "pair_run_id", "model_budget", "mode", "momentum_lookback",
                    "reversion_lookback", "momentum_weight", "reversion_weight", "now", "lookback",
-                   "min_ic_observations", "buy_threshold", "sell_threshold", "previous_screen_id",
+                   "min_ic_observations", "ttl_seconds", "buy_threshold", "sell_threshold", "previous_screen_id",
                    "portfolio_notional", "max_name_notional", "vol_scale", "target_volatility",
                    "max_expected_shortfall", "regime_short_bars", "regime_long_bars",
                    "max_gross_exposure", "max_adv_participation", "adv_lookback_bars",
@@ -267,7 +267,7 @@ class ResearchStrategyWorkspace:
             raise ValueError("cycle requires exactly one of run_ids, dataset_id, or pair_run_id")
         discover_keys = {"run_ids", "dataset_id", "pair_run_id", "model_budget", "mode", "momentum_lookback",
                          "reversion_lookback", "momentum_weight", "reversion_weight", "now",
-                         "lookback", "min_ic_observations", "buy_threshold", "sell_threshold",
+                         "lookback", "min_ic_observations", "ttl_seconds", "buy_threshold", "sell_threshold",
                          "previous_screen_id"}
         discover_payload = {key: fields[key] for key in fields if key in discover_keys}
         discovered = self.screens.discover(discover_payload).to_dict()
@@ -424,7 +424,7 @@ class ResearchStrategyWorkspace:
             factor_reb_data = factor_rebalanced["data"]
         size_only = {"run_ids", "dataset_id", "pair_run_id", "mode", "momentum_lookback",
                      "reversion_lookback", "momentum_weight", "reversion_weight", "lookback",
-                     "min_ic_observations", "buy_threshold", "sell_threshold", "previous_screen_id",
+                     "min_ic_observations", "ttl_seconds", "buy_threshold", "sell_threshold", "previous_screen_id",
                      "portfolio_notional", "max_name_notional", "vol_scale", "target_volatility",
                      "max_expected_shortfall", "regime_short_bars", "regime_long_bars",
                      "max_gross_exposure", "max_adv_participation", "adv_lookback_bars",
@@ -560,7 +560,7 @@ class ResearchStrategyWorkspace:
 
         Explicit caller invocation only — not a live market subscription.
         """
-        allowed = {"signal_ids", "buy_threshold", "sell_threshold", "now", "portfolio_notional",
+        allowed = {"signal_ids", "buy_threshold", "sell_threshold", "ttl_seconds", "now", "portfolio_notional",
                    "max_name_notional", "lot_size", "max_age_seconds", "vol_scale", "target_volatility",
                    "max_expected_shortfall", "regime_short_bars", "regime_long_bars",
                    "max_gross_exposure", "max_adv_participation", "adv_lookback_bars",
@@ -569,7 +569,7 @@ class ResearchStrategyWorkspace:
         fields = _fields(payload, allowed, {"signal_ids", "now", "portfolio_notional",
                                             "max_name_notional", "lot_size"})
         monitor_payload = {key: fields[key] for key in fields
-                           if key in {"signal_ids", "buy_threshold", "sell_threshold", "now"}}
+                           if key in {"signal_ids", "buy_threshold", "sell_threshold", "ttl_seconds", "now"}}
         monitored = self.screens.monitor(monitor_payload).to_dict()
         if monitored["state"] != State.AVAILABLE.value or not isinstance(monitored.get("data"), dict):
             return Contract.admit(monitored["state"], monitored.get("data"),
@@ -956,11 +956,8 @@ class ResearchStrategyWorkspace:
                 dataset_id = screen["dataset_id"]
                 source = screen["source"]
                 input_classification = screen["input_classification"]
-                if reason == "SIGNAL_EXPIRED":
-                    expired = bool(screen.get("signal_expired")) or any(
-                        row.get("expiration_state") == "EXPIRED" for row in screen.get("rows", []))
-                    if not expired:
-                        raise ValueError("SIGNAL_EXPIRED requires an expired research screen")
+            if reason == "SIGNAL_EXPIRED" and not screen_expired(self.screens.load(screen_id), fields["now"]):
+                raise ValueError("SIGNAL_EXPIRED requires an expired research screen")
         except FileNotFoundError:
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
                                   classification="UNAVAILABLE", scope="workspace.research-strategy",
@@ -1052,6 +1049,8 @@ class ResearchStrategyWorkspace:
         request = fields["request"]
         if not isinstance(request, dict) or "now" in request:
             raise ValueError("schedule request must be an object without a now clock")
+        if "ttl_seconds" in request:
+            integer(request["ttl_seconds"], "ttl_seconds", 1, 366 * 86400)
         do_exit = fields.get("exit_eval", False)
         if not isinstance(do_exit, bool):
             raise ValueError("exit_eval must be a boolean")
@@ -2207,6 +2206,10 @@ class ResearchStrategyWorkspace:
                                       scope="workspace.research-strategy",
                                       error=public_error("DATA_UNAVAILABLE"))
         at = _evidence_clock(fields["now"], screen, dataset, previous_size)
+        if not screen["usable_for_portfolio"] or screen_expired(screen, at):
+            return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
+                                  classification="UNAVAILABLE", scope="workspace.research-strategy",
+                                  evidence_state="SCREEN_NOT_ACTIONABLE", error=public_error("DATA_UNAVAILABLE"))
         portfolio = _positive(fields["portfolio_notional"], "portfolio_notional")
         name_cap = _positive(fields["max_name_notional"], "max_name_notional")
         lot = int(fields["lot_size"])
@@ -2375,8 +2378,8 @@ class ResearchStrategyWorkspace:
                                   classification="UNAVAILABLE", scope="workspace.research-strategy",
                                   error=public_error("DATA_UNAVAILABLE"))
         for mark in marks.values():
-            age = (at - aware_timestamp(mark["as_of"])).total_seconds()
-            if age > maximum:
+            age_ns = at.value - aware_timestamp(mark["as_of"]).value
+            if age_ns < 0 or age_ns > maximum * 1_000_000_000:
                 return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
                                       classification="UNAVAILABLE", scope="workspace.research-strategy",
                                       error=public_error("DATA_UNAVAILABLE"))

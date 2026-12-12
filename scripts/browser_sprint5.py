@@ -271,6 +271,13 @@ def main():
                     signal_ids = [action("research-factor", "research-screen", change={
                         "now": clock, "momentum_lookback": 10, "reversion_lookback": 4, "buy_threshold": 0.0,
                         "sell_threshold": -0.000001})["data"]["signal_id"] for clock in (decision, "2026-11-02T15:36:00Z")]
+                    expired = action("research-screen", change={"signal_id": signal_ids[0], "now": "2026-11-02T15:36:00Z",
+                                     "ttl_seconds": 30, "buy_threshold": 0., "sell_threshold": -.000001})["data"]
+                    check("expired screen retains frozen research labels while blocking allocation",
+                          expired["metrics"]["signal_expired"] and not expired["usable_for_portfolio"] and
+                          "EXPIRED" in page.locator("#analysis-summary").inner_text() and
+                          "Blocked" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "screen-expiry.png"))
                     plan = action("research-schedule", "research-strategy", change={
                         "action": "watch", "now": decision, "request": {
                             "signal_ids": signal_ids, "buy_threshold": 0.0, "sell_threshold": -0.000001,

@@ -1250,7 +1250,6 @@
     if (kind === "workspace-research-options-structures" && workflowReferences.screen_id) example.screen_id = workflowReferences.screen_id;
     if (kind === "workspace-research-options-structures" && workflowReferences.options_run_id) example.options_run_ids = [workflowReferences.options_run_id];
     if (kind === "workspace-screen-replay" && workflowReferences.screen_id) example.screen_id = workflowReferences.screen_id;
-    if (kind === "workspace-research-screen" && workflowReferences.screen_id) example.previous_screen_id = workflowReferences.screen_id;
     if (kind === "workspace-allocate-pairs" && workflowReferences.pair_run_id) example.pair_run_id = workflowReferences.pair_run_id;
     if (kind === "workspace-options-overlay" && workflowReferences.checkpoint_id) example.checkpoint_id = workflowReferences.checkpoint_id;
     if (kind === "workspace-options-overlay" && workflowReferences.options_run_id) example.options_run_id = workflowReferences.options_run_id;
@@ -1348,7 +1347,7 @@
       "workspace-options-replay": "Verify and reload a saved options experiment. Original quote identities, modeled assumptions and simulated Greek exposures are retained after restart.",
       "workspace-research-signals": "Combine saved out-of-sample model evidence using only outcomes known at the decision time. Reports IC IR and Newey–West t on the OOS IC path; optional min_ic_ir / min_ic_tstat / max_ic_drift_psi may zero weights. Confidence is not a calibrated probability or trading approval.",
       "workspace-signals-replay": "Reload a hash-verified saved research score. Research scores do not automatically create portfolio targets or approve orders.",
-            "workspace-research-screen": "Label RESEARCH_BUY / RESEARCH_HOLD / RESEARCH_SELL from a saved ensemble score with caller thresholds. Timing compares two saved screens. No order or trading approval.",
+            "workspace-research-screen": "Label RESEARCH_BUY / RESEARCH_HOLD / RESEARCH_SELL from a saved score. Optional ttl_seconds starts at the signal timestamp and includes the exact expiry instant. Set previous_screen_id explicitly for timing comparisons. Timing compares two saved screens. No order or trading approval.",
       "workspace-research-discover": "Build the IC-weighted ensemble from saved model runs and label research buy/hold/sell in one step. Still research-only; no order or trading approval.",
       "workspace-research-options": "Join a saved equity research screen to a saved European options run. CALL/PUT candidates follow RESEARCH_BUY/SELL only. No order or trading approval.",
       "workspace-research-options-scan": "Scan multiple saved options runs against one equity research screen and list CALL/PUT research candidates. No order or trading approval.",
@@ -1777,6 +1776,15 @@
           ["First working loss at target", fraction(path.first_working_fraction)]);
         entries.push(["Shock · held / working loss", path.points.map(p =>
           (p.fraction * 100).toFixed(1) + "% · " + dollars.format(p.current_loss_usd) + " / " + dollars.format(p.working_loss_usd)).join("\n")]);
+      }
+    }
+    if (data.screen_id && data.request?.ttl_seconds && Array.isArray(data.opportunity_ranking)) {
+      entries.push(["Signal lifetime", data.request.ttl_seconds + " seconds from signal time"],
+        ["Signal time", data.signal_as_of], ["Checked at", data.request.now ?? data.as_of],
+        ["New allocations", data.usable_for_portfolio ? "Recheck at preparation" : "Blocked"]);
+      for (const row of data.opportunity_ranking) {
+        entries.push([row.instrument_id + " · " + row.expiration_state.replaceAll("_", " "),
+          row.expiration_state === "NOT_APPLICABLE" ? "Hold" : "Through " + row.expires_at]);
       }
     }
     if (data.ensemble_sha256 && data.request?.run_ids) {
