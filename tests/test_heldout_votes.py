@@ -72,3 +72,47 @@ def test_unbounded_or_coerced_validation_window_rejected(tmp_path, invalid):
     request["model_budget"]["validation_dates"] = invalid
     with pytest.raises(ValueError, match="validation_dates"):
         SignalWorkspace(tmp_path).run(request)
+
+
+def test_round_trips_charge_both_legs_resolve_ties_and_preserve_abstentions():
+    runs, data, request = example()
+    request["model_budget"]["one_way_cost_bps"] = [0, 5, 100]
+    result = score_runs(runs, data, request)
+    held = result["model_budget"]["heldout"]
+    net = held["round_trips"]
+    assert net["state"] == held["state"] == "ABSTAIN"
+    assert held["mean_ic"] == pytest.approx(1)
+    assert not result["usable_for_portfolio"] and not result["rows"]
+    case = net["positions"][0]
+    assert case["equal"]["short"] == ["A", "B"]
+    assert case["frozen"]["long"] == ["C"] and case["frozen"]["short"] == ["A"]
+    assert net["scenarios"][1]["frozen_net"] == pytest.approx(.01 - .0005 * 2.01)
+    assert net["scenarios"][1]["equal_net"] == pytest.approx(.0075 - .0005 * 2.0125)
+    assert net["scenarios"][-1]["frozen_net"] < 0
+    request["model_budget"]["one_way_cost_bps"] = [0, 5]
+    passed = score_runs(runs, data, request)
+    assert passed["model_budget"]["heldout"]["state"] == "PASS"
+    assert not passed["trading_approved"]
+
+
+def test_cost_gate_refuses_overlapping_or_unmatched_endpoints():
+    import pandas as pd
+
+    runs, data, request = example()
+    request["model_budget"]["one_way_cost_bps"] = [5]
+    target = data["rows"][-10]["label_vintages"][0]
+    end = (pd.Timestamp(target["label_end"]) + pd.Timedelta(days=1)).isoformat()
+    target.update(label_end=end, knowledge_at=end)
+    result = score_runs(runs, data, request)
+    held = result["model_budget"]["heldout"]
+    assert held["reason"] == "UNMATCHED_OR_OVERLAPPING_TARGET_WINDOWS"
+    assert not held["round_trips"]["scenarios"] and not result["usable_for_portfolio"]
+
+
+@pytest.mark.parametrize("bad", [[0], [], [True], [2, 2], [10, 5], [1001], [1.2]])
+def test_cost_gate_rejects_coerced_or_unstressed_costs(tmp_path, bad):
+    _, _, request = example()
+    request["run_ids"] = ["1"*64, "2"*64]
+    request["model_budget"]["one_way_cost_bps"] = bad
+    with pytest.raises(ValueError):
+        SignalWorkspace(tmp_path).run(request)

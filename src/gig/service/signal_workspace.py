@@ -16,6 +16,7 @@ from gig.research.ensemble_validation import heldout_votes
 from gig.research.factor_screen import FACTOR_SCHEMA, score_factor_dataset
 from gig.research.ic import information_ratio, newey_west_tstat
 from gig.research.model_pipeline import integer, sha256
+from gig.research.path_costs import cost_grid
 from gig.research.vote_overlap import overlap_policy, select_votes
 from gig.research.workflow import drift_report
 from gig.service.contracts import Contract, State
@@ -345,12 +346,13 @@ def score_runs(runs, dataset, request):
         if trial_report is not None:
             report["multiple_testing"] = trial_report
         if "validation_dates" in budget:
-            prior_policy = {key: value for key, value in budget.items() if key != "validation_dates"}
+            prior_policy = {key: value for key, value in budget.items() if key not in {"validation_dates", "one_way_cost_bps"}}
 
             def freeze(stamp):
                 return score_runs(runs, dataset, {**request, "model_budget": prior_policy, "now": stamp})
 
-            validation = heldout_votes(runs, labels, cutoff, budget["validation_dates"], freeze)
+            validation = heldout_votes(runs, labels, cutoff, budget["validation_dates"], freeze,
+                                       round_trip_bps=budget.get("one_way_cost_bps"))
             report["heldout"] = validation
             if validation["state"] != "PASS":
                 weights = [0.] * len(weights)
@@ -478,13 +480,18 @@ class SignalWorkspace:
             "min_ic_observations": integer(fields.get("min_ic_observations", 5), 2, 200, "min_ic_observations")}
         if "model_budget" in fields:
             keys = {"min_active_models", "max_model_weight_bps"}
-            policy = _fields(fields["model_budget"], keys | {"multiple_testing", "overlap", "validation_dates"}, keys)
+            policy = _fields(fields["model_budget"], keys | {"multiple_testing", "overlap", "validation_dates", "one_way_cost_bps"}, keys)
             request["model_budget"] = {
                 "min_active_models": integer(policy["min_active_models"], 2, 8, "min_active_models"),
                 "max_model_weight_bps": integer(policy["max_model_weight_bps"], 1250, 10000, "max_model_weight_bps"),
             }
             if "validation_dates" in policy:
                 request["model_budget"]["validation_dates"] = integer(policy["validation_dates"], 8, 32, "validation_dates")
+            if "one_way_cost_bps" in policy:
+                grid = cost_grid(policy["one_way_cost_bps"])
+                if "validation_dates" not in policy or grid[-1] == 0:
+                    raise ValueError("cost sensitivity requires validation_dates and a positive stress")
+                request["model_budget"]["one_way_cost_bps"] = grid
             if "overlap" in policy:
                 request["model_budget"]["overlap"] = overlap_policy(policy["overlap"])
                 if request["model_budget"]["overlap"]["min_dates"] > request["lookback"]:

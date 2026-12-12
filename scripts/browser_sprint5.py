@@ -263,6 +263,9 @@ def main():
                     check("two-name panel withholds held-out validation and allocations",
                           comparison["state"] == "UNKNOWN" and not challenge["rows"] and not challenge["usable_for_portfolio"]
                           and "Held-out vote test" in page.locator("#analysis-summary").inner_text())
+                    check("round-trip stress has no fabricated returns when held-out breadth is missing",
+                          comparison["round_trips"]["state"] == "UNKNOWN" and not comparison["round_trips"]["scenarios"]
+                          and "Round-trip stress" in page.locator("#analysis-summary").inner_text())
                     page.locator("#analysis-summary").screenshot(path=str(output / "heldout-votes.png"))
                     check("saved challenge replays exactly", action("signals-replay")["data"] == challenge)
                     pinned = action("ensemble-schedule", "research-strategy")["data"]

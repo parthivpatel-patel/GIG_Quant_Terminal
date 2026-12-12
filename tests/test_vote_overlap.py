@@ -160,6 +160,16 @@ def test_three_fitted_cpu_models_replay_over_five_authored_names(tmp_path):
     assert held["mean_difference"] == pytest.approx(held["mean_ic"] - held["equal_mean_ic"])
     assert not challenged["trading_approved"]
     assert SignalWorkspace(root).replay({"signal_id": challenged["signal_id"]}).to_dict()["data"] == challenged
+    costed = SignalWorkspace(root).run({**request, "model_budget": {
+        "min_active_models": 2, "max_model_weight_bps": 6000, "validation_dates": 8,
+        "one_way_cost_bps": [0, 5, 25, 100]}}).to_dict()["data"]
+    cases = costed["model_budget"]["heldout"]["round_trips"]
+    assert len(cases["positions"]) == 8
+    assert not costed["trading_approved"]
+    assert cases["scenarios"][0]["frozen_net"] > cases["scenarios"][-1]["frozen_net"]
+    if cases["state"] == "ABSTAIN":
+        assert costed["rows"] == [] and not costed["usable_for_portfolio"]
+    assert SignalWorkspace(root).replay({"signal_id": costed["signal_id"]}).to_dict()["data"] == costed
     for ceiling in (True, 0.5, 10000):
         bad = {"min_dates": 10, "max_mean_absolute_rank_bps": ceiling}
         with pytest.raises(ValueError):

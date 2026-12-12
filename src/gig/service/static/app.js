@@ -975,7 +975,7 @@
   examples["workspace-model-budget"] = { run_ids: [], now: pipelineStamp(79), lookback: 20, min_ic_observations: 5,
     model_budget: { max_model_weight_bps: 6000, min_active_models: 2 } };
   examples["workspace-model-holdout"] = { ...examples["workspace-model-budget"], lookback: 40,
-    model_budget: { ...examples["workspace-model-budget"].model_budget, validation_dates: 8 } };
+    model_budget: { ...examples["workspace-model-budget"].model_budget, validation_dates: 8, one_way_cost_bps: [0, 5, 25, 100] } };
   examples["workspace-model-overlap"] = { ...examples["workspace-model-budget"],
     model_budget: { ...examples["workspace-model-budget"].model_budget, overlap: { min_dates: 10, max_mean_absolute_rank_bps: 8000 } } };
   examples["workspace-model-trials"] = { ...examples["workspace-model-budget"], lookback: 60,
@@ -1415,7 +1415,7 @@
       "workspace-research-watch": "Explicit watch pass: monitor successive saved signals, optional FI enrich, size the latest screen, optionally scan options. Not a live subscription; broker stays off.",
       "workspace-watch-replay": "Reload a saved research watch pass by identity. Replay does not approve trading.",
       "workspace-ensemble-schedule": "Pin nominated saved model runs and their shared panel. Check the clock and weight budget. One explicit offline tick is required. The default requests no fills.",
-      "workspace-model-holdout": "Freeze prior estimator weights. Compare 8–32 held-out dates against equal votes, leaving one date for target maturity. Missing or inferior evidence blocks the current research vote.",
+      "workspace-model-holdout": "Freeze prior estimator weights. Compare 8–32 held-out dates against equal votes, leaving one date for target maturity. The optional one_way_cost_bps grid charges entry and exit. Each scenario must beat equal votes and staying flat. Missing or inferior evidence blocks the current research vote.",
       "workspace-model-overlap": "Require dissimilar ranks across shared earlier dates. At least three names per date are needed. Missing evidence blocks that pairing. A limit of 8000 means a mean absolute rank correlation of 0.80.",
       "workspace-model-trials": "Enter the full trial count, including discarded candidates. This approximate two-sided Newey–West IC test requires at least 20 dates with three or more names. It does not control repeated monitoring.",
       "workspace-model-budget": "Nominate one saved forecasting or ranking run per estimator from a common dataset. A positive prior rank IC and the requested evidence gates determine eligibility. Rank dispersion measures disagreement. Trading approval stays disabled.",
@@ -1930,6 +1930,13 @@
           ["Mean rank IC · frozen / equal", number(held.mean_ic) + " / " + number(held.equal_mean_ic)],
           ["Paired difference", number(held.mean_difference)], ["Newey–West t-statistic", number(held.nw_tstat)],
           ["Scope", held.scope]);
+        const rounds = held.round_trips;
+        if (rounds) {
+          entries.push(["Round-trip stress", rounds.state], ["Cost scope", rounds.scope || held.reason]);
+          for (const scenario of rounds.scenarios) entries.push([scenario.one_way_bps + " bps each way",
+            number(100 * scenario.frozen_net) + "% frozen · " + number(100 * scenario.equal_net) +
+            "% equal · " + (scenario.beats_flat_and_equal ? "Above both" : "Abstain")]);
+        }
         for (const vote of held.frozen_votes ?? []) entries.push([vote.model + " · frozen", number(100 * vote.adaptive_weight) + "%"]);
         for (const date of held.rows) entries.push([date.timestamp, number(date.ic) + " / " + number(date.equal_ic) + " · " + date.names + " names"]);
       }
