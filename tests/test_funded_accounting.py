@@ -16,6 +16,7 @@ from threading import Barrier, local
 from unittest.mock import patch
 
 from gig.execution.oms import OfflineOMS
+from gig.execution.outbox import ExecutionOutbox
 from gig.service.contracts import EnvelopeSchema
 from gig.service.funded_workspace import FundedWorkspace
 
@@ -282,10 +283,51 @@ class FundedAccountingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             reopened.run({**request, "group_by": None})
 
+    def test_dispatch_cannot_claim_after_another_writer_advances_the_book(self):
+        self.workspace.run(reserve_request())
+        dispatch = ExecutionOutbox.dispatch
+        future = (NOW+timedelta(seconds=1)).isoformat()
+
+        def interleaved(outbox, *args, **kwargs):
+            # A second connection commits after preflight, before the READY claim.
+            FundedWorkspace(self.base).run({"operation": "state", "now": future})
+            return dispatch(outbox, *args, **kwargs)
+
+        with patch.object(ExecutionOutbox, "dispatch", interleaved), self.assertRaisesRegex(ValueError, "clock"):
+            self.workspace.run({"operation": "dispatch", "now": NOW.isoformat()})
+        with sqlite3.connect(self.base/"funded-account/oms.sqlite") as db:
+            self.assertEqual(db.execute("SELECT state,attempts FROM transport_outbox").fetchall(), [("READY", 0)])
+        with sqlite3.connect(self.base/"funded-account/counterparty.sqlite") as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM remote_orders").fetchone()[0], 0)
+        reopened = FundedWorkspace(self.base)
+        result = reopened.run({"operation": "dispatch", "now": future}).to_dict()
+        self.assertEqual(result["data"]["orders"][0]["state"], "ACKNOWLEDGED")
+
+    def test_stale_dispatch_cannot_consume_queued_cancel(self):
+        self.workspace.run(reserve_request())
+        self.workspace.run({"operation": "dispatch", "now": NOW.isoformat()})
+        self.workspace.run({"operation": "cancel", "now": NOW.isoformat(), "client_id": "buy"})
+        dispatch = ExecutionOutbox.dispatch
+        future = (NOW+timedelta(microseconds=1)).isoformat()
+
+        def interleaved(outbox, *args, **kwargs):
+            FundedWorkspace(self.base).run({"operation": "state", "now": future})
+            return dispatch(outbox, *args, **kwargs)
+
+        with patch.object(ExecutionOutbox, "dispatch", interleaved), self.assertRaisesRegex(ValueError, "clock"):
+            self.workspace.run({"operation": "dispatch", "now": NOW.isoformat()})
+        with sqlite3.connect(self.base/"funded-account/oms.sqlite") as db:
+            pending = db.execute("SELECT state,attempts FROM transport_outbox WHERE kind='CANCEL'").fetchone()
+            self.assertEqual(pending, ("READY", 0))
+        result = FundedWorkspace(self.base).run({"operation": "dispatch", "now": future}).to_dict()
+        self.assertEqual(result["data"]["orders"][0]["state"], "CANCELLED")
+        self.assertEqual(result["data"]["account"]["reserved_cash"], "0")
+
     def test_reference_names_cannot_be_admitted_as_option_contracts_or_underlyings(self):
         option = funded_instruments()[2]
         for reserved in ("cftc:067651:DISAGG:FUTURES_ONLY", "ECB:EXR:USD:PER_EUR", "DJIA_MEMBER_LABEL:AA",
-                         "FX:EURUSD", " REFERENCE:RATE", " "):
+                         "FX:EURUSD", " REFERENCE:RATE", " ", "ＣＦＴＣ：067651", "F\u200bX:EURUSD",
+                         "\u2066REFERENCE:RATE", "ECB：EXR:USD", "CFTC :WTI", "CFTC\u00a0:WTI"):
             for field in ("instrument_id", "underlying_id"):
                 with self.subTest(field=field, reserved=reserved), self.assertRaises(ValueError):
                     self.workspace.run({"operation": "register", "now": NOW.isoformat(), "instruments": [

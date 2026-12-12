@@ -22,6 +22,7 @@ from gig.artifacts import write_immutable
 from gig.checks import integer
 from gig.data.validated import PointInTimeStore
 from gig.research.model_pipeline import sha256
+from gig.research.path_costs import cost_grid, path_costs
 from gig.risk.analytics import portfolio_risk
 from gig.service.allocation_workspace import ResearchAllocationWorkspace
 from gig.service.contracts import Contract, State
@@ -1763,7 +1764,8 @@ class ResearchStrategyWorkspace:
     def schedule_outcome(self, payload: dict[str, Any]) -> Contract:
         """Score the committed decision using the original schedule's fixed barriers."""
         keys = {"schedule_id", "tick_id", "outcome_dataset_id", "now"}
-        fields = _fields(payload, keys, keys)
+        fields = _fields(payload, keys | {"one_way_cost_bps"}, keys)
+        grid = cost_grid(fields["one_way_cost_bps"]) if "one_way_cost_bps" in fields else None
         try:
             plan = self.load_schedule_state(fields["schedule_id"])
             tick = self._schedule_tick_document(fields["tick_id"])
@@ -1809,6 +1811,8 @@ class ResearchStrategyWorkspace:
                   "metrics": result["data"]["metrics"], "source": saved["source"],
                   "input_classification": saved["input_classification"], "return_basis": saved["return_basis"],
                   "broker_connected": False, "trading_approved": False, "economically_validated": False}
+        if grid is not None:
+            report["cost_sensitivity"] = path_costs(self.load_size(size), saved, grid)
         identity = _hash(report)
         report["outcome_id"] = identity
         write_immutable(self._path("schedule-outcomes/" + identity + ".json"), dumps(report).encode())
@@ -1827,6 +1831,17 @@ class ResearchStrategyWorkspace:
         if (report.get("outcome_id") != identity or report.get("schema_version") != "gig.research-strategy.schedule-outcome.v1"
                 or _hash({key: value for key, value in report.items() if key != "outcome_id"}) != identity):
             raise ValueError("scheduled outcome integrity mismatch")
+        if "cost_sensitivity" in report:
+            try:
+                evaluation = self.load_exit_eval(report["exit_eval_id"])
+                book = self.load_size(report["size_id"])
+            except FileNotFoundError:
+                return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
+                                      classification="UNAVAILABLE", scope="workspace.research-strategy",
+                                      error=public_error("DATA_UNAVAILABLE"))
+            grid = [r["one_way_bps"] for r in report["cost_sensitivity"]["scenarios"]]
+            if evaluation["rows"] != report["rows"] or path_costs(book, evaluation, grid) != report["cost_sensitivity"]:
+                raise ValueError("saved cost sensitivity differs from original evidence")
         return self._contract(report, title="Scheduled research outcome", model_version=report["schema_version"],
                               evidence="COMMITTED_TICK_AND_PINNED_OUTCOME_PANEL", identity_key="outcome_id")
 

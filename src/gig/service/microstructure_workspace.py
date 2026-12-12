@@ -19,6 +19,7 @@ from gig.microstructure import (
     lee_ready,
     match_quotes,
     order_flow_imbalance,
+    routing,
     vpin,
 )
 from gig.service.contracts import Contract, State
@@ -325,29 +326,65 @@ class MicrostructureWorkspace:
 
     @staticmethod
     def _contract(document, state=State.AVAILABLE):
-        return Contract.admit(state, {"title": "Persisted quote and print microstructure", **document}
+        simulation = document["schema_version"] == routing.VERSION
+        title = "Synthetic venue routing simulation" if simulation else "Persisted quote and print microstructure"
+        return Contract.admit(state, {"title": title, **document}
             if state in {State.AVAILABLE, State.STALE} else None, source=document["source"], classification="MODEL_ESTIMATE",
             as_of=document["as_of"], scope="workspace.microstructure.research", instrument_identity=document["instrument_id"],
-            model_identity=document["report_id"], model_version=VERSION, source_identity=_hash(document["event_hashes"]),
-            evidence_state="HASH_VERIFIED_ORIGINAL_DECISION_EVENT_RESEARCH", readiness="RESEARCH_ONLY")
+            model_identity=document["report_id"], model_version=document["schema_version"], source_identity=_hash(document["event_hashes"]),
+            evidence_state="SYNTHETIC_DISPLAY_ONLY" if simulation else "HASH_VERIFIED_ORIGINAL_DECISION_EVENT_RESEARCH", readiness="RESEARCH_ONLY")
 
     @staticmethod
     def _missing():
         return Contract.admit(State.UNAVAILABLE, None, source="persisted-microstructure", classification="UNAVAILABLE",
             scope="workspace.microstructure", error=public_error("DATA_UNAVAILABLE"))
 
+    def _route(self, payload):
+        request = routing.request_for_route(payload)
+        _text(request["instrument_id"], bound=128)
+        _text(request["feed"], bound=128)
+        path = self._path("events.sqlite")
+        if not path.is_file():
+            return self._missing()
+        # Capture all requested books in one SQLite read snapshot. Files are immutable.
+        sources = {v["source"] for v in request["venues"]}
+        with sqlite3.connect(path.as_uri()+"?mode=ro", uri=True) as connection:
+            rows = connection.execute("SELECT source,known,digest FROM events WHERE instrument=? LIMIT 1001",
+                                      (request["instrument_id"],)).fetchall()
+        if len(rows) > 1000:
+            raise ValueError("event read bound exceeded")
+        cutoff = aware_timestamp(request["as_of"])
+        chosen = {}
+        for source, known, identity in rows:
+            if source not in sources or aware_timestamp(known) > cutoff:
+                continue
+            quote = self._event(identity)
+            if quote["kind"] != "QUOTE" or quote["feed"] != request["feed"] or quote["classification"] != "SYNTHETIC":
+                continue
+            current = chosen.get(source)
+            if current is None or (_key(quote), _known(quote)) > (_key(current), _known(current)):
+                chosen[source] = quote
+        if set(chosen) != sources:
+            return self._missing()
+        return self._save(routing.displayed_route(request, list(chosen.values())))
+
     def run(self, payload: dict[str, Any]) -> Contract:
+        if isinstance(payload, dict) and payload.get("operation") == "route":
+            return self._route(payload)
         request = self._request(payload)
         evidence = self._select(request)
         if not evidence or not any(aware_timestamp(request["start"]) <= aware_timestamp(r["event_at"]) for r in evidence):
             return self._missing()
-        body = self._compute(request, evidence)
+        return self._save(self._compute(request, evidence))
+
+    def _save(self, body):
         identity = _hash(body)
         document = {**body, "report_id": identity}
         contract = self._contract(document)
         write_immutable(self._path("runs/" + identity + ".json"), dumps(document).encode())
         with sqlite3.connect(self._path("events.sqlite")) as connection:
             connection.execute("PRAGMA synchronous=FULL")
+            connection.execute("BEGIN IMMEDIATE")
             connection.execute("CREATE TABLE IF NOT EXISTS reports(report_id TEXT PRIMARY KEY,as_of TEXT NOT NULL)")
             old = connection.execute("SELECT as_of FROM reports WHERE report_id=?", (identity,)).fetchone()
             if old is not None and old[0] != document["as_of"]:
@@ -362,14 +399,18 @@ class MicrostructureWorkspace:
         encoded = self._path("runs/" + identity + ".json").read_bytes()
         document = loads(encoded)
         body = {k: v for k, v in document.items() if k != "report_id"}
-        if document.get("report_id") != identity or _hash(body) != identity or body.get("schema_version") != VERSION or dumps(document).encode() != encoded:
+        if document.get("report_id") != identity or _hash(body) != identity or body.get("schema_version") not in (VERSION, routing.VERSION) or dumps(document).encode() != encoded:
             raise ValueError("microstructure report integrity mismatch")
         with sqlite3.connect(self._path("events.sqlite").as_uri()+"?mode=ro", uri=True) as connection:
             entry = connection.execute("SELECT as_of FROM reports WHERE report_id=?", (identity,)).fetchone()
         if entry != (document["as_of"],):
             raise ValueError("microstructure report index differs from immutable evidence")
         events = [self._event(value) for value in document["event_hashes"]]
-        if dumps(self._compute(document["request"], events)) != dumps(body):
+        if document["schema_version"] == routing.VERSION:
+            reproduced = routing.displayed_route(routing.request_for_route(document["request"]), events)
+        else:
+            reproduced = self._compute(document["request"], events)
+        if dumps(reproduced) != dumps(body):
             raise ValueError("microstructure deterministic replay differs from saved evidence")
         return document
 

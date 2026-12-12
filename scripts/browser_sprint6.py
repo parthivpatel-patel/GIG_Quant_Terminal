@@ -153,6 +153,16 @@ def main():
                     check("microstructure replay retains immutable event and research identity", micro == action("microstructure-replay"))
                     check("actual admitted prints retain SYNTHETIC provenance", micro["data"]["input_classification"] == "SYNTHETIC" and micro["data"]["metrics"]["prints"] == 12)
                     check("print capacity is not represented as executable liquidity", micro["data"]["capacity"]["executable_capacity"]["state"] == "UNKNOWN")
+                    action("route-second-book", "microstructure-admit")
+                    routed = action("route-simulate", "microstructure-research")
+                    route = routed["data"]
+                    check("fees reverse synthetic top-of-book priority and allocate only displayed units",
+                          [r["proposed_units"] for r in route["venues"]] == [27, 5]
+                          and route["orders_submitted"] == 0 and not route["trading_approved"]
+                          and "Offline venue comparison" in page.locator("#analysis-summary").inner_text()
+                          and "-3210.317 USD" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "synthetic-route.png"))
+                    check("saved route replays with pinned source quotes", routed == action("route-replay", "microstructure-replay"))
                     action("options-admit")
                     action("options-research")
                     initialized = action("funded-initialize", "funded-account")
@@ -247,7 +257,7 @@ def main():
                         if engine == "funded-account":
                             check("funded scope remains explicit in " + section, "no global funding certification" in page.locator("#truth-notice").inner_text())
                     ids = page.locator("#workflow-identities").inner_text()
-                    identities = [settled["data"]["snapshot_id"], economics["data"]["report_id"], micro["data"]["report_id"]]
+                    identities = [routed["data"]["report_id"], settled["data"]["snapshot_id"], economics["data"]["report_id"], micro["data"]["report_id"]]
                     if risk:
                         identities.append(risk["data"]["report_id"])
                     check("saved workflow identities remain separate", all(value in ids for value in identities))
@@ -256,6 +266,8 @@ def main():
                     server.wait(timeout=10)
                     server = subprocess.Popen([sys.executable, "-c", code], env=env, cwd=directory, stdout=log, stderr=subprocess.STDOUT)
                     wait_ready(url, server)
+                    check("service restart independently replays venue and print research",
+                          routed == action("route-replay", "microstructure-replay") and micro == action("microstructure-replay"))
                     recovered = action("funded-replay", "funded-account", change={"now": "2026-12-02T15:49:00Z", "snapshot_id": settled["data"]["snapshot_id"]})
                     check("actual service restart replays identical cash option and settlement state", recovered == settled)
                     if not args.skip_funded_risk:

@@ -256,6 +256,12 @@ def main():
                     check("immutable schedule outcome replays by identity", replay == outcome)
                     check("review shows completed and incomplete paths", "Completed paths" in page.locator("#analysis-summary").inner_text()
                           and "Incomplete paths" in page.locator("#analysis-summary").inner_text())
+                    costs = replay["cost_sensitivity"]
+                    check("scheduled book replays fee sensitivity on completed exposures",
+                          costs["state"] in {"PARTIAL", "AVAILABLE"} and not costs["executed_costs_observed"]
+                          and float(costs["scenarios"][-1]["net_change"]) < float(costs["gross_change"])
+                          and f'{costs["covered_entry"]} of {costs["total_entry"]}' in page.locator("#analysis-summary").inner_text()
+                          and "25 bps per side" in page.locator("#analysis-summary").inner_text())
                     page.locator("#analysis-summary").screenshot(path=str(output / "scheduled-outcomes.png"))
                     check("no JavaScript exceptions", not errors, errors)
                     browser.close()
