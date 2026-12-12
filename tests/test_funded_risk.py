@@ -62,6 +62,33 @@ class FundedRiskTests(unittest.TestCase):
     def oms(self):
         return OfflineOMS(self.base/"funded-account/oms.sqlite")
 
+    def test_newer_active_policy_fences_older_risk_and_book_writes_after_restart(self):
+        later = (NOW+timedelta(microseconds=1)).isoformat()
+        initial = self.workspace.run(self.request).to_dict()
+        saved = self.workspace.run({**self.request, "now": later}).to_dict()
+        self.assertEqual(saved["state"], "AVAILABLE")
+        reopened = FundedRiskWorkspace(self.base)
+        earlier = copy.deepcopy(self.request)
+        earlier["limits"]["max_gross_notional"] = 0
+        self.assertEqual(reopened.run(earlier).to_dict()["state"], "UNAVAILABLE")
+        with self.assertRaisesRegex(ValueError, "clock"):
+            reopened.book.run(reserve_request("past", "AC", quantity="1", limit_price="1"))
+        self.assertEqual(reopened.replay({"report_id": initial["data"]["report_id"]}).to_dict(), initial)
+        with self.oms() as oms:
+            self.assertFalse(oms.kill_switch)
+            self.assertIsNone(oms.connection.execute("SELECT 1 FROM orders WHERE client_id='past'").fetchone())
+        self.assertEqual(reopened.run({**self.request, "now": later}).to_dict(), saved)
+
+    def test_failed_policy_publication_does_not_advance_effective_clock(self):
+        def fail(name):
+            if name == "risk_controls_applied":
+                raise RuntimeError("injected")
+        with self.assertRaisesRegex(RuntimeError, "injected"):
+            FundedRiskWorkspace(self.base, fault_hook=fail).run({
+                **self.request, "now": (NOW+timedelta(seconds=5)).isoformat()})
+        self.assertEqual(self.workspace.run(self.request).to_dict()["state"], "AVAILABLE")
+        self.assertEqual(self.book.run({"operation": "state", "now": NOW.isoformat()}).to_dict()["state"], "AVAILABLE")
+
     def test_multi_underlying_actual_greeks_reference_not_research_quantities(self):
         result = self.workspace.run(self.request).to_dict()
         self.assertEqual(result["state"], "AVAILABLE")

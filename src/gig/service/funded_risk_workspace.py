@@ -385,7 +385,7 @@ class FundedRiskWorkspace:
 
     def _evaluate(self, oms, request, candidate=None, *, snapshot_override=None):
         at = _stamp(request["now"])
-        clock = self.book._config(oms, "clock") if oms is not None else None
+        clock = self.book.effective_clock(oms) if oms is not None else None
         if clock is not None and aware_timestamp(clock) > aware_timestamp(at):
             raise RiskUnavailable("risk clock precedes current account")
         if oms is not None:
@@ -671,15 +671,8 @@ class FundedRiskWorkspace:
         return self._contract(document, state)
 
 
-def _policy(oms):
-    if not oms.connection.execute("SELECT 1 FROM sqlite_master WHERE name='funded_risk_policy'").fetchone():
-        return None
-    row = oms.connection.execute("SELECT wire FROM funded_risk_policy WHERE name='active'").fetchone()
-    return loads(row[0]) if row else None
-
-
 def guard_funded_order(base_dir, oms, candidate, now):
-    policy = _policy(oms)
+    policy = FundedWorkspace.risk_policy(oms)
     if policy is None:
         return
     workspace = FundedRiskWorkspace(base_dir)
@@ -690,7 +683,7 @@ def guard_funded_order(base_dir, oms, candidate, now):
 
 
 def reconcile_funded_risk(base_dir, oms, now):
-    policy = _policy(oms)
+    policy = FundedWorkspace.risk_policy(oms)
     if policy is None:
         return
     workspace = FundedRiskWorkspace(base_dir)

@@ -70,8 +70,24 @@ class FundedWorkspace:
         row = oms.connection.execute("SELECT wire FROM funded_config WHERE name=?", (name,)).fetchone()
         return loads(row[0]) if row else default
 
+    @staticmethod
+    def risk_policy(oms):
+        if not oms.connection.execute("SELECT 1 FROM sqlite_master WHERE name='funded_risk_policy'").fetchone():
+            return None
+        row = oms.connection.execute("SELECT wire FROM funded_risk_policy WHERE name='active'").fetchone()
+        return loads(row[0]) if row else None
+
+    def effective_clock(self, oms):
+        # Risk can publish without a new account snapshot. Both clocks constrain
+        # subsequent writes, including when reopening a pre-upgrade journal.
+        account = self._config(oms, "clock")
+        policy = self.risk_policy(oms)
+        if policy is None:
+            return account
+        return policy["now"] if account is None else max(account, policy["now"], key=aware_timestamp)
+
     def _ensure_clock(self, oms, at):
-        clock = self._config(oms, "clock")
+        clock = self.effective_clock(oms)
         if clock is not None and aware_timestamp(clock) > aware_timestamp(at):
             raise ValueError("funded simulation clock cannot move backward")
 
