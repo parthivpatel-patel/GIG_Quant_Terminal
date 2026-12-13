@@ -73,6 +73,35 @@ def _positive(value: Any, name: str) -> Decimal:
     return number
 
 
+def _whole_lot(value: Any) -> int:
+    # Allocation forms also submit integral USD equity lots as ASCII text.
+    if isinstance(value, str) and len(value) <= 19 and value.isascii() and value.isdecimal():
+        value = int(value)
+    return integer(value, "lot_size", 1, 2**63 - 1)
+
+
+def _sizing_controls(fields: dict, *, cycle: bool = False) -> None:
+    """Validate before discovery, journal writes or schedule registration."""
+    if "lot_size" in fields:
+        _whole_lot(fields["lot_size"])
+    if "max_age_seconds" in fields:
+        integer(fields["max_age_seconds"], "max_age_seconds", 0, 366 * 86400)
+    if "regime_short_bars" in fields or "regime_long_bars" in fields:
+        short = integer(fields.get("regime_short_bars"), "regime_short_bars", 5, 251)
+        integer(fields.get("regime_long_bars"), "regime_long_bars", short + 1, 252)
+    if "adv_lookback_bars" in fields:
+        integer(fields["adv_lookback_bars"], "adv_lookback_bars", 5, 252)
+        if "max_adv_participation" not in fields and not (
+            cycle and (fields.get("estimate_cost") is True or fields.get("cost_rebalance") is True)
+        ):
+            raise ValueError("adv_lookback_bars requires participation or cost estimation")
+    if "max_adv_participation" in fields:
+        if "adv_lookback_bars" not in fields:
+            raise ValueError("max_adv_participation requires adv_lookback_bars")
+        if _positive(fields["max_adv_participation"], "max_adv_participation") > 1:
+            raise ValueError("max_adv_participation must lie in (0, 1]")
+
+
 def _cycle_factor_policy(fields: dict) -> bool:
     if "fill_risk" in fields:
         fill_policy(fields["fill_risk"])
@@ -360,6 +389,7 @@ class ResearchStrategyWorkspace:
                                             "initial_cash", "n_long", "n_short", "gross_leverage",
                                             "max_name_weight", "lot_size", "max_age_seconds",
                                             "annualization", "metadata", "limits"})
+        _sizing_controls(fields, cycle=True)
         do_factor_reb = _cycle_factor_policy(fields)
         watch_policy = fields.get("financial_watch_policy", "annotate")
         if watch_policy not in {"annotate", "gate-hold", "weight-adjust"}:
@@ -686,6 +716,7 @@ class ResearchStrategyWorkspace:
                    "document_id", "nlp_profile"}
         fields = _fields(payload, allowed, {"signal_ids", "now", "portfolio_notional",
                                             "max_name_notional", "lot_size"})
+        _sizing_controls(fields)
         monitor_payload = {key: fields[key] for key in fields
                            if key in {"signal_ids", "buy_threshold", "sell_threshold", "ttl_seconds", "now"}}
         monitored = self.screens.monitor(monitor_payload).to_dict()
@@ -1175,6 +1206,7 @@ class ResearchStrategyWorkspace:
         request = fields["request"]
         if not isinstance(request, dict) or "now" in request:
             raise ValueError("schedule request must be an object without a now clock")
+        _sizing_controls(request, cycle=action == "cycle")
         if action == "cycle":
             _cycle_factor_policy(request)
         if "annualization" in request:
@@ -2356,12 +2388,7 @@ class ResearchStrategyWorkspace:
                          {"screen_id", "now", "portfolio_notional", "max_name_notional", "lot_size"})
         if "vol_scale" in fields and "target_volatility" in fields:
             raise ValueError("provide vol_scale or target_volatility, not both")
-        if ("regime_short_bars" in fields) != ("regime_long_bars" in fields):
-            raise ValueError("regime_short_bars and regime_long_bars must be provided together")
-        if "max_adv_participation" in fields and "adv_lookback_bars" not in fields:
-            raise ValueError("max_adv_participation requires adv_lookback_bars")
-        if "adv_lookback_bars" in fields and "max_adv_participation" not in fields:
-            raise ValueError("adv_lookback_bars requires max_adv_participation")
+        _sizing_controls(fields)
         if "max_size_turnover" in fields and "previous_size_id" not in fields:
             raise ValueError("max_size_turnover requires previous_size_id")
         allocation_record = None
@@ -2428,12 +2455,8 @@ class ResearchStrategyWorkspace:
                                   evidence_state="SCREEN_NOT_ACTIONABLE", error=public_error("DATA_UNAVAILABLE"))
         portfolio = _positive(fields["portfolio_notional"], "portfolio_notional")
         name_cap = _positive(fields["max_name_notional"], "max_name_notional")
-        lot = int(fields["lot_size"])
-        if lot < 1:
-            raise ValueError("lot_size must be a positive integer")
-        maximum = int(fields.get("max_age_seconds", 86_400))
-        if maximum < 0:
-            raise ValueError("max_age_seconds must be non-negative")
+        lot = _whole_lot(fields["lot_size"])
+        maximum = fields.get("max_age_seconds", 86_400)
         annualization = integer(fields.get("annualization", 252), "annualization", 1, 1000000)
         scale = Decimal("1")
         scale_source = "IDENTITY"
@@ -2546,8 +2569,6 @@ class ResearchStrategyWorkspace:
         if "regime_short_bars" in fields:
             short_bars = int(fields["regime_short_bars"])
             long_bars = int(fields["regime_long_bars"])
-            if not 5 <= short_bars < long_bars <= 252:
-                raise ValueError("regime windows must satisfy 5 <= short < long <= 252")
             assert complete is not None and weights is not None and risk_metrics is not None
             if len(complete) < long_bars:
                 return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
@@ -2652,11 +2673,7 @@ class ResearchStrategyWorkspace:
         adv_cap_applied = False
         if "max_adv_participation" in fields:
             participation = _positive(fields["max_adv_participation"], "max_adv_participation")
-            if participation > Decimal("1"):
-                raise ValueError("max_adv_participation must lie in (0, 1]")
-            lookback = int(fields["adv_lookback_bars"])
-            if not 5 <= lookback <= 252:
-                raise ValueError("adv_lookback_bars must lie between 5 and 252")
+            lookback = fields["adv_lookback_bars"]
             panel = pd.DataFrame(dataset["panel_rows"])
             if not {"timestamp", "instrument_id", "close", "volume"}.issubset(panel.columns):
                 return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
@@ -2957,9 +2974,7 @@ class ResearchStrategyWorkspace:
                                   classification="UNAVAILABLE", scope="workspace.research-strategy",
                                   error=public_error("DATA_UNAVAILABLE"))
         at = _evidence_clock(fields["now"], source, proposal)
-        lot = int(fields.get("lot_size", source["request"]["lot_size"]))
-        if lot < 1:
-            raise ValueError("lot_size must be a positive integer")
+        lot = _whole_lot(fields.get("lot_size", source["request"]["lot_size"]))
         portfolio = Decimal(source["request"]["portfolio_notional"])
         source_by_name = {row["instrument_id"]: row for row in source["rows"]}
         marks = dict(source.get("marks") or {})
@@ -3151,9 +3166,7 @@ class ResearchStrategyWorkspace:
         impact_eta = _positive(fields.get("impact_eta", "0.10"), "impact_eta")
         if impact_eta > Decimal("10"):
             raise ValueError("impact_eta must lie in (0, 10]")
-        lookback = int(fields.get("adv_lookback_bars", 20))
-        if not 5 <= lookback <= 252:
-            raise ValueError("adv_lookback_bars must lie between 5 and 252")
+        lookback = integer(fields.get("adv_lookback_bars", 20), "adv_lookback_bars", 5, 252)
         portfolio = Decimal(sized["request"]["portfolio_notional"])
         current = {
             row["instrument_id"]: Decimal(row["target_notional"]) * (

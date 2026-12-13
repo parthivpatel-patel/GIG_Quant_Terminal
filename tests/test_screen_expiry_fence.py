@@ -222,3 +222,38 @@ def test_only_fixed_mark_partial_fill_can_continue_split_dispatch(setup, tmp_pat
     after = restarted.execution.run({"operation": "status", "now": now}).to_dict()["data"]
     second, = [item for item in after["outbox"] if item["client_id"] == waiting]
     assert second["attempts"] == (1 if fee == "0" else 0)
+
+
+def test_sizing_rejects_lossy_inputs_before_discovery_or_schedule_registration(setup, tmp_path, monkeypatch):
+    ws, decision, screen, params = setup
+    now = decision.isoformat()
+    sizing = dict(now=now, portfolio_notional="100000", max_name_notional="5000",
+                  lot_size="1", max_age_seconds=params["max_age_seconds"])
+    request = {**sizing, "screen_id": screen["screen_id"]}
+    size = ws.size(request).to_dict()["data"]
+    assert size["request"]["lot_size"] == 1
+    assert ws.size({**request, "lot_size": 1}).to_dict()["data"] == size
+    cycle = {**params, **sizing, "dataset_id": screen["dataset_id"]}
+    del cycle["screen_id"]
+    watch = {**sizing, "signal_ids": [screen["signal_id"]]}
+    for name in ("monitor", "discover"):
+        monkeypatch.setattr(ws.screens, name, lambda *_: pytest.fail("unexpected discovery"))
+    before = set(tmp_path.rglob("*"))
+    for invalid in ({"lot_size": 1.9}, {"lot_size": True}, {"lot_size": "1e3"},
+                    {"lot_size": 2**63}, {"max_age_seconds": False}, {"max_age_seconds": -0.1},
+                    {"max_age_seconds": 366 * 86400 + 1}, {"max_adv_participation": ".02"},
+                    {"regime_short_bars": 5.2, "regime_long_bars": 10},
+                    {"regime_short_bars": 5, "regime_long_bars": 10.1},
+                    {"max_adv_participation": ".02", "adv_lookback_bars": 5.2}):
+        with pytest.raises(ValueError):
+            ws.size({**request, **invalid})
+        for action, payload in (("watch", watch), ("cycle", cycle)):
+            with pytest.raises(ValueError):
+                getattr(ws, action)({**payload, **invalid})
+            scheduled = {**payload, **invalid}
+            del scheduled["now"]
+            with pytest.raises(ValueError):
+                ws.schedule(dict(now=now, request=scheduled, action=action, cadence_seconds=60))
+    with pytest.raises(ValueError, match="adv_lookback_bars"):
+        ws.estimate_cost(dict(now=now, size_id=size["size_id"], adv_lookback_bars=5.5))
+    assert set(tmp_path.rglob("*")) == before
