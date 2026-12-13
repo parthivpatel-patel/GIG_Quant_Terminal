@@ -200,6 +200,11 @@ def main():
                           basket["basis_structures_id"] == spreads["data"]["structures_id"] and
                           basket["basket"]["selection"] == "ABSTAIN" and basket["basket"]["grid_size"] == 5 and
                           "Worst sampled P&L" in page.locator("#analysis-summary").inner_text())
+                    marks = basket["basket"]["pre_expiry"]
+                    check("elapsed time and independent IV marks remain visible when flat",
+                          marks["days"] == 5 and float(marks["minimum_sampled_pnl_usd"]) == 0
+                          and len(marks["per_unit"][0]["scenarios"]) == 3
+                          and "Pre-expiry loss limit" in page.locator("#analysis-summary").inner_text())
                     stress = basket["basket"]["expiry_stress"]
                     check("all-price expiry floor remains zero for a flat allocation",
                           float(stress["minimum_pnl_usd"]) == 0 and stress["loss_limit_usd"] == "250"

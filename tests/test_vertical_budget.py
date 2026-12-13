@@ -100,3 +100,50 @@ class VerticalBudgetTests(TestCase):
         self.runs[0]["rows"][0]["strike"] = 111
         with self.assertRaisesRegex(ValueError, "ordering"):
             self.evaluate(max_expiry_loss_usd="1")
+
+    def marked(self, limit="804", **updates):
+        for run, right in zip(self.runs, ("CALL", "PUT"), strict=True):
+            run.update(valuation_clock="2025-01-01T00:00:00Z", request={"rate": .02, "dividend_yield": .01})
+            for leg in run["rows"]:
+                leg.update(expiry="2025-02-01T00:00:00Z", implied_volatility=.2, multiplier=100, right=right)
+        return self.evaluate(pre_expiry={"max_loss_usd": limit, "days": 10, "shocks": [
+            {"spot_bps": -2000, "iv_bps": 300}, {"spot_bps": 2000, "iv_bps": -100}], **updates})
+
+    def test_pre_expiry_reference_and_independent_shocks(self):
+        from math import exp, log, sqrt
+        from statistics import NormalDist
+
+        def call(spot, strike, volatility):
+            t = 21 / 365
+            z = (log(spot / strike) + (.01 + volatility**2 / 2) * t) / (volatility * sqrt(t))
+            cdf = NormalDist().cdf
+            return spot * exp(-.01 * t) * cdf(z) - strike * exp(-.02 * t) * cdf(z - volatility * sqrt(t))
+
+        report = self.marked()["pre_expiry"]
+        expected = 100 * (call(80, 100, .23) - call(80, 110, .23)) - 201
+        self.assertAlmostEqual(float(report["per_unit"][0]["scenarios"][0]["pnl_usd"]), expected, places=8)
+        self.assertEqual([r["spot_bps"] for r in report["witness"]], [-2000, 2000])
+        self.assertLess(float(report["minimum_sampled_pnl_usd"]), -800)
+        limited = self.marked("403")
+        self.assertEqual([row["units"] for row in limited["allocation"]], [1, 1])
+        self.assertEqual(limited["pre_expiry"]["additional_rejections"], 1)
+        flat = self.marked("399")
+        self.assertEqual(flat["selection"], "ABSTAIN")
+        self.assertEqual(flat["pre_expiry"]["witness"], [])
+        self.assertEqual(flat["pre_expiry"]["additional_rejections"], 2)
+
+    def test_stress_invalid_clocks_volatility_and_limits(self):
+        for terms in [dict(days=31), dict(days=True), dict(limit="-1"),
+                      dict(shocks=[dict(spot_bps=0, iv_bps=20)] * 2),
+                      dict(shocks=[dict(spot_bps=0, iv_bps=-2000), dict(spot_bps=0, iv_bps=0)])]:
+            with self.subTest(terms), self.assertRaises(ValueError):
+                self.marked(**terms)
+
+    def test_same_name_reprices_jointly(self):
+        from gig.options.vertical_stress import adverse_marks
+
+        total, witness = adverse_marks({"A": [(0, [Decimal(5), Decimal(-3)]),
+                                              (1, [Decimal(-4), Decimal(2)])]},
+                                       (1, 1), [(-500, 0), (500, 0)])
+        self.assertEqual(total, -1)
+        self.assertEqual(witness[0]["spot_bps"], 500)

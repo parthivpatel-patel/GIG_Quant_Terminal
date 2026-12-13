@@ -993,7 +993,10 @@
   workspaceActions["workspace-research-options-basket"] = "research-screen";
   examples["workspace-research-options-basket"] = { operation: "options-basket", structures_id: "0".repeat(64),
     basket_policy: { ranks: [1], max_units_each: 4, max_debit_usd: "3000", entry_fee_per_contract_usd: "0.65",
-      max_abs_vega_usd: "100", max_expiry_loss_usd: "250", spot_shocks_bps: [-2000, 0, 2000] } };
+      max_abs_vega_usd: "100", max_expiry_loss_usd: "250",
+      pre_expiry: {days: 5, max_loss_usd: "125", shocks: [
+        {spot_bps: -500, iv_bps: 300}, {spot_bps: 0, iv_bps: 0}, {spot_bps: 500, iv_bps: -200}]},
+      spot_shocks_bps: [-2000, 0, 2000] } };
   examples["workspace-research-options-structures"] = { operation: "options-structures", screen_id: "0".repeat(64), options_run_ids: ["0".repeat(64)], width_strikes: 1 };
   examples["workspace-research-monitor"] = { operation: "monitor", signal_ids: ["0".repeat(64), "1".repeat(64)], buy_threshold: .25, sell_threshold: -.25 };
   examples["workspace-research-enrich"] = { operation: "enrich-mentions", screen_id: "0".repeat(64), document_id: "0".repeat(64), nlp_profile: "v2" };
@@ -2172,6 +2175,19 @@
         entries.push(["Expiry allocation", b.selection + " · " + b.feasible_combinations + " of " + b.grid_size + " feasible"],
           ["Debit with entry fees", showUSD(b.debit_including_fees_usd)], ["Worst sampled P&L", showUSD(b.worst_sampled_pnl_usd)],
           ["Parallel vega", vega + " USD per point"]);
+        if (b.pre_expiry) {
+          const pre = b.pre_expiry;
+          entries.push(["Day " + pre.days + " · modeled stress", showUSD(pre.minimum_sampled_pnl_usd) + " worst sampled P&L"],
+            ["Pre-expiry loss limit", showUSD(pre.loss_limit_usd) + " · " + pre.additional_rejections + " additional exclusions"]);
+          for (const leg of pre.per_unit) {
+            const worst = leg.scenarios.reduce((a, v) => Number(v.pnl_usd) < Number(a.pnl_usd) ? v : a);
+            entries.push([leg.underlying_id + " · spread " + leg.structure_rank + " per unit",
+              showUSD(worst.pnl_usd) + " at spot " + worst.spot_bps / 100 + "% · IV " + worst.iv_bps / 100 + " pts"]);
+          }
+          for (const item of pre.witness) entries.push([item.underlying_id + " · selected units", showUSD(item.pnl_usd)
+            + " at spot " + item.spot_bps / 100 + "% · IV " + item.iv_bps / 100 + " pts"]);
+          entries.push(["Repricing scope", pre.scope]);
+        }
         if (b.expiry_stress) {
           const stress = b.expiry_stress;
           entries.push(["All-price expiry floor", showUSD(stress.minimum_pnl_usd)],
