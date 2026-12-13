@@ -512,3 +512,81 @@ def balance_bridge(corpus: FinancialCorpus, instance_id: str, duration_id: str,
             "scope": "Opening plus caller-signed movements less closing. Closed half-unit rounding intervals. "
                      "The identity, completeness of movements and financial truth are unverified."}
     return {**body, "record_id": digest(body)}
+
+
+def quarter_check(corpus: FinancialCorpus, instance_id: str, prior_id: str, cumulative_id: str,
+                  concept: str, unit: str, as_of: str) -> dict[str, Any]:
+    """Reconcile a selected additive flow within a single standalone instance."""
+    report = _saved_instance(corpus, instance_id)
+    cutoff = aware_timestamp(as_of)
+    known = aware_timestamp(report["known_at"])
+    if known > cutoff:
+        raise ValueError("instance unavailable at cutoff")
+    if (not isinstance(concept, str) or len(concept) > 512
+            or not re.fullmatch(r"[A-Za-z][A-Za-z0-9+.-]*:[^\s}]+\}[^\s}]+", concept)
+            or not isinstance(unit, str)
+            or not re.fullmatch(r"\{http://www\.xbrl\.org/2003/iso4217\}[A-Z]{3}", unit)):
+        raise ValueError("absolute concept and monetary unit required")
+    if any(not isinstance(k, str) or k not in report["contexts"] for k in (prior_id, cumulative_id)):
+        raise ValueError("two known cumulative contexts required")
+    prior, cumulative = (report["contexts"][k] for k in (prior_id, cumulative_id))
+    start, end, months = _calendar_span(prior)
+    base, last, span = _calendar_span(cumulative)
+    if start != base or months not in (3, 6, 9) or span != months + 3 or last >= known.date():
+        raise ValueError("completed cumulative periods must share a start and differ by one quarter")
+    old, new = prior["declaration"], cumulative["declaration"]
+    if (any(old[k] != new[k] for k in ("declared_scheme", "declared_entity"))
+            or not re.fullmatch(r"[A-Za-z][A-Za-z0-9+.-]*:[^\s]+", old["declared_scheme"])):
+        raise ValueError("same entity and absolute scheme required")
+    quarter = {"kind": "DURATION", "start_date": date.fromordinal(end.toordinal()+1).isoformat(),
+               "end_date": last.isoformat()}
+    groups = _fact_groups(report)
+    rows: list[dict[str, Any]] = []
+    values: list[Decimal] = []
+    radii: list[Decimal] = []
+    implied = interval = residual = None
+    state = "INCOMPLETE_CUMULATIVES"
+    with localcontext(Context(prec=80)):
+        for role, period in (("CUMULATIVE", new["period"]), ("PRIOR", old["period"]), ("QUARTER", quarter)):
+            key = (concept, old["declared_scheme"], old["declared_entity"], tuple(sorted(period.items())), unit)
+            facts = groups.get(key, [])
+            if len(facts) != 1:
+                status = "AMBIGUOUS" if facts else "MISSING"
+            elif facts[0]["decimal_value"] is None:
+                status = "NIL"
+            else:
+                status = "DECLARED"
+                values.append(Decimal(facts[0]["decimal_value"]))
+                accuracy = facts[0]["declared_decimals"]
+                if accuracy is not None:
+                    radii.append(Decimal(0) if accuracy == "INF" else Decimal("0.5").scaleb(-int(accuracy)))
+            rows.append({"role": role, "period": period, "state": status, "declarations": facts})
+            if role == "PRIOR" and len(values) == 2:
+                implied = format(values[0]-values[1], "f")
+                state = "NO_UNIQUE_QUARTER"
+                if len(radii) == 2:
+                    width = radii[0]+radii[1]
+                    interval = [format(Decimal(implied)+sign*width, "f") for sign in (-1, 1)]
+        if len(values) == 3:
+            gap = values[0]-values[1]-values[2]
+            residual = format(gap, "f")
+            state = "UNKNOWN_PRECISION"
+            if len(radii) == 3:
+                radius = sum(radii, Decimal(0))
+                state = ("EXACT_DECLARATIONS" if gap == radius == 0 else
+                         "CONSISTENT_WITH_ROUNDING" if abs(gap) <= radius else "DISCREPANCY")
+    facts_used = [f for row in rows for f in row["declarations"]]
+    contexts = {f["context_id"] for f in facts_used} | {prior_id, cumulative_id}
+    units = {f["unit_id"] for f in facts_used}
+    body = {"operation": "xbrl-quarter-check", "implementation": IMPLEMENTATION,
+            "profile": "additive-quarter-v1", "instance_id": instance_id, "prior_id": prior_id,
+            "cumulative_id": cumulative_id, "concept": concept, "unit": unit, "as_of": cutoff.isoformat(),
+            "known_at": report["known_at"], "classification": report["classification"], "rows": rows,
+            "quarter": quarter, "implied": implied, "implied_interval": interval,
+            "residual": residual, "comparison_state": state, "source_authenticity_state": "UNKNOWN",
+            "contexts": {k: report["contexts"][k] for k in sorted(contexts)},
+            "units": {k: report["units"][k] for k in sorted(units)},
+            "issuer_identity_state": "UNKNOWN", "content_truth_state": "UNKNOWN", "trading_approved": False,
+            "scope": "Cumulative less prior, assuming a caller-selected additive flow. Closed half-unit rounding "
+                     "intervals. Taxonomy, additivity, fiscal labels and source authenticity remain unverified."}
+    return {**body, "record_id": digest(body)}
