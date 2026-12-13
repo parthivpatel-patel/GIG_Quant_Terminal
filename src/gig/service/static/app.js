@@ -2065,6 +2065,11 @@
         ["Proposed volatility", data.metrics.proposed_ex_ante_vol], ["Gross scale", data.request.shrink_scale],
         ["Risk scope", "Pre-rounding proposal. Uniform scaling preserves systematic variance share."]);
     }
+    if (data.allocation_id && data.prior_executions_sha256) {
+      entries.push(["Simulated cash before allocation (USD)", data.metrics.cash], ["Reference NAV (USD)", data.metrics.nav],
+        ["Prior executions SHA-256", data.prior_executions_sha256],
+        ["Dispatch conditions", "Recheck execution history and cash before new intents. Split dispatch requires fixed prices and zero fees on earlier fills."]);
+    }
     const partial = data.partial_fills || data.risk?.partial_fills;
     if (partial?.version === "fixed-mark-pca-fill-box-v1") {
       const percent = v => (v * 100).toFixed(4) + "%";

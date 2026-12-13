@@ -18,6 +18,19 @@ from gig.service.serialization import dumps, loads, public_error
 from gig.timestamps import aware_timestamp
 
 
+def execution_evidence(connection: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Use the caller's transaction so a cash check cannot race a fill."""
+    count = connection.execute("SELECT COUNT(*) FROM executions").fetchone()[0]
+    if count > 10000:
+        raise ValueError("portfolio execution replay exceeds bound")
+    fills = [dict(zip(("execution_id", "client_id", "symbol", "side", "quantity", "price",
+                       "fee", "timestamp", "classification"), row, strict=True))
+             for row in connection.execute(
+                 "SELECT e.execution_id,e.client_id,o.symbol,o.side,e.quantity,e.price,e.fee,e.timestamp,e.classification "
+                 "FROM executions e LEFT JOIN orders o ON e.client_id=o.client_id ORDER BY e.rowid")]
+    return canonical_fills(fills)
+
+
 class PortfolioWorkspace:
     """One USD simulated account, initially flat, with an immutable capital base."""
 
@@ -63,14 +76,7 @@ class PortfolioWorkspace:
             return None
         with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as connection:
             connection.execute("BEGIN")
-            count = connection.execute("SELECT COUNT(*) FROM executions").fetchone()[0]
-            if count > 10000:
-                raise ValueError("portfolio execution replay exceeds bound")
-            fills = [dict(zip(("execution_id", "client_id", "symbol", "side", "quantity", "price",
-                               "fee", "timestamp", "classification"), row, strict=True))
-                     for row in connection.execute(
-                         "SELECT e.execution_id,e.client_id,o.symbol,o.side,e.quantity,e.price,e.fee,e.timestamp,e.classification "
-                         "FROM executions e LEFT JOIN orders o ON e.client_id=o.client_id ORDER BY e.rowid")]
+            fills = execution_evidence(connection)
             positions = {row[0]: row[1] for row in connection.execute("SELECT symbol,quantity FROM positions")}
             # This is a current-account snapshot, not a reconstruction that can
             # pretend a delayed execution was known at its occurrence time.
@@ -86,7 +92,7 @@ class PortfolioWorkspace:
         for symbol, quantity in positions.items():
             _text(symbol, "instrument")
             signed_decimal(quantity)
-        return canonical_fills(fills), positions, max(known) if known else None
+        return fills, positions, max(known) if known else None
 
     def load(self, checkpoint_id: str) -> dict[str, Any]:
         identity = self._identity(checkpoint_id)

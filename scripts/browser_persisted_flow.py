@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import socket
@@ -69,6 +70,11 @@ def main():
                         if response["state"] != "AVAILABLE":
                             raise AssertionError("Offline analyst action failed: " + action)
                         if action == "research-allocate":
+                            history = response["data"]["prior_executions_sha256"]
+                            check("first allocation binds verified empty history and cash before dispatch",
+                                  history == hashlib.sha256(b"[]").hexdigest()
+                                  and history in page.locator("#analysis-summary").inner_text()
+                                  and "Reference NAV (USD)" in page.locator("#analysis-summary").inner_text())
                             bounds = response["data"]["risk"]["partial_fills"]
                             check("PCA partial fill budget covers initial and rounded target volatility",
                                   max(bounds["initial_vol"], bounds["target_vol"]) <= bounds["vol_upper_bound"]
@@ -110,7 +116,6 @@ def main():
                         contrasts = page.evaluate(CONTRAST_JS)
                         check(theme + " analyst visible contrast", all(row["passed"] for row in contrasts), [r for r in contrasts if not r["passed"]])
                         if args.axe:
-                            import hashlib
                             manifest = json.loads((args.axe.parent / "manifest.json").read_text())
                             assert hashlib.sha256(args.axe.read_bytes()).hexdigest() == manifest["script_sha256"]
                             page.add_script_tag(path=str(args.axe))
