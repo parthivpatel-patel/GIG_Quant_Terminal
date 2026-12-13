@@ -30,6 +30,7 @@ from gig.research.model_pipeline import sha256
 from gig.research.path_costs import cost_grid, path_costs
 from gig.risk.analytics import portfolio_risk
 from gig.risk.partial_fills import fill_policy, inherit_fill_policy
+from gig.risk.trade_capacity import capacity_limits
 from gig.service.allocation_workspace import ResearchAllocationWorkspace
 from gig.service.contracts import Contract, State
 from gig.service.dataset_workspace import PersistedDatasetWorkspace
@@ -112,6 +113,8 @@ def _sizing_controls(fields: dict, *, cycle: bool = False) -> None:
 
 
 def _cycle_factor_policy(fields: dict) -> bool:
+    if "trade_capacity" in fields:
+        capacity_limits(fields["trade_capacity"])
     if "fill_risk" in fields:
         fill_policy(fields["fill_risk"])
     rebalance = fields.get("factor_rebalance", False)
@@ -203,7 +206,7 @@ class ResearchStrategyWorkspace:
         )
 
     def run(self, payload: dict[str, Any]) -> Contract:
-        allowed = {"fill_risk", "screen_id", "size_id", "rebalance_id", "factor_rebalance_id", "now", "initial_cash", "n_long", "n_short", "gross_leverage",
+        allowed = {"trade_capacity", "fill_risk", "screen_id", "size_id", "rebalance_id", "factor_rebalance_id", "now", "initial_cash", "n_long", "n_short", "gross_leverage",
                    "max_name_weight", "lot_size", "max_age_seconds", "annualization", "metadata",
                    "limits", "commission_bps", "slippage_bps", "price_tick", "max_turnover",
                    "max_transaction_cost", "fill"}
@@ -301,6 +304,8 @@ class ResearchStrategyWorkspace:
                 "No trading approval or funded certification is established.",
             ],
         }
+        if "trade_capacity" in plan["risk"]:
+            body["trade_capacity"] = plan["risk"]["trade_capacity"]
         if "partial_fills" in plan["risk"]:
             body["partial_fills"] = plan["risk"]["partial_fills"]
         identity = _hash(body)
@@ -379,7 +384,7 @@ class ResearchStrategyWorkspace:
         (including ``market_neutral_momentum``), or a ``pair_run_id``. Broker
         connectivity stays disabled. The cycle never grants trading approval.
         """
-        allowed = {"fill_risk", "run_ids", "dataset_id", "pair_run_id", "model_budget", "mode", "momentum_lookback",
+        allowed = {"trade_capacity", "fill_risk", "run_ids", "dataset_id", "pair_run_id", "model_budget", "mode", "momentum_lookback",
                    "reversion_lookback", "momentum_weight", "reversion_weight", "now", "lookback",
                    "min_ic_observations", "ttl_seconds", "buy_threshold", "sell_threshold", "previous_screen_id",
                    "portfolio_notional", "max_name_notional", "vol_scale", "target_volatility",
@@ -595,7 +600,8 @@ class ResearchStrategyWorkspace:
                 simulate_payload["fill_risk"] = inherit_fill_policy(factor, fields.get("fill_risk"))
         simulated = self.run(simulate_payload).to_dict()
         denial = simulated["provenance"]["evidence_state"]
-        if isinstance(payload, _ScheduledRequest) and denial in {"FILL_VOL_BREACH", "FILL_RISK_UNKNOWN"}:
+        if isinstance(payload, _ScheduledRequest) and denial in {
+                "FILL_VOL_BREACH", "FILL_RISK_UNKNOWN", "TRADE_CAPACITY_UNKNOWN", "TRADE_CAPACITY_BREACH"}:
             policy = "FACTOR_BREACH" if denial == "FILL_VOL_BREACH" else None
             return self._stop_preparation(payload, screen, sized["data"], denial, policy)
         if simulated["state"] != State.AVAILABLE.value or not isinstance(simulated.get("data"), dict):
@@ -673,6 +679,8 @@ class ResearchStrategyWorkspace:
             }
         if isinstance(payload, _ScheduledRequest):
             body["schedule_dispatch"] = payload.evidence()
+        if "trade_capacity" in strategy:
+            body["trade_capacity"] = strategy["trade_capacity"]
         if "partial_fills" in strategy:
             body["partial_fills"] = strategy["partial_fills"]
         identity = _hash(body)

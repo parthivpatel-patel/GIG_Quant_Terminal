@@ -128,6 +128,29 @@ def main():
                           and halt["preparation_stop"]["prepared_orders"] == halt["committed_ticks"] == 0
                           and "FILL VOL BREACH" in page.locator("#analysis-summary").inner_text())
                     page.locator("#analysis-summary").screenshot(path=str(output / "rounded-stop.png"))
+                    assessed = action("allocate-screen", "research-allocate", change={
+                        "now": dataset["data"]["as_of"], "screen_id": halt["preparation_stop"]["screen_id"],
+                        "size_id": halt["preparation_stop"]["size_id"], "annualization": 252,
+                        "gross_leverage": .01, "max_name_weight": .005})["data"]
+                    volume = assessed["risk"]["trade_capacity"]
+                    check("preparation-free allocation measures changes against stressed bar volume",
+                          volume["within_limit"] and len(volume["rows"]) == 2
+                          and "Executable liquidity unknown" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "stressed-capacity.png"))
+                    capacity_plan = action("research-schedule", "research-strategy", change={
+                        "now": dataset["data"]["as_of"], "min_ic_ir": None, "min_ic_half_life_steps": None,
+                        "max_ticks": 1, "min_obs": 20, "max_ex_ante_vol": 1, "cost_rebalance": False,
+                        "factor_rebalance": False, "materialize_rebalance": False,
+                        "request": {**rounded["request"], "trade_capacity": {
+                            "bars": 10, "participation_bps": 1, "volume_retained_bps": 100}}})["data"]
+                    denied = action("research-schedule-tick", "research-strategy", expect="UNKNOWN", change={
+                        "now": dataset["data"]["as_of"], "schedule_id": capacity_plan["schedule_id"]})
+                    stopped = action("schedule-recovery", "research-strategy", change={
+                        "schedule_id": capacity_plan["schedule_id"]})["data"]
+                    check("failed capacity budget halts the schedule before intent creation",
+                          denied["provenance"]["evidence_state"] == "TRADE_CAPACITY_BREACH"
+                          and stopped["preparation_stop"]["prepared_orders"] == 0
+                          and "TRADE CAPACITY BREACH" in page.locator("#analysis-summary").inner_text())
                     # A separate explicit single-stock simulated account matches the
                     # authored options spot and observation clock exactly. The
                     # hypothetical options positions remain unfinanced.

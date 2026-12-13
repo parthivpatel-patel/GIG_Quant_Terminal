@@ -1041,6 +1041,7 @@
   examples["workspace-research-schedule-tick"] = { operation: "schedule-tick", schedule_id: "0".repeat(64), now: pipelineStamp(79) };
   examples["workspace-research-due-schedules"] = { operation: "due-schedules", now: "2026-03-22T21:00:00+00:00", limit: 32 };
   examples["workspace-research-tick-due"] = { operation: "tick-due", now: "2026-03-22T21:00:00+00:00", limit: 8 };
+  examples["workspace-allocate-screen"].trade_capacity = {bars: 20, participation_bps: 1000, volume_retained_bps: 8000};
   examples["workspace-research-estimate-cost"] = { operation: "estimate-cost", size_id: "0".repeat(64), now: pipelineStamp(79), previous_size_id: "0".repeat(64), spread_bps: "4", commission_bps: "1", impact_eta: "0.10", adv_lookback_bars: 20 };
   examples["workspace-estimate-cost-replay"] = { operation: "estimate-cost-replay", cost_id: "0".repeat(64) };
   examples["workspace-research-cost-rebalance"] = { operation: "cost-rebalance", size_id: "0".repeat(64), cost_id: "0".repeat(64), now: pipelineStamp(80), mode: "SKIP_BELOW_COST", min_trade_notional: "1000", max_one_way_bps: "50", max_cost_nav: "0.001", alpha_scale: "0.01" };
@@ -1407,7 +1408,7 @@
       "workspace-options-link-replay": "Reload a persisted equity/options research link by identity.",
       "workspace-screen-replay": "Reload a saved research screen and recompute its labels from the pinned signal. Any difference is an integrity failure.",
       "workspace-allocate-signals": "Construct explicit constrained offline targets from a saved research score artifact. Existing exposure, cash, transaction costs and asynchronous fill limits still apply.",
-      "workspace-allocate-screen": "Construct offline targets from nonzero research_weight values on a saved buy/hold/sell screen. Still simulated and unapproved.",
+      "workspace-allocate-screen": "Check each simulated position change against the lower of last and mean bar volume. trade_capacity applies the retained volume fraction and participation rate in basis points. Also supported on offline cycles and their schedules. No orders sent.",
       "workspace-research-strategy": "Allocate from a research screen, prepare offline intents, and optionally fill at reference prices in the offline OMS. Broker stays off; trading stays unapproved.",
       "workspace-research-size": "Convert screen research weights into capped lot sizes using admitted marks. Optional target_volatility and max_expected_shortfall scale notionals from the saved return panel. Optional calculator_record_id overlays risk-parity / HRP / max-div weights. No OMS prepare or broker order.",
       "workspace-size-from-rebalance": "Materialize a cost or factor rebalance proposal into a chained size book (provide rebalance_id or factor_rebalance_id). Enables later TCA and factor exposure on the gated book. Research-only.",
@@ -2102,6 +2103,15 @@
       entries.push(["Simulated cash before allocation (USD)", data.metrics.cash], ["Reference NAV (USD)", data.metrics.nav],
         ["Prior executions SHA-256", data.prior_executions_sha256],
         ["Dispatch conditions", "Recheck execution history and cash before new intents. Split dispatch requires fixed prices and zero fees on earlier fills."]);
+    }
+    const capacity = data.trade_capacity || data.risk?.trade_capacity;
+    if (capacity?.method === "STRESSED_MIN_MEAN_LAST_BAR_V1") {
+      entries.push(["Change capacity · " + capacity.input_classification, "Lower of last and mean over " + capacity.policy.bars + " bars"],
+        ["Volume retained after stress", (capacity.policy.volume_retained_bps / 100) + "%"],
+        ["Participation ceiling", (capacity.policy.participation_bps / 100) + "% of stressed volume"],
+        ["Execution evidence", "Modeled whole units. Executable liquidity unknown."]);
+      for (const row of capacity.rows) entries.push([row.instrument_id + " · change / ceiling",
+        row.change_units + " / " + row.max_units + " units · " + row.volume_window.zero_volume_bars + " zero bars"]);
     }
     const partial = data.partial_fills || data.risk?.partial_fills;
     if (partial?.version === "fixed-mark-pca-fill-box-v1") {
