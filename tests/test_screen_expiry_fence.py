@@ -203,9 +203,15 @@ def test_only_fixed_mark_partial_fill_can_continue_split_dispatch(setup, tmp_pat
     request = {"allocation_id": plan["allocation_id"], "now": now}
     receipt = ws.allocations.prepare(request).to_dict()
     clients = receipt["data"]["prepared_client_ids"]
-    ws.execution.run({"operation": "dispatch", "limit": 1, **request})
-    ws.execution.run({"operation": "fill", "client_id": clients[0], "quantity": "1",
-                      "price": plan["rows"][0]["reference_price"], "fee": fee, "now": now})
+    # Simultaneous intents are dispatched by outbox identity, independent of
+    # allocation row order. Identify the actual acknowledgement before filling.
+    first = ws.execution.run({"operation": "dispatch", "limit": 1, **request}).to_dict()["data"]
+    acknowledged, = [row["client_id"] for row in first["rows"] if row["state"] == "ACKNOWLEDGED"]
+    waiting, = [row["client_id"] for row in first["outbox"] if row["state"] == "READY" and not row["attempts"]]
+    assert {acknowledged, waiting} == set(clients)
+    leg = plan["rows"][clients.index(acknowledged)]
+    ws.execution.run({"operation": "fill", "client_id": acknowledged, "quantity": "1",
+                      "price": leg["reference_price"], "fee": fee, "now": now})
     restarted = ResearchStrategyWorkspace(tmp_path)
     assert restarted.allocations.prepare(request).to_dict() == receipt
     if fee != "0":
@@ -214,5 +220,5 @@ def test_only_fixed_mark_partial_fill_can_continue_split_dispatch(setup, tmp_pat
     else:
         restarted.execution.run({"operation": "dispatch", **request})
     after = restarted.execution.run({"operation": "status", "now": now}).to_dict()["data"]
-    second, = [item for item in after["outbox"] if item["client_id"] == clients[1]]
+    second, = [item for item in after["outbox"] if item["client_id"] == waiting]
     assert second["attempts"] == (1 if fee == "0" else 0)
