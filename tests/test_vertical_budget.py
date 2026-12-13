@@ -147,3 +147,44 @@ class VerticalBudgetTests(TestCase):
                                        (1, 1), [(-500, 0), (500, 0)])
         self.assertEqual(total, -1)
         self.assertEqual(witness[0]["spot_bps"], 500)
+
+    def test_shocked_dollar_delta_matches_price_derivative_and_prevents_cross_name_netting(self):
+        from math import exp, log, sqrt
+        from statistics import NormalDist
+
+        def price(spot):
+            vol = .19
+            t = 21/365
+            std = vol*sqrt(t)
+            def call(k):
+                z = (log(spot/k) + (.01+vol*vol/2)*t)/std
+                return (spot*exp(-.01*t)*NormalDist().cdf(z)
+                        - k*exp(-.02*t)*NormalDist().cdf(z-std))
+            return 100*(call(100)-call(110))
+
+        cash_delta = (price(120.0001)-price(119.9999))/.0002*120
+        result = self.marked(max_gross_delta_usd="1000")["shocked_delta"]
+        self.assertAlmostEqual(float(result["per_unit"][0]["scenarios"][1]["signed_delta_usd"]), cash_delta, places=5)
+        a, b = result["witness"]
+        self.assertEqual((a["spot_bps"], b["spot_bps"]), (2000, -2000))
+        self.assertLess(Decimal(b["signed_delta_usd"]), 0)
+        gross = Decimal(a["signed_delta_usd"]) - Decimal(b["signed_delta_usd"])
+        self.assertEqual(gross, Decimal(result["gross_delta_usd"]))
+        smaller = self.marked(max_gross_delta_usd="500")
+        self.assertEqual([r["units"] for r in smaller["allocation"]], [1, 1])
+        self.assertEqual(smaller["shocked_delta"]["additional_rejections"], 1)
+        flat = self.marked(max_gross_delta_usd="0")
+        self.assertEqual(flat["selection"], "ABSTAIN")
+        self.assertEqual(flat["shocked_delta"]["witness"], [])
+        self.assertNotIn("shocked_delta", self.marked())
+        for bad in (-1, 500, "-1", "NaN", None, True):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.marked(max_gross_delta_usd=bad)
+
+    def test_same_underlying_delta_netting_precedes_absolute_value(self):
+        from gig.options.vertical_stress import gross_delta
+
+        risk, witness = gross_delta({"A": [(0, [Decimal(-7), Decimal(4)]),
+                                           (1, [Decimal(6), Decimal(-1)])]}, (1, 1), [(-100, 0), (100, 0)])
+        self.assertEqual(risk, 3)
+        self.assertEqual(witness[0]["spot_bps"], 100)

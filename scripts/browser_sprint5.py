@@ -205,6 +205,12 @@ def main():
                           marks["days"] == 5 and float(marks["minimum_sampled_pnl_usd"]) == 0
                           and len(marks["per_unit"][0]["scenarios"]) == 3
                           and "Pre-expiry loss limit" in page.locator("#analysis-summary").inner_text())
+                    delta = basket["basket"]["shocked_delta"]
+                    check("delta challenge shows rejected units alongside the flat selection",
+                          float(delta["gross_delta_usd"]) == 0 and delta["witness"] == [] and
+                          any(float(x["signed_delta_usd"]) for x in delta["per_unit"][0]["scenarios"])
+                          and "Stressed gross dollar delta" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "shocked-delta.png"))
                     stress = basket["basket"]["expiry_stress"]
                     check("all-price expiry floor remains zero for a flat allocation",
                           float(stress["minimum_pnl_usd"]) == 0 and stress["loss_limit_usd"] == "250"

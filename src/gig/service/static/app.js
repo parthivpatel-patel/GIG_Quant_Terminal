@@ -1010,7 +1010,7 @@
   examples["workspace-research-options-basket"] = { operation: "options-basket", structures_id: "0".repeat(64),
     basket_policy: { ranks: [1], max_units_each: 4, max_debit_usd: "3000", entry_fee_per_contract_usd: "0.65",
       max_abs_vega_usd: "100", max_expiry_loss_usd: "250",
-      pre_expiry: {days: 5, max_loss_usd: "125", shocks: [
+      pre_expiry: {days: 5, max_loss_usd: "125", max_gross_delta_usd: "5000", shocks: [
         {spot_bps: -500, iv_bps: 300}, {spot_bps: 0, iv_bps: 0}, {spot_bps: 500, iv_bps: -200}]},
       spot_shocks_bps: [-2000, 0, 2000] } };
   examples["workspace-research-options-structures"] = { operation: "options-structures", screen_id: "0".repeat(64), options_run_ids: ["0".repeat(64)], width_strikes: 1 };
@@ -2247,6 +2247,20 @@
           for (const item of pre.witness) entries.push([item.underlying_id + " · selected units", showUSD(item.pnl_usd)
             + " at spot " + item.spot_bps / 100 + "% · IV " + item.iv_bps / 100 + " pts"]);
           entries.push(["Repricing scope", pre.scope]);
+        }
+        if (b.shocked_delta) {
+          const delta = b.shocked_delta;
+          entries.push(["Stressed gross dollar delta", showUSD(delta.gross_delta_usd) + " of " +
+            showUSD(delta.max_gross_delta_usd) + " · " + delta.additional_rejections + " additional exclusions"]);
+          for (const unit of delta.per_unit) {
+            const peak = unit.scenarios.reduce((a, v) => Math.abs(Number(v.signed_delta_usd)) >
+              Math.abs(Number(a.signed_delta_usd)) ? v : a);
+            entries.push([unit.underlying_id + " · spread " + unit.structure_rank + " peak delta per unit",
+              showUSD(peak.signed_delta_usd) + " at spot " + peak.spot_bps / 100 + "% · IV " + peak.iv_bps / 100 + " pts"]);
+          }
+          for (const item of delta.witness) entries.push([item.underlying_id + " · net dollar delta",
+            showUSD(item.signed_delta_usd) + " at spot " + item.spot_bps / 100 + "% · IV " + item.iv_bps / 100 + " pts"]);
+          entries.push(["Delta scope", delta.scope]);
         }
         if (b.expiry_stress) {
           const stress = b.expiry_stress;

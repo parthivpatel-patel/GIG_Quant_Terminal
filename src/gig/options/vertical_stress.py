@@ -8,7 +8,7 @@ from gig.timestamps import aware_timestamp
 
 
 def stress_terms(policy):
-    if not isinstance(policy, dict) or set(policy) != {"days", "shocks", "max_loss_usd"}:
+    if not isinstance(policy, dict) or set(policy) - {"max_gross_delta_usd"} != {"days", "shocks", "max_loss_usd"}:
         raise ValueError("pre_expiry requires days, shocks and max_loss_usd")
     days = integer(policy["days"], "days", 1, 365)
     shocks = policy["shocks"]
@@ -35,9 +35,11 @@ def reprice(run, long, short, cost, days, pairs):
     if remaining <= 0 or long["expiry"] != short["expiry"]:
         raise ValueError("stress horizon must precede the common expiry")
     pnl = []
+    delta_usd = []
     for move, shift in pairs:
         spot = run["spot"] * (1 + move / 10000)
         values = []
+        deltas = []
         for leg in long, short:
             iv = leg.get("implied_volatility")
             if iv is None or not 0 < iv + shift / 10000 <= 10:
@@ -45,13 +47,34 @@ def reprice(run, long, short, cost, days, pairs):
             quote = black_scholes(spot, leg["strike"], rate, div, iv + shift / 10000,
                                   remaining, leg["right"] == "CALL")
             values.append(Decimal(str(quote["price"])))
+            if not math.isfinite(quote["delta"]):
+                raise ValueError("nonfinite modeled delta")
+            deltas.append(Decimal(str(quote["delta"])))
         value = values[0] - values[1]
         width = abs(Decimal(str(long["strike"])) - Decimal(str(short["strike"])))
         upper = width * Decimal(str(math.exp(-rate * remaining)))
         if not 0 <= value <= upper:
             raise ValueError("shocked marks violate discounted vertical payoff bounds")
         pnl.append(value * long["multiplier"] - cost)
-    return pnl
+        delta_usd.append((deltas[0] - deltas[1]) * long["multiplier"] * Decimal(str(spot)))
+    return pnl, delta_usd
+
+
+def gross_delta(groups, counts, pairs):
+    """Net only within each underlying at a common shock, then sum independent magnitudes."""
+    witness = []
+    total = Decimal(0)
+    for name in sorted(groups):
+        legs = groups[name]
+        if not any(counts[i] for i, _ in legs):
+            continue
+        exposure = [sum((counts[i] * path[j] for i, path in legs), Decimal(0)) for j in range(len(pairs))]
+        index = max(range(len(pairs)), key=lambda j: abs(exposure[j]))
+        move, shift = pairs[index]
+        total += abs(exposure[index])
+        witness.append({"underlying_id": name, "spot_bps": move, "iv_bps": shift,
+                        "signed_delta_usd": str(exposure[index])})
+    return total, witness
 
 
 def adverse_marks(groups, counts, pairs):
