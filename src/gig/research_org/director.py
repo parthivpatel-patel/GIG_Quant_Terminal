@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from gig.research.experiment import config_hash
-from gig.research_org.ledger import ResearchLedger
+from gig.research_org.ledger import ResearchLedger, plan_snapshot
 from gig.research_org.roles import ROLES
 from gig.research_org.template_catalog import (
     TEMPLATES,
@@ -203,23 +203,86 @@ def _report_hash(report: dict[str, Any]) -> str:
     return hashlib.sha256(encoded.encode()).hexdigest()
 
 
-def admit_claim(ledger: ResearchLedger, job_id: str) -> bool:
-    """Recheck local admission at execution, without changing the lease protocol."""
+def claim_evidence(ledger: ResearchLedger, job_id: str) -> tuple[tuple[str, ...], ...] | None:
+    """Capture a validated snapshot before execution for comparison at commit."""
     template = next((row for row in investigations() if row.job_id == job_id), None)
     if template is None:
-        return True
-    objectives, plans, _ = _rows(ledger)
-    if not any(row["objective_id"] == template.objective_id and row["state"] == "APPROVED" for row in objectives):
-        return False
-    plan = next((row for row in plans if row["hypothesis_id"] == template.hypothesis_id), None)
-    if plan is None:
-        return False
+        from gig.research_org.backlog import APPROVED
+
+        return () if any(seed["job_id"] == job_id for seed in APPROVED) else None
+    db = ledger._read()
+    if db is None:
+        return None
+    with closing(db):
+        evidence = plan_snapshot(db, template.hypothesis_id)
+    if len(evidence) != 1:
+        return None
+    objective, parent, raw, created, state, _, run_id, key, payload, finished = evidence[0]
+    if (state != "APPROVED" or objective != template.objective_id
+            or parent != (template.parent or "dataset:" + template.dataset_id)):
+        return None
     dataset = dataset_readiness(template.dataset_id)
     current = selection_identity(template, dataset)
-    stored = _plan_detail(plan["reason"]).get("selection_identity")
-    # The old Treasury-only plan schema did not store an identity. Its runner
-    # still enforces the original pinned source hash; retain restart compatibility.
-    return current is not None and (stored == current or (stored is None and template.objective_id == OBJECTIVE_ID))
+    detail = _plan_detail(raw)
+    # Legacy Treasury plans used plain text only. A damaged JSON plan must
+    # never be downgraded to that schema by deleting the selection key.
+    legacy = (template.objective_id == OBJECTIVE_ID and bool(raw.strip())
+              and not raw.lstrip().startswith(("{", "[")) and detail["reason"] == raw)
+    if current is None or (not legacy and (
+            detail.get("selection_identity") != current or detail.get("dataset_sha256") != dataset["sha256"]
+            or detail.get("method") != template.method or type(detail.get("method_version")) is not int
+            or detail["method_version"] != template.method_version)):
+        return None
+    if template.parent is None:
+        return evidence if payload is None else None
+    if not payload or not key or run_id != key or not finished or template.parent != PARENT:
+        return None
+    try:
+        parent_time, plan_time = datetime.fromisoformat(finished), datetime.fromisoformat(created)
+        if parent_time.tzinfo is None or plan_time.tzinfo is None or parent_time > plan_time:
+            return None
+        record = json.loads(payload)
+        if (not isinstance(record, dict) or not _source_replay("treasury_yield", key, record)
+                or _dependency(template, [record])[0] != "READY"):
+            return None
+        expected = [{"hypothesis_id": parent, "verdict": record["verdict"], "report_hash": _report_hash(record)}]
+        return evidence if legacy or detail.get("memory_evidence") == expected else None
+    except (TypeError, ValueError, RecursionError):
+        return None
+
+
+def admit_claim(ledger: ResearchLedger, job_id: str) -> bool:
+    return claim_evidence(ledger, job_id) is not None
+
+
+def _source_replay(runner: str, digest: str, report: dict[str, Any]) -> bool:
+    """Replay one bounded local study outside the worker dispatch table.
+
+    This checks provenance and reproducibility. The separate Skeptic remains
+    responsible for the statistical challenge, including adverse outcomes.
+    """
+    from gig.research_org.energy_experiment import run_energy_direction
+    from gig.research_org.equity_experiments import run_equity_range, run_equity_volume
+    from gig.research_org.positioning_experiment import run_positioning
+    from gig.research_org.template_catalog import run_boc_volatility, run_ecb_risk
+    from gig.research_org.treasury_experiment import run_treasury
+    from gig.research_org.treasury_followup import run_followup
+
+    try:
+        if runner == "cross_positioning":
+            from gig.research_org.cross_positioning import verify_result
+
+            return verify_result(digest, report)
+        reference = {
+            "treasury_yield": run_treasury, "treasury_reversal": run_followup,
+            "ecb_risk": run_ecb_risk, "boc_volatility": run_boc_volatility,
+            "equity_range": run_equity_range, "equity_volume": run_equity_volume,
+            "emini_long_share": run_positioning, "wti_direction": run_energy_direction,
+        }[runner]
+        key, expected = reference()
+        return digest == key and _report_hash(expected) == _report_hash(report)
+    except (ImportError, OSError, ArithmeticError, TypeError, ValueError, LookupError, RuntimeError):
+        return False
 
 
 def _verified_report(template: ResearchTemplate, dataset: dict[str, Any], digest: str, report: dict[str, Any]) -> bool:
@@ -267,11 +330,8 @@ def _verified_report(template: ResearchTemplate, dataset: dict[str, Any], digest
         valid = (digest == config_hash(config)
                 and hashlib.sha256(wire.encode()).hexdigest() == report.get("result_hash")
                 and json.dumps(role.get("output"), sort_keys=True) == json.dumps(skeptic, sort_keys=True))
-        if valid and template.runner == "cross_positioning":
-            from gig.research_org.cross_positioning import verify_result
-
-            return verify_result(digest, report)
-        return valid
+        return valid and (dataset.get("classification") == "SYNTHETIC"
+                          or _source_replay(template.runner, digest, report))
     except (TypeError, ValueError, OverflowError, RecursionError):
         return False
 
@@ -286,6 +346,8 @@ def admit_result(ledger: ResearchLedger, job_id: str, report: dict[str, Any], *,
         # Seed records predate Director approval. Keep their narrower scope.
         return bool(seed is not None and isinstance(report, dict)
                     and report.get("hypothesis_id") == seed["hypothesis_id"]
+                    and (seed["runner"] != "treasury_yield"
+                         or (digest is not None and _source_replay(seed["runner"], digest, report)))
                     and report.get("classification") == ("HISTORICAL" if seed["runner"] == "treasury_yield" else "SYNTHETIC")
                     and report.get("economic_claim") == "NONE"
                     and all(type(report.get(k, 0)) is int and report.get(k, 0) == 0

@@ -57,6 +57,16 @@ class ClaimCancelled(LeaseLost):
         self.job_id = job_id
 
 
+def plan_snapshot(db: sqlite3.Connection, hypothesis: str) -> tuple[tuple[str, ...], ...]:
+    """One snapshot of approval, plan and any prerequisite (including its ledger key)."""
+    return tuple(tuple(row) for row in db.execute(
+        "SELECT i.objective_id,i.parent_hypothesis_id,i.reason,i.created_at,o.state,o.updated_at,"
+        "r.run_id,r.config_hash,r.payload,r.finished_at FROM director_investigations i "
+        "LEFT JOIN director_objectives o USING(objective_id) "
+        "LEFT JOIN runs r ON r.hypothesis_id=i.parent_hypothesis_id "
+        "WHERE i.hypothesis_id=? LIMIT 2", (hypothesis,)))
+
+
 class ResearchLedger:
     def __init__(self, directory: Path):
         self.directory = directory
@@ -248,7 +258,8 @@ class ResearchLedger:
                 db.close()
 
     def finish_claim(self, job_id: str, config_hash: str, report: dict[str, Any], *,
-                     actor: str, lease_owner: str, attempt: int) -> tuple[dict[str, Any], bool]:
+                     actor: str, lease_owner: str, attempt: int,
+                     evidence: tuple[tuple[str, ...], ...] = ()) -> tuple[dict[str, Any], bool]:
         """Atomically commit a deduplicated report and finish its fenced claim."""
         encoded = json.dumps(report, sort_keys=True, allow_nan=False)
         with self._lock:
@@ -263,6 +274,8 @@ class ResearchLedger:
                 hypothesis = db.execute("SELECT hypothesis_id FROM jobs WHERE job_id=?", (job_id,)).fetchone()[0]
                 if not isinstance(frozen, dict) or frozen.get("hypothesis_id") != hypothesis:
                     raise ResultConflict("research result differs from claimed hypothesis")
+                if plan_snapshot(db, hypothesis) != evidence:
+                    raise ResultConflict("research approval, plan or prerequisite changed")
                 last, deduplicated = _store_run(db, config_hash, frozen, encoded, now, reuse_existing=True)
                 db.execute("UPDATE jobs SET status='DONE',error=NULL,updated_at=? WHERE job_id=?", (now, job_id))
                 db.execute("INSERT INTO audit(at,actor,action,detail) VALUES (?,?,?,?)",

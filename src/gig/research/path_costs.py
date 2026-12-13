@@ -2,6 +2,26 @@
 from __future__ import annotations
 
 from decimal import ROUND_HALF_EVEN, Context, Decimal, localcontext
+from fractions import Fraction
+
+from gig.research.ensemble_validation import carry_policy
+from gig.timestamps import aware_timestamp
+
+
+def _amount(value):
+    return Decimal(value.numerator) / Decimal(value.denominator)
+
+
+def _holding_cost(policy, evaluation, row, entry):
+    start = aware_timestamp(evaluation["decision_as_of"])
+    end = aware_timestamp(row["last_observed_at"])
+    if not start < end <= aware_timestamp(evaluation["as_of"]):
+        raise ValueError("exit outside the decision and scoring interval")
+    duration = end.value - start.value
+    rate = policy["annual_long_funding_bps" if row["side"] == "buy" else "annual_short_borrow_bps"]
+    charge = Fraction(entry) * rate * duration / (10000 * 365 * 86400 * 10**9)
+    return charge, {"elapsed_ns": str(duration), "annual_bps": rate, "charge": str(_amount(charge)),
+                    "end": row["last_observed_at"]}
 
 
 def cost_grid(values):
@@ -12,11 +32,16 @@ def cost_grid(values):
     return list(values)
 
 
-def path_costs(book, evaluation, grid):
+def path_costs(book, evaluation, grid, *, carry=None):
     """Apply one-way bps to both entry value and the unsigned exit value."""
     if (evaluation["size_id"] != book["size_id"] or evaluation["dataset_id"] != book["dataset_id"]
             or evaluation["return_basis"] != "SIGNED_FIXED_UNITS_FROM_ENTRY_CLOSE_EXCLUDING_COSTS"):
         raise ValueError("path costs require the original fixed-unit book")
+    if carry is not None:
+        carry = carry_policy(carry)
+        if evaluation.get("mark_method") != "FROZEN_RAW_ENTRY_V2":
+            raise ValueError("holding costs require raw fixed-unit marks")
+    charges = {"buy": Fraction(), "sell": Fraction()}
     holdings = {r["instrument_id"]: r for r in book["rows"]}
     if len(holdings) != len(book["rows"]) or len(holdings) != len(evaluation["rows"]):
         raise ValueError("one outcome per sized instrument required")
@@ -54,16 +79,32 @@ def path_costs(book, evaluation, grid):
             covered += entry
             paths.append({"instrument_id": row["instrument_id"], "side": row["side"],
                           "entry_value": str(entry), "implied_exit_value": str(terminal), "gross_change": str(pnl)})
+            if carry is not None:
+                charge, detail = _holding_cost(carry, evaluation, row, entry)
+                charges[row["side"]] += charge
+                paths[-1]["carry"] = detail
+        extra = {}
+        before_fees = gross
+        if carry is not None:
+            combined = charges["buy"] + charges["sell"]
+            before_fees = _amount(Fraction(gross) - combined)
+            extra["carry"] = {"method": "ACT_365F_FIXED_ENTRY_V1", "assumptions": carry,
+                              "long_funding": str(_amount(charges["buy"])) if covered else None,
+                              "short_borrow": str(_amount(charges["sell"])) if covered else None,
+                              "total": str(_amount(combined)) if covered else None,
+                              "exact_total": str(combined) if covered else None,
+                              "short_proceeds_reinvested": False, "borrow_availability": "UNKNOWN"}
         scenarios = []
         for bps in cost_grid(grid):
             cost = turnover*bps/10000
+            net = gross-cost if carry is None else _amount(Fraction(gross) - combined - Fraction(cost))
             scenarios.append({"one_way_bps": bps, "modeled_cost": str(cost) if covered else None,
-                              "net_change": str(gross-cost) if covered else None,
-                              "net_return_on_covered_entry": str((gross-cost)/covered) if covered else None})
+                              "net_change": str(net) if covered else None,
+                              "net_return_on_covered_entry": str(net/covered) if covered else None})
         return {"version": "fixed-unit-path-cost-v1", "state": "UNAVAILABLE" if not covered else
                 "AVAILABLE" if covered == total else "PARTIAL",
                 "covered_entry": str(covered), "total_entry": str(total), "paths": paths,
                 "gross_change": str(gross) if covered else None, "turnover": str(turnover) if covered else None,
-                "break_even_one_way_bps": str(gross*10000/turnover) if gross >= 0 and turnover else None,
+                "break_even_one_way_bps": str(before_fees*10000/turnover) if before_fees >= 0 and turnover else None,
                 "scenarios": scenarios, "scope": "MODELED_ON_COMPLETED_PATHS_ONLY",
-                "funding_and_borrow_modeled": False, "executed_costs_observed": False}
+                **extra, "funding_and_borrow_modeled": carry is not None, "executed_costs_observed": False}

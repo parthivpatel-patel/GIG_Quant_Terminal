@@ -18,7 +18,7 @@ from gig.research.model_pipeline import sha256
 from gig.service.contracts import Contract, State
 from gig.service.options_workspace import OptionsWorkspace
 from gig.service.serialization import dumps, loads, public_error
-from gig.service.signal_workspace import SignalWorkspace
+from gig.service.signal_workspace import FACTOR_SCHEMA, PAIRS_SCHEMA, SignalWorkspace
 from gig.service.workspace import TerminalWorkspace, _fields
 from gig.timestamps import aware_timestamp
 
@@ -208,6 +208,17 @@ def screen_expired(screen: dict[str, Any], decision: Any) -> bool:
         and at > aware_timestamp(row["expires_at"])) for row in screen["rows"])
 
 
+def _discovery(signal: dict[str, Any]) -> dict[str, Any]:
+    """The verified signal determines its own origin, including model membership."""
+    common = {"signal_id": signal["signal_id"], "scoring_state": signal["scoring_state"]}
+    if signal["schema_version"] == FACTOR_SCHEMA:
+        return {**common, "operation": "from-dataset", "dataset_id": signal["dataset_id"],
+                "mode": signal["request"]["mode"]}
+    if signal["schema_version"] == PAIRS_SCHEMA:
+        return {**common, "operation": "from-pairs", "pair_run_id": signal["pair_run_id"]}
+    return {**common, "operation": "from-runs", "run_ids": signal["run_ids"]}
+
+
 def build_screen(signal: dict[str, Any], request: dict[str, Any],
                  previous: dict[str, Any] | None) -> dict[str, Any]:
     if not signal.get("usable_for_portfolio") or not signal.get("rows"):
@@ -327,19 +338,16 @@ class ResearchScreenWorkspace:
                               if key in {"dataset_id", "now", "mode", "momentum_lookback",
                                          "reversion_lookback", "momentum_weight", "reversion_weight"}}
             signal_contract = self.signals.run_from_dataset(signal_payload)
-            discovery_op = "from-dataset"
         elif "pair_run_id" in fields:
             signal_contract = self.signals.run_from_pairs({
                 "pair_run_id": fields["pair_run_id"], "now": fields["now"],
             })
-            discovery_op = "from-pairs"
         else:
             signal_payload = {"run_ids": fields["run_ids"], "now": fields["now"]}
             for key in ("lookback", "min_ic_observations", "model_budget"):
                 if key in fields:
                     signal_payload[key] = fields[key]
             signal_contract = self.signals.run(signal_payload)
-            discovery_op = "from-runs"
         signal = signal_contract.to_dict()
         if signal["state"] != State.AVAILABLE.value or not isinstance(signal.get("data"), dict):
             return signal_contract
@@ -347,19 +355,9 @@ class ResearchScreenWorkspace:
             return Contract.admit(State.UNKNOWN, None, source="persisted-research-screen", classification="UNKNOWN",
                                   as_of=signal["data"]["as_of"], model_identity=signal["data"]["signal_id"],
                                   scope="workspace.research-screen", evidence_state="MODEL_BUDGET_NO_ELIGIBLE_SCREEN")
-        discovery: dict[str, Any] = {
-            "operation": discovery_op, "scoring_state": signal["data"]["scoring_state"],
-        }
-        if discovery_op == "from-runs":
-            discovery["run_ids"] = list(signal["data"]["run_ids"])
-        elif discovery_op == "from-pairs":
-            discovery["pair_run_id"] = signal["data"]["pair_run_id"]
-        else:
-            discovery["dataset_id"] = signal["data"]["dataset_id"]
-            discovery["mode"] = signal["data"]["request"]["mode"]
         screen_payload: dict[str, Any] = {
             "signal_id": signal["data"]["signal_id"],
-            "discovery": discovery,
+            "discovery": _discovery(signal["data"]),
             "now": fields["now"],
         }
         for key in ("buy_threshold", "sell_threshold", "previous_screen_id", "ttl_seconds"):
@@ -400,18 +398,6 @@ class ResearchScreenWorkspace:
         if "now" in fields:
             request["now"] = aware_timestamp(fields["now"]).isoformat()
         discovery = fields.get("discovery")
-        if discovery is not None:
-            if not isinstance(discovery, dict) or discovery.get("operation") not in {
-                    "from-runs", "from-dataset", "from-pairs"}:
-                raise ValueError("discovery must record a from-runs, from-dataset, or from-pairs operation")
-            if discovery["operation"] == "from-runs":
-                if not isinstance(discovery.get("run_ids"), list) or not discovery["run_ids"]:
-                    raise ValueError("discovery requires the ensemble run identities")
-            elif discovery["operation"] == "from-pairs":
-                if not isinstance(discovery.get("pair_run_id"), str) or not discovery["pair_run_id"]:
-                    raise ValueError("discovery requires the pair run identity")
-            elif not isinstance(discovery.get("dataset_id"), str) or not discovery["dataset_id"]:
-                raise ValueError("discovery requires the dataset identity")
         try:
             signal = self.signals.load(str(request["signal_id"]))
             previous = self.load(str(request["previous_screen_id"])) if "previous_screen_id" in request else None
@@ -432,24 +418,14 @@ class ResearchScreenWorkspace:
                 raise ValueError("previous screen must precede the current evaluation time")
         body = build_screen(signal, request, previous)
         if discovery is not None:
-            if discovery["operation"] == "from-dataset":
-                body["discovery"] = {
-                    "operation": "from-dataset", "signal_id": signal["signal_id"],
-                    "dataset_id": discovery["dataset_id"], "mode": discovery.get("mode"),
-                    "scoring_state": discovery.get("scoring_state"),
-                }
-            elif discovery["operation"] == "from-pairs":
-                body["discovery"] = {
-                    "operation": "from-pairs", "signal_id": signal["signal_id"],
-                    "pair_run_id": discovery["pair_run_id"],
-                    "scoring_state": discovery.get("scoring_state"),
-                }
-            else:
-                body["discovery"] = {
-                    "operation": "from-runs", "signal_id": signal["signal_id"],
-                    "run_ids": list(discovery["run_ids"]),
-                    "scoring_state": discovery.get("scoring_state"),
-                }
+            origin = _discovery(signal)
+            # Permit omission of derived annotations at submission but never
+            # accept conflicting identities, extra fields or a change of source.
+            required = set(origin) - {"signal_id", "scoring_state", "mode"}
+            if (not isinstance(discovery, dict) or not required <= set(discovery)
+                    or dumps({**origin, **discovery}) != dumps(origin)):
+                raise ValueError("discovery differs from verified signal origin")
+            body["discovery"] = origin
         identity = _hash(body)
         document = {**body, "screen_id": identity}
         result = self._contract(document)
@@ -480,12 +456,14 @@ class ResearchScreenWorkspace:
             row = connection.execute("SELECT as_of FROM screens WHERE identity=?", (identity,)).fetchone()
         if row is None or row[0] != document["as_of"]:
             raise ValueError("screen index differs from preserved artifact")
+        if document["signal_id"] != document["request"]["signal_id"]:
+            raise ValueError("screen request differs from deterministic replay")
         signal = self.signals.load(document["signal_id"])
         previous = self.load(document["previous_screen_id"]) if document.get("previous_screen_id") else None
         rebuilt = build_screen(signal, document["request"], previous)
         if document.get("discovery") is not None:
-            rebuilt["discovery"] = document["discovery"]
-        if rebuilt != body:
+            rebuilt["discovery"] = _discovery(signal)
+        if _hash(rebuilt) != identity:
             raise ValueError("screen evidence differs from deterministic replay")
         return document
 

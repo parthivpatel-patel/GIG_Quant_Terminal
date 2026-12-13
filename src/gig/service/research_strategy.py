@@ -24,12 +24,14 @@ from gig.checks import integer, number
 from gig.data.validated import PointInTimeStore
 from gig.portfolio.turnover import POLICY as TURNOVER_POLICY
 from gig.portfolio.turnover import REBALANCE_POLICY, allocation_eligible, constrain_targets
+from gig.research.ensemble_validation import carry_policy
 from gig.research.entry_capacity import VolumeWindow, conservative_amount
 from gig.research.exit_paths import close_path
 from gig.research.matched_costs import compare_paths
 from gig.research.model_pipeline import sha256
 from gig.research.path_costs import cost_grid, path_costs
 from gig.risk.analytics import portfolio_risk
+from gig.risk.exit_capacity import assess_exits, exit_limits
 from gig.risk.partial_fills import fill_policy, inherit_fill_policy
 from gig.risk.trade_capacity import capacity_limits
 from gig.service.allocation_workspace import ResearchAllocationWorkspace
@@ -2063,7 +2065,10 @@ class ResearchStrategyWorkspace:
     def schedule_outcome(self, payload: dict[str, Any], *, _saved: dict | None = None) -> Contract:
         """Score the committed decision using the original schedule's fixed barriers."""
         keys = {"schedule_id", "tick_id", "outcome_dataset_id", "now"}
-        fields = _fields(payload, keys | {"one_way_cost_bps"}, keys)
+        fields = _fields(payload, keys | {"one_way_cost_bps", "carry"}, keys)
+        carry = carry_policy(fields["carry"]) if "carry" in fields else None
+        if carry is not None and "one_way_cost_bps" not in fields:
+            raise ValueError("holding cost sensitivity requires a transaction cost grid")
         grid = cost_grid(fields["one_way_cost_bps"]) if "one_way_cost_bps" in fields else None
         try:
             plan = self.load_schedule_state(fields["schedule_id"])
@@ -2114,7 +2119,7 @@ class ResearchStrategyWorkspace:
                   "mark_method": saved["mark_method"],
                   "broker_connected": False, "trading_approved": False, "economically_validated": False}
         if grid is not None:
-            report["cost_sensitivity"] = path_costs(self.load_size(size), saved, grid)
+            report["cost_sensitivity"] = path_costs(self.load_size(size), saved, grid, carry=carry)
         identity = _hash(report)
         report["outcome_id"] = identity
         if _saved is not None:
@@ -2141,11 +2146,14 @@ class ResearchStrategyWorkspace:
         request["now"] = report["as_of"]
         if "cost_sensitivity" in report:
             request["one_way_cost_bps"] = [r["one_way_bps"] for r in report["cost_sensitivity"]["scenarios"]]
+            if "carry" in report["cost_sensitivity"]:
+                request["carry"] = report["cost_sensitivity"]["carry"]["assumptions"]
         return self.schedule_outcome(request, _saved=report)
 
     def compare_outcomes(self, payload: dict[str, Any], *, _verify_id: str | None = None) -> Contract:
         keys = {"left_outcome_id", "right_outcome_id"}
-        fields = _fields(payload, keys, keys)
+        fields = _fields(payload, keys | {"exit_capacity"}, keys)
+        limits = exit_limits(fields["exit_capacity"]) if "exit_capacity" in fields else None
         results = []
         for key in ("left_outcome_id", "right_outcome_id"):
             verified = self.replay_schedule_outcome({"outcome_id": fields[key]})
@@ -2155,6 +2163,13 @@ class ResearchStrategyWorkspace:
             results.append(response["data"])
         left, right = results
         comparison = compare_paths(left, right)
+        if limits is not None:
+            panel = PersistedDatasetWorkspace(self.base_dir).load(left["outcome_dataset_id"])
+            reviews = [assess_exits(panel, item, self.load_size(item["size_id"]), limits) for item in results]
+            comparison["exit_capacity"] = reviews
+            if any(review["state"] != "WITHIN_LIMIT" for review in reviews):
+                comparison.update(state="UNAVAILABLE", reason="EXIT_CAPACITY_NOT_ESTABLISHED",
+                                  scenarios=[], break_even_difference_bps=None)
         report = {"schema_version": "gig.research-strategy.matched-outcomes.v1",
                   "dataset_id": left["dataset_id"], "source": left["source"],
                   "input_classification": left["input_classification"], "as_of": left["as_of"],

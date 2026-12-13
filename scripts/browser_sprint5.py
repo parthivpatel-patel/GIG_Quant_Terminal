@@ -205,6 +205,12 @@ def main():
                           marks["days"] == 5 and float(marks["minimum_sampled_pnl_usd"]) == 0
                           and len(marks["per_unit"][0]["scenarios"]) == 3
                           and "Pre-expiry loss limit" in page.locator("#analysis-summary").inner_text())
+                    delta = basket["basket"]["shocked_delta"]
+                    check("delta challenge shows rejected units alongside the flat selection",
+                          float(delta["gross_delta_usd"]) == 0 and delta["witness"] == [] and
+                          any(float(x["signed_delta_usd"]) for x in delta["per_unit"][0]["scenarios"])
+                          and "Stressed gross dollar delta" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "shocked-delta.png"))
                     stress = basket["basket"]["expiry_stress"]
                     check("all-price expiry floor remains zero for a flat allocation",
                           float(stress["minimum_pnl_usd"]) == 0 and stress["loss_limit_usd"] == "250"
@@ -321,6 +327,10 @@ def main():
                           comparison["round_trips"]["carry"]["mean_charge_per_gross"] is None
                           and "Mean carry per gross" in page.locator("#analysis-summary").inner_text()
                           and "no locate evidence" in page.locator("#analysis-summary").inner_text())
+                    check("missing breadth cannot fabricate passing resampled pairs",
+                          comparison["paired_blocks"]["state"] == "UNKNOWN"
+                          and comparison["paired_blocks"]["pairs"] is None
+                          and "Paired block stress" in page.locator("#analysis-summary").inner_text())
                     check("missing matched entries cannot support a capacity claim",
                           comparison["entry_capacity"]["state"] == "UNKNOWN"
                           and comparison["entry_capacity"]["max_matched_gross_usd"] is None
@@ -395,6 +405,9 @@ def main():
                           and float(costs["scenarios"][-1]["net_change"]) < float(costs["gross_change"])
                           and f'{costs["covered_entry"]} of {costs["total_entry"]}' in page.locator("#analysis-summary").inner_text()
                           and "25 bps per side" in page.locator("#analysis-summary").inner_text())
+                    check("modeled holding costs survive replay", costs["funding_and_borrow_modeled"]
+                          and float(costs["carry"]["total"]) > 0 and costs["carry"]["borrow_availability"] == "UNKNOWN"
+                          and "Holding costs · ACT/365F" in page.locator("#analysis-summary").inner_text())
                     page.locator("#analysis-summary").screenshot(path=str(output / "scheduled-outcomes.png"))
                     factors = action("research-factor-attribution", "research-strategy", change={
                         "size_id": outcome["size_id"], "horizon_bars": 3, "n_factors": 1,
@@ -433,8 +446,18 @@ def main():
                           matched["request"] == {"left_outcome_id": outcome["outcome_id"], "right_outcome_id": second["outcome_id"]}
                           and len(matched["comparison"]["scenarios"]) == 4 and not matched["trading_approved"]
                           and "Modeled net per entry dollar" in page.locator("#analysis-summary").inner_text())
+                    check("comparison shares annual assumptions with both decisions",
+                          matched["comparison"]["carry_assumptions"] == costs["carry"]["assumptions"]
+                          and "Holding costs · left / right" in page.locator("#analysis-summary").inner_text())
                     page.locator("#analysis-summary").screenshot(path=str(output / "matched-decisions.png"))
                     check("matched decisions rebuild identically", action("compare-outcomes-replay", "research-strategy")["data"] == matched)
+                    stress = action("exit-capacity", "research-strategy")["data"]
+                    check("post-trigger volume can withhold a cost-only ranking",
+                          stress["comparison"]["scenarios"] == [] and
+                          stress["comparison"]["reason"] == "EXIT_CAPACITY_NOT_ESTABLISHED" and
+                          "Post-trigger volume stress" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "exit-capacity.png"))
+                    check("volume review replays", action("compare-outcomes-replay", "research-strategy")["data"] == stress)
                     # A factor-only screen cannot meet a fitted-model IC requirement.
                     gated = action("research-schedule", "research-strategy", change={
                         "now": decision, "min_ic_ir": 0., "max_ticks": 1})["data"]

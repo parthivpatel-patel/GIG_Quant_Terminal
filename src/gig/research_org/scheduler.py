@@ -11,7 +11,7 @@ from typing import Any
 from gig.research_org.backlog import APPROVED, CANDIDATE, SEED
 from gig.research_org.cross_positioning import run_cross_positioning
 from gig.research_org.cycle import status
-from gig.research_org.director import admit_claim, admit_result, propose
+from gig.research_org.director import admit_result, claim_evidence, propose
 from gig.research_org.energy_experiment import run_energy_direction
 from gig.research_org.equity_experiments import run_equity_range, run_equity_volume
 from gig.research_org.experiment import run_seeded
@@ -102,7 +102,8 @@ def _tick_under_lease(ledger: ResearchLedger, owner: str) -> dict[str, Any]:
         payload["deduplicated"] = False
         return payload
     job_id, attempt = str(claimed["job_id"]), int(claimed["attempts"])
-    if claimed["hypothesis_id"] != _HYPOTHESIS_BY_JOB.get(job_id) or not admit_claim(ledger, job_id):
+    evidence = claim_evidence(ledger, job_id)
+    if claimed["hypothesis_id"] != _HYPOTHESIS_BY_JOB.get(job_id) or evidence is None:
         ledger.complete_job(job_id, "FAILED", "dataset admission or planned identity changed",
                             lease_owner=owner, attempt=attempt)
         payload = status(ledger)
@@ -137,7 +138,7 @@ def _tick_under_lease(ledger: ResearchLedger, owner: str) -> dict[str, Any]:
         return payload
     try:
         last, deduplicated = ledger.finish_claim(job_id, digest, report, actor=str(runner_name),
-                                                lease_owner=owner, attempt=attempt)
+                                                lease_owner=owner, attempt=attempt, evidence=evidence)
     except ResultConflict:
         ledger.complete_job(job_id, "FAILED", "conflicting research result", lease_owner=owner, attempt=attempt)
         payload = status(ledger)

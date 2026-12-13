@@ -311,6 +311,18 @@ def main():
         check("saved balance evidence recomputes against original bytes", status == 200
               and bridge["data"]["record_id"] == again["data"]["record_id"]
               and bridge["data"]["rows"] == again["data"]["rows"])
+        run("quarter-admit")
+        status, extracted, _ = run("xbrl")
+        status, quarter, summary = run("xbrl-quarter")
+        check("original annual, nine-month and fourth-quarter evidence",
+              status == 200 and quarter["data"]["instance_id"] == extracted["data"]["record_id"]
+              and quarter["data"]["implied"] == "304.50" and "DISCREPANCY" in summary
+              and "-0.02" in summary and summary.count("bytes [") >= 3)
+        page.locator("#analysis-summary").screenshot(path=str(args.evidence_dir / "implied-quarter.png"))
+        status, replayed, _ = run("record-replay")
+        check("quarter amounts replay from declarations", status == 200 and replayed["data"] == {
+            **quarter["data"], "title": "Saved financial research record replay",
+            "replay_state": "REPRODUCED_FROM_PINNED_INPUTS"})
         for theme in ("dark", "light"):
             page.evaluate("theme=>document.documentElement.dataset.theme=theme", arg=theme)
             if args.axe:

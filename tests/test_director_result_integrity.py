@@ -135,3 +135,34 @@ def test_seed_scope_never_accepts_trade_authority_or_relabeling(tmp_path):
                        {"classification": "REAL"}, {"hypothesis_id": "wrong"}, {"economic_claim": "PROFIT"}):
             assert not director.admit_result(ledger, job["job_id"], {**report, **change}, digest=digest)
         assert not director.admit_result(ledger, "unregistered", report, digest=digest)
+
+
+def test_rehashed_historical_scores_must_replay_from_each_local_source():
+    for template in investigations():
+        key, report = scheduler.RUNNERS[template.runner]()
+        source = director.dataset_readiness(template.dataset_id)
+        assert director._verified_report(template, source, key, json.loads(json.dumps(report)))
+        report["metrics"]["hits" if template.runner == "treasury_reversal" else "model_mean_score"] = 99
+        del report["result_hash"]
+        separators = None if template.runner == "treasury_reversal" else (",", ":")
+        report["result_hash"] = hashlib.sha256(json.dumps(report, sort_keys=True, separators=separators).encode()).hexdigest()
+        with patch.dict(scheduler.RUNNERS, {template.runner: lambda pair=(key, report): pair}):
+            assert not director._verified_report(template, source, key, report), template.runner
+
+
+def test_provenance_rewrite_or_source_loss_cannot_replace_observed_result(tmp_path):
+    from gig.research_org.backlog import CANDIDATE
+
+    ledger = ResearchLedger(tmp_path)
+    key, report = scheduler.RUNNERS["treasury_yield"]()
+    report["hits"] -= 1
+    assert not director.admit_result(ledger, CANDIDATE["job_id"], report, digest=key)
+    template = next(t for t in investigations() if t.runner == "wti_direction")
+    key, report = scheduler.RUNNERS[template.runner]()
+    source = director.dataset_readiness(template.dataset_id)
+    with patch("gig.research_org.energy_experiment.run_energy_direction", side_effect=OSError):
+        assert not director._verified_report(template, source, key, report)
+    report["dataset"]["publication_time"] = "2023-01-01"
+    del report["result_hash"]
+    report["result_hash"] = director._report_hash(report)
+    assert not director._verified_report(template, source, key, report)

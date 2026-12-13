@@ -51,3 +51,53 @@ class PathCostTests(unittest.TestCase):
         self.outcome["rows"][1]["instrument_id"] = "LONG"
         with self.assertRaisesRegex(ValueError, "position"):
             path_costs(self.book, self.outcome, [0])
+
+
+class HoldingCostTests(unittest.TestCase):
+    def setUp(self):
+        self.policy = {"annual_long_funding_bps": 365, "annual_short_borrow_bps": 1095}
+        self.book = {"size_id": "s", "dataset_id": "d", "rows": [
+            {"instrument_id": x, "side": side, "quantity": "100", "reference_price": "100"}
+            for x, side in [("a", "buy"), ("b", "sell")]]}
+        self.report = {"size_id": "s", "dataset_id": "d", "mark_method": "FROZEN_RAW_ENTRY_V2",
+                       "decision_as_of": "2024-02-28T12:00:00Z", "as_of": "2024-03-03T12:00:00Z",
+                       "return_basis": "SIGNED_FIXED_UNITS_FROM_ENTRY_CLOSE_EXCLUDING_COSTS",
+                       "rows": [{"instrument_id": x, "side": side, "entry_mark": "100", "outcome": "HORIZON",
+                                 "exit_mark": mark, "path_return": .01, "last_observed_at": end}
+                                for x, side, mark, end in [("a", "buy", "101", "2024-03-01T12:00:00Z"),
+                                                           ("b", "sell", "99", "2024-03-02T00:00:00Z")]]}
+
+    def costs(self):
+        return path_costs(self.book, self.report, [0, 10], carry=self.policy)
+
+    def test_asymmetric_holding_periods_leap_day_and_cost_break_even(self):
+        with localcontext() as ctx:
+            ctx.prec = 3
+            result = self.costs()
+        # $10k long costs $1/day over two days. $10k short costs $3/day over 2.5 days.
+        self.assertEqual(Decimal(result["carry"]["long_funding"]), 2)
+        self.assertEqual(Decimal(result["carry"]["short_borrow"]), Decimal("7.5"))
+        self.assertEqual(Decimal(result["gross_change"]), 200)
+        self.assertEqual(Decimal(result["scenarios"][1]["net_change"]), Decimal("150.5"))
+        self.assertEqual(Decimal(result["break_even_one_way_bps"]), Decimal("47.625"))
+        self.assertFalse(result["executed_costs_observed"])
+
+    def test_partial_paths_and_invalid_clocks(self):
+        for end in ("2024-02-28T12:00:00Z", "2024-03-03T12:00:00.000000001Z"):
+            self.report["rows"][0]["last_observed_at"] = end
+            with self.assertRaises(ValueError):
+                self.costs()
+        self.report["rows"][0]["outcome"] = "PARTIAL_PATH"
+        self.assertEqual(self.costs()["state"], "PARTIAL")
+        self.assertEqual(Decimal(self.costs()["carry"]["total"]), Decimal("7.5"))
+        self.report["rows"][1]["outcome"] = "NO_FORWARD_PATH"
+        self.assertIsNone(self.costs()["carry"]["total"])
+        self.assertIsNone(self.costs()["scenarios"][0]["net_change"])
+
+    def test_scenario_requires_explicit_bounded_assumptions_and_raw_marks(self):
+        for bad in [{}, {**self.policy, "annual_short_borrow_bps": True}, {**self.policy, "annual_long_funding_bps": -1}]:
+            with self.assertRaises(ValueError):
+                path_costs(self.book, self.report, [0], carry=bad)
+        self.report["mark_method"] = "CHAINED_ADJUSTED_RETURNS_V2"
+        with self.assertRaises(ValueError):
+            self.costs()

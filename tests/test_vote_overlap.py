@@ -184,6 +184,12 @@ def test_three_fitted_cpu_models_replay_over_five_authored_names(tmp_path):
     assert gate["state"] == "ABSTAIN" and gate["max_matched_gross_usd"] == 2355
     assert not limited["trading_approved"] and not limited["rows"]
     assert SignalWorkspace(root).replay({"signal_id": limited["signal_id"]}).to_dict()["data"] == limited
+    paired = SignalWorkspace(root).run({**request, "model_budget": {
+        **stable["request"]["model_budget"], "paired_blocks_bps": 9000}}).to_dict()["data"]
+    review = paired["model_budget"]["heldout"]["paired_blocks"]
+    assert review["pairs"] == 64 and review["failed_pairs"] > 0
+    assert paired["rows"] == [] and not paired["trading_approved"]
+    assert SignalWorkspace(root).replay({"signal_id": paired["signal_id"]}).to_dict()["data"] == paired
     for ceiling in (True, 0.5, 10000):
         bad = {"min_dates": 10, "max_mean_absolute_rank_bps": ceiling}
         with pytest.raises(ValueError):

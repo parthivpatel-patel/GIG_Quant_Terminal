@@ -14,7 +14,7 @@ from scipy.stats import t as student_t
 from gig.artifacts import write_immutable
 from gig.research.ensemble_validation import carry_policy, heldout_votes
 from gig.research.entry_capacity import capacity_policy, entry_challenge
-from gig.research.factor_screen import FACTOR_SCHEMA, score_factor_dataset
+from gig.research.factor_screen import FACTOR_SCHEMA, FactorWindowUnavailable, score_factor_dataset
 from gig.research.ic import information_ratio, newey_west_tstat
 from gig.research.model_pipeline import integer, sha256
 from gig.research.path_costs import cost_grid
@@ -347,14 +347,14 @@ def score_runs(runs, dataset, request):
         if trial_report is not None:
             report["multiple_testing"] = trial_report
         if "validation_dates" in budget:
-            prior_policy = {key: value for key, value in budget.items() if key not in {"validation_dates", "one_way_cost_bps", "omit_dates", "entry_capacity", "carry"}}
+            prior_policy = {key: value for key, value in budget.items() if key not in {"validation_dates", "one_way_cost_bps", "omit_dates", "entry_capacity", "carry", "paired_blocks_bps"}}
 
             def freeze(stamp):
                 return score_runs(runs, dataset, {**request, "model_budget": prior_policy, "now": stamp})
 
             validation = heldout_votes(runs, labels, cutoff, budget["validation_dates"], freeze,
                                        round_trip_bps=budget.get("one_way_cost_bps"), omit_dates=budget.get("omit_dates"),
-                                       carry=budget.get("carry"))
+                                       carry=budget.get("carry"), paired_blocks_bps=budget.get("paired_blocks_bps"))
             if "entry_capacity" in budget:
                 capacity = entry_challenge(dataset, validation, budget["entry_capacity"])
                 validation["entry_capacity"] = capacity
@@ -487,7 +487,7 @@ class SignalWorkspace:
             "min_ic_observations": integer(fields.get("min_ic_observations", 5), 2, 200, "min_ic_observations")}
         if "model_budget" in fields:
             keys = {"min_active_models", "max_model_weight_bps"}
-            policy = _fields(fields["model_budget"], keys | {"multiple_testing", "overlap", "validation_dates", "one_way_cost_bps", "omit_dates", "entry_capacity", "carry"}, keys)
+            policy = _fields(fields["model_budget"], keys | {"multiple_testing", "overlap", "validation_dates", "one_way_cost_bps", "omit_dates", "entry_capacity", "carry", "paired_blocks_bps"}, keys)
             request["model_budget"] = {
                 "min_active_models": integer(policy["min_active_models"], 2, 8, "min_active_models"),
                 "max_model_weight_bps": integer(policy["max_model_weight_bps"], 1250, 10000, "max_model_weight_bps"),
@@ -499,6 +499,11 @@ class SignalWorkspace:
                 if "validation_dates" not in policy or grid[-1] == 0:
                     raise ValueError("cost sensitivity requires validation_dates and a positive stress")
                 request["model_budget"]["one_way_cost_bps"] = grid
+            if "paired_blocks_bps" in policy:
+                if "one_way_cost_bps" not in policy:
+                    raise ValueError("paired block sensitivity requires cost scenarios and validation dates")
+                request["model_budget"]["paired_blocks_bps"] = integer(
+                    policy["paired_blocks_bps"], 5000, 10000, "paired_blocks_bps")
             if "carry" in policy:
                 if "one_way_cost_bps" not in policy:
                     raise ValueError("carry requires cost scenarios and validation dates")
@@ -550,6 +555,14 @@ class SignalWorkspace:
         fields = _fields(payload, {"dataset_id", "now", "mode", "momentum_lookback", "reversion_lookback",
                                    "momentum_weight", "reversion_weight"},
                          {"dataset_id", "now"})
+        for key in ("momentum_weight", "reversion_weight"):
+            if key in fields:
+                try:
+                    valid = type(fields[key]) in (int, float, str) and 0 <= float(fields[key]) <= 1
+                except (ValueError, OverflowError):
+                    valid = False
+                if not valid:
+                    raise ValueError("finite factor weights in [0, 1] required")
         mode = fields.get("mode", "blend")
         if mode not in {"momentum", "mean_reversion", "blend", "market_neutral_momentum"}:
             raise ValueError("mode must be momentum, mean_reversion, blend, or market_neutral_momentum")
@@ -568,7 +581,13 @@ class SignalWorkspace:
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-signals",
                                   classification="UNAVAILABLE", scope="workspace.research-signals",
                                   error=public_error("DATA_UNAVAILABLE"))
-        return self._persist(score_factor_dataset(dataset, request))
+        try:
+            score = score_factor_dataset(dataset, request)
+        except FactorWindowUnavailable:
+            return Contract.admit(State.UNKNOWN, None, source="persisted-research-signals", classification="UNKNOWN",
+                                  scope="workspace.research-signals", as_of=request["now"],
+                                  evidence_state="UNAVAILABLE_TRAILING_FACTOR_WINDOW")
+        return self._persist(score)
 
     def run_from_pairs(self, payload: dict[str, Any]) -> Contract:
         """Project saved pair-target weights into unapproved research scores."""
@@ -597,19 +616,19 @@ class SignalWorkspace:
             row = connection.execute("SELECT as_of FROM signals WHERE identity=?", (identity,)).fetchone()
         if row is None or row[0] != document["as_of"]:
             raise ValueError("signal index differs from preserved artifact")
-        dataset = PersistedDatasetWorkspace(self.base_dir).load(document["dataset_id"])
         if schema == FACTOR_SCHEMA:
-            if score_factor_dataset(dataset, document["request"]) != body:
+            dataset = PersistedDatasetWorkspace(self.base_dir).load(document["request"]["dataset_id"])
+            if _hash(score_factor_dataset(dataset, document["request"])) != identity:
                 raise ValueError("signal evidence differs from deterministic replay")
             return document
         if schema == PAIRS_SCHEMA:
             from gig.service.pairs_workspace import PairsResearchWorkspace
             pair_run = PairsResearchWorkspace(self.base_dir).load(document["request"]["pair_run_id"])
-            if score_pair_run(pair_run, document["request"]) != body:
+            if _hash(score_pair_run(pair_run, document["request"])) != identity:
                 raise ValueError("signal evidence differs from deterministic replay")
             return document
-        runs = [PersistedResearchWorkspace(self.base_dir).load(i) for i in document["run_ids"]]
-        if score_runs(runs, dataset, document["request"]) != body:
+        request, runs, dataset = self.resolve_ensemble(document["request"])
+        if _hash(score_runs(runs, dataset, request)) != identity:
             raise ValueError("signal evidence differs from deterministic replay")
         return document
 

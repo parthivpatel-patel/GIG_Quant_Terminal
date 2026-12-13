@@ -17,6 +17,8 @@ from gig.service.serialization import public_error
 from gig.service.workspace import TerminalWorkspace, _fields
 
 RESEARCH = {
+    "xbrl-quarter-check": ({"instance_id", "prior_id", "cumulative_id", "concept", "unit", "as_of"}, set(),
+                           "Implied quarter and separately declared monetary flow"),
     "xbrl-balance-bridge": ({"instance_id", "duration_id", "balance", "movements", "unit", "as_of"}, set(),
                             "Opening and closing XBRL declarations with signed movements"),
     "xbrl-period-change": ({"base_record_id", "comparison_record_id", "base_context_id", "comparison_context_id", "as_of"}, {"ratio"}, "Adjacent-period XBRL declaration changes"),
@@ -155,6 +157,11 @@ class FinancialIntelligenceWorkspace:
                 from gig.financial_intelligence.xbrl import instance
 
                 data = instance(self.corpus, payload["document_id"])
+            elif operation == "xbrl-quarter-check":
+                from gig.financial_intelligence.xbrl import quarter_check
+
+                data = quarter_check(self.corpus, payload["instance_id"], payload["prior_id"], payload["cumulative_id"],
+                                     payload["concept"], payload["unit"], payload["as_of"])
             elif operation == "xbrl-balance-bridge":
                 from gig.financial_intelligence.xbrl import balance_bridge
 
