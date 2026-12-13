@@ -16,7 +16,12 @@ FACTOR_SCHEMA = "cs-factor-rank-v1"
 PREDICTION_KIND = "CROSS_SECTIONAL_FACTOR_CENTERED_RANK_SCORE"
 
 
-def return_panel(panel_rows: list[dict[str, Any]], *, now: str) -> pd.DataFrame:
+class FactorWindowUnavailable(ValueError):
+    """A later or incomplete window cannot support an earlier ranking."""
+
+
+def return_panel(panel_rows: list[dict[str, Any]], *, now: str, required: int = 1,
+                 expected: int | None = None, missing: int = 0) -> pd.DataFrame:
     """Pivot finite ``return_1`` observations with timestamps at or before ``now``."""
     if not isinstance(panel_rows, list) or not panel_rows:
         raise ValueError("panel_rows must be a non-empty list")
@@ -27,12 +32,31 @@ def return_panel(panel_rows: list[dict[str, Any]], *, now: str) -> pd.DataFrame:
     frame = frame.copy()
     frame["timestamp"] = pd.to_datetime(frame["timestamp"], utc=True)
     frame = frame.loc[frame["timestamp"] <= cutoff]
+    if frame.empty or frame.duplicated(["timestamp", "instrument_id"]).any():
+        raise FactorWindowUnavailable("missing or ambiguous cross-section")
+    if not {"available_at", "event_timestamp", "universe_sha256"}.issubset(frame.columns):
+        raise FactorWindowUnavailable("missing factor observation provenance")
+    # The panel stores the universe digest for every admitted name and the
+    # dataset stores the count of absent member-bars. Reconcile that count by
+    # vintage so even a member absent at *every* decision cannot disappear.
+    members: dict[str, set[str]] = {}
+    vintages: dict[pd.Timestamp, str] = {}
+    for row in frame.to_dict("records"):
+        vintage = row["universe_sha256"]
+        if not vintage or vintages.setdefault(row["timestamp"], vintage) != vintage:
+            raise FactorWindowUnavailable("inconsistent decision membership")
+        members.setdefault(vintage, set()).add(row["instrument_id"])
+        if not aware_timestamp(row["event_timestamp"]) <= aware_timestamp(row["available_at"]) <= row["timestamp"]:
+            raise FactorWindowUnavailable("factor observation was unknown at the decision")
+    if sum(len(members[k]) for k in vintages.values()) - len(frame) != missing:
+        raise FactorWindowUnavailable("member gaps cannot be located in the saved panel")
+    # Keep missing cells until the exact trailing window has been checked.
+    # Dropping them first silently promotes older returns into the signal.
     frame["return_1"] = pd.to_numeric(frame["return_1"], errors="coerce")
-    frame = frame.dropna(subset=["return_1"])
-    if frame.empty:
-        raise ValueError("no finite return_1 observations at or before now")
-    panel = frame.pivot_table(index="timestamp", columns="instrument_id",
-                              values="return_1", aggfunc="last").sort_index()
+    panel = frame.pivot(index="timestamp", columns="instrument_id", values="return_1").sort_index()
+    if ((expected is not None and len(panel) != expected) or len(panel) < required
+            or not np.isfinite(panel.tail(required).to_numpy(dtype=float)).all()):
+        raise FactorWindowUnavailable("the required trailing return grid is incomplete")
     panel = panel.dropna(how="any")
     if panel.shape[0] < 5 or panel.shape[1] < 2:
         raise ValueError("aligned return panel is too short or too narrow")
@@ -105,7 +129,15 @@ def centered_rank_rows(scores: pd.Series, *, decision: str) -> list[dict[str, An
 def score_factor_dataset(dataset: dict[str, Any], request: dict[str, Any]) -> dict[str, Any]:
     """Build a SignalWorkspace-compatible body from a saved dataset return panel."""
     now = aware_timestamp(request["now"]).isoformat()
-    panel = return_panel(dataset["panel_rows"], now=now)
+    if dataset["dataset_id"] != request["dataset_id"] or aware_timestamp(dataset["as_of"]) > aware_timestamp(now):
+        raise FactorWindowUnavailable("factor dataset unavailable at the requested clock")
+    mode = request["mode"]
+    required = max(request["momentum_lookback"] if mode != "mean_reversion" else 0,
+                   request["reversion_lookback"] if mode in ("blend", "mean_reversion") else 0)
+    diagnostics = dataset["diagnostics"]
+    expected = diagnostics["event_grid_observations"] - diagnostics["decision_after_research_cutoff"]
+    panel = return_panel(dataset["panel_rows"], now=now, required=required, expected=expected,
+                         missing=diagnostics["missing_or_late_current_bars"])
     scores = cross_section_factor(
         panel,
         mode=request["mode"],

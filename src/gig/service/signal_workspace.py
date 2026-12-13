@@ -14,7 +14,7 @@ from scipy.stats import t as student_t
 from gig.artifacts import write_immutable
 from gig.research.ensemble_validation import carry_policy, heldout_votes
 from gig.research.entry_capacity import capacity_policy, entry_challenge
-from gig.research.factor_screen import FACTOR_SCHEMA, score_factor_dataset
+from gig.research.factor_screen import FACTOR_SCHEMA, FactorWindowUnavailable, score_factor_dataset
 from gig.research.ic import information_ratio, newey_west_tstat
 from gig.research.model_pipeline import integer, sha256
 from gig.research.path_costs import cost_grid
@@ -555,6 +555,14 @@ class SignalWorkspace:
         fields = _fields(payload, {"dataset_id", "now", "mode", "momentum_lookback", "reversion_lookback",
                                    "momentum_weight", "reversion_weight"},
                          {"dataset_id", "now"})
+        for key in ("momentum_weight", "reversion_weight"):
+            if key in fields:
+                try:
+                    valid = type(fields[key]) in (int, float, str) and 0 <= float(fields[key]) <= 1
+                except (ValueError, OverflowError):
+                    valid = False
+                if not valid:
+                    raise ValueError("finite factor weights in [0, 1] required")
         mode = fields.get("mode", "blend")
         if mode not in {"momentum", "mean_reversion", "blend", "market_neutral_momentum"}:
             raise ValueError("mode must be momentum, mean_reversion, blend, or market_neutral_momentum")
@@ -573,7 +581,13 @@ class SignalWorkspace:
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-signals",
                                   classification="UNAVAILABLE", scope="workspace.research-signals",
                                   error=public_error("DATA_UNAVAILABLE"))
-        return self._persist(score_factor_dataset(dataset, request))
+        try:
+            score = score_factor_dataset(dataset, request)
+        except FactorWindowUnavailable:
+            return Contract.admit(State.UNKNOWN, None, source="persisted-research-signals", classification="UNKNOWN",
+                                  scope="workspace.research-signals", as_of=request["now"],
+                                  evidence_state="UNAVAILABLE_TRAILING_FACTOR_WINDOW")
+        return self._persist(score)
 
     def run_from_pairs(self, payload: dict[str, Any]) -> Contract:
         """Project saved pair-target weights into unapproved research scores."""
