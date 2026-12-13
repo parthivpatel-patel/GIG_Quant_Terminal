@@ -68,11 +68,11 @@ def main():
                     ready = "!document.getElementById('refresh').disabled"
                     page.wait_for_function(ready)
 
-                    def action(kind, endpoint=None, *, expect="AVAILABLE", change=None):
+                    def action(kind, endpoint=None, *, expect="AVAILABLE", change=None, explicit=False):
                         endpoint = endpoint or kind
                         page.locator("#analytics-kind").select_option("workspace-" + kind)
                         if change:
-                            payload = json.loads(page.locator("#analytics-input").input_value())
+                            payload = {} if explicit else json.loads(page.locator("#analytics-input").input_value())
                             payload.update(change)
                             page.locator("#analytics-input").fill(json.dumps(payload))
                         with page.expect_response(lambda r: r.url.endswith("/api/v1/workspace/" + endpoint)) as exchange:
@@ -128,6 +128,29 @@ def main():
                           and halt["preparation_stop"]["prepared_orders"] == halt["committed_ticks"] == 0
                           and "FILL VOL BREACH" in page.locator("#analysis-summary").inner_text())
                     page.locator("#analysis-summary").screenshot(path=str(output / "rounded-stop.png"))
+                    assessed = action("allocate-screen", "research-allocate", change={
+                        "now": dataset["data"]["as_of"], "screen_id": halt["preparation_stop"]["screen_id"],
+                        "size_id": halt["preparation_stop"]["size_id"], "annualization": 252,
+                        "gross_leverage": .01, "max_name_weight": .005})["data"]
+                    volume = assessed["risk"]["trade_capacity"]
+                    check("preparation-free allocation measures changes against stressed bar volume",
+                          volume["within_limit"] and len(volume["rows"]) == 2
+                          and "Executable liquidity unknown" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "stressed-capacity.png"))
+                    capacity_plan = action("research-schedule", "research-strategy", change={
+                        "now": dataset["data"]["as_of"], "min_ic_ir": None, "min_ic_half_life_steps": None,
+                        "max_ticks": 1, "min_obs": 20, "max_ex_ante_vol": 1, "cost_rebalance": False,
+                        "factor_rebalance": False, "materialize_rebalance": False,
+                        "request": {**rounded["request"], "trade_capacity": {
+                            "bars": 10, "participation_bps": 1, "volume_retained_bps": 100}}})["data"]
+                    denied = action("research-schedule-tick", "research-strategy", expect="UNKNOWN", change={
+                        "now": dataset["data"]["as_of"], "schedule_id": capacity_plan["schedule_id"]})
+                    stopped = action("schedule-recovery", "research-strategy", change={
+                        "schedule_id": capacity_plan["schedule_id"]})["data"]
+                    check("failed capacity budget halts the schedule before intent creation",
+                          denied["provenance"]["evidence_state"] == "TRADE_CAPACITY_BREACH"
+                          and stopped["preparation_stop"]["prepared_orders"] == 0
+                          and "TRADE CAPACITY BREACH" in page.locator("#analysis-summary").inner_text())
                     # A separate explicit single-stock simulated account matches the
                     # authored options spot and observation clock exactly. The
                     # hypothetical options positions remain unfinanced.
@@ -177,6 +200,11 @@ def main():
                           basket["basis_structures_id"] == spreads["data"]["structures_id"] and
                           basket["basket"]["selection"] == "ABSTAIN" and basket["basket"]["grid_size"] == 5 and
                           "Worst sampled P&L" in page.locator("#analysis-summary").inner_text())
+                    marks = basket["basket"]["pre_expiry"]
+                    check("elapsed time and independent IV marks remain visible when flat",
+                          marks["days"] == 5 and float(marks["minimum_sampled_pnl_usd"]) == 0
+                          and len(marks["per_unit"][0]["scenarios"]) == 3
+                          and "Pre-expiry loss limit" in page.locator("#analysis-summary").inner_text())
                     stress = basket["basket"]["expiry_stress"]
                     check("all-price expiry floor remains zero for a flat allocation",
                           float(stress["minimum_pnl_usd"]) == 0 and stress["loss_limit_usd"] == "250"
@@ -289,6 +317,10 @@ def main():
                     check("round-trip stress has no fabricated returns when held-out breadth is missing",
                           comparison["round_trips"]["state"] == "UNKNOWN" and not comparison["round_trips"]["scenarios"]
                           and "Round-trip stress" in page.locator("#analysis-summary").inner_text())
+                    check("no inferred funding charge or borrow availability on missing returns",
+                          comparison["round_trips"]["carry"]["mean_charge_per_gross"] is None
+                          and "Mean carry per gross" in page.locator("#analysis-summary").inner_text()
+                          and "no locate evidence" in page.locator("#analysis-summary").inner_text())
                     check("missing matched entries cannot support a capacity claim",
                           comparison["entry_capacity"]["state"] == "UNKNOWN"
                           and comparison["entry_capacity"]["max_matched_gross_usd"] is None
@@ -415,6 +447,41 @@ def main():
                           and stopped["preparation_stop"]["prepared_orders"] == stopped["committed_ticks"] == 0
                           and "Stopped before preparation" in page.locator("#analysis-summary").inner_text())
                     page.locator("#analysis-summary").screenshot(path=str(output / "preparation-stop.png"))
+                    prior = action("size-replay", "research-strategy", change={"size_id": outcome["size_id"]})["data"]
+                    sizing = dict(operation="size", now=decision, screen_id=prior["screen_id"],
+                                  portfolio_notional="100000", max_name_notional="1000", lot_size=1,
+                                  previous_size_id=prior["size_id"])
+                    conflict = action("research-size", "research-strategy", expect="UNAVAILABLE", explicit=True,
+                                      change={**sizing, "max_size_turnover": ".0001"})
+                    summary = page.locator("#analysis-summary")
+                    check("blocked turnover clears prior targets", conflict["provenance"]["evidence_state"] ==
+                          "TURNOVER_CONSTRAINT_CONFLICT" and "Target book blocked" in summary.inner_text()
+                          and "Gross target" not in summary.inner_text())
+                    lower = action("research-size", "research-strategy", explicit=True, change=sizing)["data"]
+                    proposal = action("research-cost-rebalance", "research-strategy", explicit=True, change={
+                        "operation": "cost-rebalance", "size_id": lower["size_id"], "now": decision,
+                        "previous_size_id": prior["size_id"], "adv_lookback_bars": 10,
+                        "mode": "SKIP_BELOW_COST", "min_trade_notional": "1000000"})["data"]
+                    rejected = action("size-from-rebalance", "research-strategy", expect="UNAVAILABLE", explicit=True,
+                                      change={"operation": "size-from-rebalance", "now": decision,
+                                              "rebalance_id": proposal["rebalance_id"]})
+                    check("cost skip cannot reinstate a larger prior book",
+                          rejected["provenance"]["evidence_state"] == "REBALANCE_SOURCE_CONFLICT"
+                          and "No new size was saved" in summary.inner_text())
+                    raised = action("research-size", "research-strategy", explicit=True, change={
+                        **sizing, "max_name_notional": "8000", "max_size_turnover": ".001",
+                        "previous_size_id": lower["size_id"]})["data"]
+                    check("budgeted increase replays with screened lot counts",
+                          action("size-replay", "research-strategy")["data"]["size_id"] == raised["size_id"]
+                          and "Additions limited" in summary.inner_text() and "units at" in summary.inner_text())
+                    summary.screenshot(path=str(output / "turnover-priority.png"))
+                    costs = action("research-estimate-cost", "research-strategy", explicit=True, change={
+                        "operation": "estimate-cost", "size_id": raised["size_id"], "now": decision,
+                        "previous_size_id": lower["size_id"], "adv_lookback_bars": 10})["data"]
+                    check("modeled costs identify a fixed volume window without promising capacity",
+                          costs["rows"][0]["volume_window"]["bars_sha256"][:12] in summary.inner_text()
+                          and "Execution capacity unknown" in summary.inner_text())
+                    summary.screenshot(path=str(output / "volume-window.png"))
                     check("no JavaScript exceptions", not errors, errors)
                     browser.close()
             except Exception as exc:

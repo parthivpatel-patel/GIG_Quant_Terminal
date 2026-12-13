@@ -181,3 +181,15 @@ def test_cycle_rejects_ignored_or_conflicting_risk_policy_before_discovery(tmp_p
     assert denied["state"] == "UNAVAILABLE"
     allowed = workspace.factor_rebalance({**rebalance, "max_systematic_share": "1"}).to_dict()
     assert allowed["data"]["request"]["annualization"] == 63
+
+
+def test_disabled_cost_estimate_retains_validated_template_window(tmp_path, ensemble):
+    _, payload = ensemble
+    ws = ResearchStrategyWorkspace(tmp_path)
+    request = dict(payload["request"], estimate_cost=False, adv_lookback_bars=20)
+    plan = ws.schedule({**payload, "request": request}).to_dict()["data"]
+    assert plan["request"]["adv_lookback_bars"] == 20
+    tick = ws.tick_schedule({"schedule_id": plan["schedule_id"], "now": payload["now"]}).to_dict()
+    assert tick["state"] == "AVAILABLE"
+    with pytest.raises(ValueError, match="adv_lookback_bars"):
+        ws.schedule({**payload, "request": {**request, "adv_lookback_bars": 20.5}})

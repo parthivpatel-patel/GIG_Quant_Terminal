@@ -21,12 +21,16 @@ import pandas as pd
 from gig.artifacts import write_immutable
 from gig.checks import integer, number
 from gig.data.validated import PointInTimeStore
+from gig.portfolio.turnover import POLICY as TURNOVER_POLICY
+from gig.portfolio.turnover import REBALANCE_POLICY, allocation_eligible, constrain_targets
+from gig.research.entry_capacity import VolumeWindow, conservative_amount
 from gig.research.exit_paths import close_path
 from gig.research.matched_costs import compare_paths
 from gig.research.model_pipeline import sha256
 from gig.research.path_costs import cost_grid, path_costs
 from gig.risk.analytics import portfolio_risk
 from gig.risk.partial_fills import fill_policy, inherit_fill_policy
+from gig.risk.trade_capacity import capacity_limits
 from gig.service.allocation_workspace import ResearchAllocationWorkspace
 from gig.service.contracts import Contract, State
 from gig.service.dataset_workspace import PersistedDatasetWorkspace
@@ -73,7 +77,44 @@ def _positive(value: Any, name: str) -> Decimal:
     return number
 
 
+def _liquidity_stop(missing: bool) -> Contract:
+    return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
+                          classification="UNAVAILABLE", scope="workspace.research-strategy",
+                          evidence_state="INCOMPLETE_VOLUME_WINDOW" if missing else "ZERO_WINDOW_VOLUME",
+                          error=public_error("DATA_UNAVAILABLE"))
+
+
+def _whole_lot(value: Any) -> int:
+    # Allocation forms also submit integral USD equity lots as ASCII text.
+    if isinstance(value, str) and len(value) <= 19 and value.isascii() and value.isdecimal():
+        value = int(value)
+    return integer(value, "lot_size", 1, 2**63 - 1)
+
+
+def _sizing_controls(fields: dict, *, cycle: bool = False) -> None:
+    """Validate before discovery, journal writes or schedule registration."""
+    if "lot_size" in fields:
+        _whole_lot(fields["lot_size"])
+    if "max_age_seconds" in fields:
+        integer(fields["max_age_seconds"], "max_age_seconds", 0, 366 * 86400)
+    if "regime_short_bars" in fields or "regime_long_bars" in fields:
+        short = integer(fields.get("regime_short_bars"), "regime_short_bars", 5, 251)
+        integer(fields.get("regime_long_bars"), "regime_long_bars", short + 1, 252)
+    if "adv_lookback_bars" in fields:
+        integer(fields["adv_lookback_bars"], "adv_lookback_bars", 5, 252)
+        # A cycle template can retain a validated cost window while estimation is off.
+        if "max_adv_participation" not in fields and not cycle:
+            raise ValueError("adv_lookback_bars requires participation or cost estimation")
+    if "max_adv_participation" in fields:
+        if "adv_lookback_bars" not in fields:
+            raise ValueError("max_adv_participation requires adv_lookback_bars")
+        if _positive(fields["max_adv_participation"], "max_adv_participation") > 1:
+            raise ValueError("max_adv_participation must lie in (0, 1]")
+
+
 def _cycle_factor_policy(fields: dict) -> bool:
+    if "trade_capacity" in fields:
+        capacity_limits(fields["trade_capacity"])
     if "fill_risk" in fields:
         fill_policy(fields["fill_risk"])
     rebalance = fields.get("factor_rebalance", False)
@@ -165,7 +206,7 @@ class ResearchStrategyWorkspace:
         )
 
     def run(self, payload: dict[str, Any]) -> Contract:
-        allowed = {"fill_risk", "screen_id", "size_id", "rebalance_id", "factor_rebalance_id", "now", "initial_cash", "n_long", "n_short", "gross_leverage",
+        allowed = {"trade_capacity", "fill_risk", "screen_id", "size_id", "rebalance_id", "factor_rebalance_id", "now", "initial_cash", "n_long", "n_short", "gross_leverage",
                    "max_name_weight", "lot_size", "max_age_seconds", "annualization", "metadata",
                    "limits", "commission_bps", "slippage_bps", "price_tick", "max_turnover",
                    "max_transaction_cost", "fill"}
@@ -263,6 +304,8 @@ class ResearchStrategyWorkspace:
                 "No trading approval or funded certification is established.",
             ],
         }
+        if "trade_capacity" in plan["risk"]:
+            body["trade_capacity"] = plan["risk"]["trade_capacity"]
         if "partial_fills" in plan["risk"]:
             body["partial_fills"] = plan["risk"]["partial_fills"]
         identity = _hash(body)
@@ -341,7 +384,7 @@ class ResearchStrategyWorkspace:
         (including ``market_neutral_momentum``), or a ``pair_run_id``. Broker
         connectivity stays disabled. The cycle never grants trading approval.
         """
-        allowed = {"fill_risk", "run_ids", "dataset_id", "pair_run_id", "model_budget", "mode", "momentum_lookback",
+        allowed = {"trade_capacity", "fill_risk", "run_ids", "dataset_id", "pair_run_id", "model_budget", "mode", "momentum_lookback",
                    "reversion_lookback", "momentum_weight", "reversion_weight", "now", "lookback",
                    "min_ic_observations", "ttl_seconds", "buy_threshold", "sell_threshold", "previous_screen_id",
                    "portfolio_notional", "max_name_notional", "vol_scale", "target_volatility",
@@ -360,6 +403,7 @@ class ResearchStrategyWorkspace:
                                             "initial_cash", "n_long", "n_short", "gross_leverage",
                                             "max_name_weight", "lot_size", "max_age_seconds",
                                             "annualization", "metadata", "limits"})
+        _sizing_controls(fields, cycle=True)
         do_factor_reb = _cycle_factor_policy(fields)
         watch_policy = fields.get("financial_watch_policy", "annotate")
         if watch_policy not in {"annotate", "gate-hold", "weight-adjust"}:
@@ -438,6 +482,7 @@ class ResearchStrategyWorkspace:
             return Contract.admit(sized["state"], sized.get("data"),
                                   source="persisted-research-strategy",
                                   classification=sized["provenance"]["classification"],
+                                  evidence_state=sized["provenance"]["evidence_state"],
                                   as_of=sized["provenance"].get("as_of"),
                                   scope="workspace.research-strategy",
                                   error=sized.get("error"),
@@ -555,7 +600,8 @@ class ResearchStrategyWorkspace:
                 simulate_payload["fill_risk"] = inherit_fill_policy(factor, fields.get("fill_risk"))
         simulated = self.run(simulate_payload).to_dict()
         denial = simulated["provenance"]["evidence_state"]
-        if isinstance(payload, _ScheduledRequest) and denial in {"FILL_VOL_BREACH", "FILL_RISK_UNKNOWN"}:
+        if isinstance(payload, _ScheduledRequest) and denial in {
+                "FILL_VOL_BREACH", "FILL_RISK_UNKNOWN", "TRADE_CAPACITY_UNKNOWN", "TRADE_CAPACITY_BREACH"}:
             policy = "FACTOR_BREACH" if denial == "FILL_VOL_BREACH" else None
             return self._stop_preparation(payload, screen, sized["data"], denial, policy)
         if simulated["state"] != State.AVAILABLE.value or not isinstance(simulated.get("data"), dict):
@@ -633,6 +679,8 @@ class ResearchStrategyWorkspace:
             }
         if isinstance(payload, _ScheduledRequest):
             body["schedule_dispatch"] = payload.evidence()
+        if "trade_capacity" in strategy:
+            body["trade_capacity"] = strategy["trade_capacity"]
         if "partial_fills" in strategy:
             body["partial_fills"] = strategy["partial_fills"]
         identity = _hash(body)
@@ -686,6 +734,7 @@ class ResearchStrategyWorkspace:
                    "document_id", "nlp_profile"}
         fields = _fields(payload, allowed, {"signal_ids", "now", "portfolio_notional",
                                             "max_name_notional", "lot_size"})
+        _sizing_controls(fields)
         monitor_payload = {key: fields[key] for key in fields
                            if key in {"signal_ids", "buy_threshold", "sell_threshold", "ttl_seconds", "now"}}
         monitored = self.screens.monitor(monitor_payload).to_dict()
@@ -732,6 +781,7 @@ class ResearchStrategyWorkspace:
             return Contract.admit(sized["state"], sized.get("data"),
                                   source="persisted-research-strategy",
                                   classification=sized["provenance"]["classification"],
+                                  evidence_state=sized["provenance"]["evidence_state"],
                                   as_of=sized["provenance"].get("as_of"),
                                   scope="workspace.research-strategy",
                                   error=sized.get("error"),
@@ -1175,6 +1225,7 @@ class ResearchStrategyWorkspace:
         request = fields["request"]
         if not isinstance(request, dict) or "now" in request:
             raise ValueError("schedule request must be an object without a now clock")
+        _sizing_controls(request, cycle=action == "cycle")
         if action == "cycle":
             _cycle_factor_policy(request)
         if "annualization" in request:
@@ -1821,6 +1872,7 @@ class ResearchStrategyWorkspace:
                     exposure_id = factor_rebalanced["data"].get("exposure_id")
         source_size_id = result.get("size_id")
         materialized_size_id = None
+        materialization: dict[str, Any] | None = None
         if plan.get("materialize_rebalance") and source_size_id:
             mat_payload: dict[str, Any] | None = None
             # Prefer factor shrink materialization when both proposals exist.
@@ -1836,6 +1888,10 @@ class ResearchStrategyWorkspace:
                 }
             if mat_payload is not None:
                 materialized = self.size_from_rebalance(mat_payload).to_dict()
+                materialization = {"state": materialized["state"],
+                                   "evidence_state": materialized["provenance"]["evidence_state"],
+                                   "proposal_id": next(v for k, v in mat_payload.items() if k != "now"),
+                                   "source_size_id": source_size_id}
                 if (materialized["state"] == State.AVAILABLE.value
                         and isinstance(materialized.get("data"), dict)):
                     materialized_size_id = materialized["data"]["size_id"]
@@ -1887,6 +1943,7 @@ class ResearchStrategyWorkspace:
             "watch_id": result.get("watch_id"),
             "screen_id": result.get("screen_id"),
             "size_id": tick_size_id,
+            "materialization": materialization,
             "source_size_id": source_size_id if materialized_size_id is not None else None,
             "previous_size_id": request.get("previous_size_id"),
             "cost_id": result.get("cost_id"),
@@ -2356,12 +2413,7 @@ class ResearchStrategyWorkspace:
                          {"screen_id", "now", "portfolio_notional", "max_name_notional", "lot_size"})
         if "vol_scale" in fields and "target_volatility" in fields:
             raise ValueError("provide vol_scale or target_volatility, not both")
-        if ("regime_short_bars" in fields) != ("regime_long_bars" in fields):
-            raise ValueError("regime_short_bars and regime_long_bars must be provided together")
-        if "max_adv_participation" in fields and "adv_lookback_bars" not in fields:
-            raise ValueError("max_adv_participation requires adv_lookback_bars")
-        if "adv_lookback_bars" in fields and "max_adv_participation" not in fields:
-            raise ValueError("adv_lookback_bars requires max_adv_participation")
+        _sizing_controls(fields)
         if "max_size_turnover" in fields and "previous_size_id" not in fields:
             raise ValueError("max_size_turnover requires previous_size_id")
         allocation_record = None
@@ -2428,12 +2480,8 @@ class ResearchStrategyWorkspace:
                                   evidence_state="SCREEN_NOT_ACTIONABLE", error=public_error("DATA_UNAVAILABLE"))
         portfolio = _positive(fields["portfolio_notional"], "portfolio_notional")
         name_cap = _positive(fields["max_name_notional"], "max_name_notional")
-        lot = int(fields["lot_size"])
-        if lot < 1:
-            raise ValueError("lot_size must be a positive integer")
-        maximum = int(fields.get("max_age_seconds", 86_400))
-        if maximum < 0:
-            raise ValueError("max_age_seconds must be non-negative")
+        lot = _whole_lot(fields["lot_size"])
+        maximum = fields.get("max_age_seconds", 86_400)
         annualization = integer(fields.get("annualization", 252), "annualization", 1, 1000000)
         scale = Decimal("1")
         scale_source = "IDENTITY"
@@ -2546,8 +2594,6 @@ class ResearchStrategyWorkspace:
         if "regime_short_bars" in fields:
             short_bars = int(fields["regime_short_bars"])
             long_bars = int(fields["regime_long_bars"])
-            if not 5 <= short_bars < long_bars <= 252:
-                raise ValueError("regime windows must satisfy 5 <= short < long <= 252")
             assert complete is not None and weights is not None and risk_metrics is not None
             if len(complete) < long_bars:
                 return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
@@ -2652,41 +2698,15 @@ class ResearchStrategyWorkspace:
         adv_cap_applied = False
         if "max_adv_participation" in fields:
             participation = _positive(fields["max_adv_participation"], "max_adv_participation")
-            if participation > Decimal("1"):
-                raise ValueError("max_adv_participation must lie in (0, 1]")
-            lookback = int(fields["adv_lookback_bars"])
-            if not 5 <= lookback <= 252:
-                raise ValueError("adv_lookback_bars must lie between 5 and 252")
-            panel = pd.DataFrame(dataset["panel_rows"])
-            if not {"timestamp", "instrument_id", "close", "volume"}.issubset(panel.columns):
-                return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
-                                      classification="UNAVAILABLE", scope="workspace.research-strategy",
-                                      error=public_error("DATA_UNAVAILABLE"))
-            panel = panel.copy()
-            panel["timestamp"] = pd.to_datetime(panel["timestamp"], utc=True)
-            panel = panel.loc[panel["timestamp"] <= pd.Timestamp(at)]
-            panel["close"] = pd.to_numeric(panel["close"], errors="coerce")
-            panel["volume"] = pd.to_numeric(panel["volume"], errors="coerce")
-            panel = panel.dropna(subset=["close", "volume"])
-            panel = panel.loc[panel["volume"] > 0]
+            lookback = fields["adv_lookback_bars"]
+            volume_window = VolumeWindow(dataset, at, lookback)
             limited: list[dict[str, Any]] = []
             for row in sized:
-                symbol = row["instrument_id"]
-                history = panel.loc[panel["instrument_id"] == symbol].sort_values("timestamp")
-                if len(history) < lookback:
-                    return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
-                                          classification="UNAVAILABLE",
-                                          scope="workspace.research-strategy",
-                                          error=public_error("DATA_UNAVAILABLE"))
-                recent = history.tail(lookback)
-                dollar = (recent["close"] * recent["volume"]).astype(float)
-                adv = Decimal(str(float(dollar.mean())))
-                if adv <= 0:
-                    return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
-                                          classification="UNAVAILABLE",
-                                          scope="workspace.research-strategy",
-                                          error=public_error("DATA_UNAVAILABLE"))
-                cap = adv * participation
+                measured = volume_window.measure(row["instrument_id"])
+                if measured is None or measured[0] <= 0:
+                    return _liquidity_stop(measured is None)
+                adv, _, evidence = measured
+                cap = conservative_amount(Fraction(adv) * Fraction(participation))
                 notional = min(Decimal(row["target_notional"]), cap)
                 price = Decimal(row["reference_price"])
                 quantity = int(Fraction(notional) / Fraction(price) / Fraction(lot)) * lot
@@ -2697,6 +2717,7 @@ class ResearchStrategyWorkspace:
                     "target_notional": str(notional),
                     "quantity": str(quantity),
                     "adv_dollar": str(adv),
+                    "volume_window": evidence,
                     "adv_cap": str(cap),
                     "adv_capped": Decimal(row["target_notional"]) > cap,
                 }
@@ -2711,82 +2732,18 @@ class ResearchStrategyWorkspace:
         turnover_nav = None
         turnover_cap_applied = False
         if previous_size is not None:
-            prior = {
-                row["instrument_id"]: Decimal(row["target_notional"]) * (
-                    Decimal(1) if row["side"] == "buy" else Decimal(-1))
-                for row in previous_size["rows"]
-            }
-            current = {
-                row["instrument_id"]: Decimal(row["target_notional"]) * (
-                    Decimal(1) if row["side"] == "buy" else Decimal(-1))
-                for row in sized
-            }
-            names = set(prior) | set(current)
-            turnover = sum((abs(current.get(name, Decimal(0)) - prior.get(name, Decimal(0)))
-                            for name in names), Decimal(0)) / Decimal(2)
-            turnover_nav = turnover / portfolio
+            turnover_cap = None
             if "max_size_turnover" in fields:
                 turnover_cap = _positive(fields["max_size_turnover"], "max_size_turnover")
                 if turnover_cap > Decimal("8"):
                     raise ValueError("max_size_turnover must lie in (0, 8]")
-                if turnover_nav > turnover_cap and turnover > 0:
-                    # Blend toward the previous signed notionals so |Δ|/2 ≤ cap * NAV.
-                    # Solve: (1-a)*turnover_nav = turnover_cap  => a = 1 - cap/turnover_nav.
-                    blend = Decimal(1) - (turnover_cap / turnover_nav)
-                    blended: list[dict[str, Any]] = []
-                    for name in sorted(names):
-                        signed = ((Decimal(1) - blend) * current.get(name, Decimal(0))
-                                  + blend * prior.get(name, Decimal(0)))
-                        if signed == 0:
-                            continue
-                        notional = abs(signed)
-                        if name in marks:
-                            price = Decimal(marks[name]["price"])
-                            price_asof = marks[name]["as_of"]
-                        else:
-                            # Fall back to previous mark when a closed name lacks a current mark.
-                            prior_mark = next(row for row in previous_size["rows"]
-                                              if row["instrument_id"] == name)
-                            price = Decimal(prior_mark["reference_price"])
-                            price_asof = previous_size["as_of"]
-                        quantity = int(Fraction(notional) / Fraction(price) / Fraction(lot)) * lot
-                        if quantity <= 0:
-                            continue
-                        prior_row = next((row for row in sized if row["instrument_id"] == name), None)
-                        base = prior_row or {
-                            "instrument_id": name,
-                            "stance": "HOLD",
-                            "research_weight": 0.0,
-                            "uncapped_notional": str(notional),
-                            "capped": False,
-                            "reference_price": str(price),
-                            "price_asof": price_asof,
-                            "trading_approved": False,
-                        }
-                        blended.append({
-                            **base,
-                            "side": "buy" if signed > 0 else "sell",
-                            "target_notional": str(notional),
-                            "quantity": str(quantity),
-                            "turnover_blended": True,
-                        })
-                    sized = blended
-                    turnover_cap_applied = True
-                    if not sized:
-                        return Contract.admit(State.UNAVAILABLE, None,
-                                              source="persisted-research-strategy",
-                                              classification="UNAVAILABLE",
-                                              scope="workspace.research-strategy",
-                                              error=public_error("DATA_UNAVAILABLE"))
-                    current = {
-                        row["instrument_id"]: Decimal(row["target_notional"]) * (
-                            Decimal(1) if row["side"] == "buy" else Decimal(-1))
-                        for row in sized
-                    }
-                    names = set(prior) | set(current)
-                    turnover = sum((abs(current.get(name, Decimal(0)) - prior.get(name, Decimal(0)))
-                                    for name in names), Decimal(0)) / Decimal(2)
-                    turnover_nav = turnover / portfolio
+            constrained = constrain_targets(sized, previous_size["rows"], portfolio, lot, turnover_cap)
+            if constrained is None:
+                return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
+                                      classification="UNAVAILABLE", scope="workspace.research-strategy",
+                                      evidence_state="TURNOVER_CONSTRAINT_CONFLICT",
+                                      error=public_error("DATA_UNAVAILABLE"))
+            sized, turnover_nav, turnover_cap_applied = constrained
         gross = sum((Decimal(row["target_notional"]) for row in sized), Decimal(0))
         net = sum((Decimal(row["target_notional"]) * (1 if row["side"] == "buy" else -1)
                    for row in sized), Decimal(0))
@@ -2822,6 +2779,7 @@ class ResearchStrategyWorkspace:
                 request["max_size_turnover"] = str(
                     _positive(fields["max_size_turnover"], "max_size_turnover"))
                 request["size_turnover_cap_applied"] = turnover_cap_applied
+                request["turnover_policy"] = TURNOVER_POLICY
         if findings is not None:
             request["findings_id"] = findings["findings_id"]
             request["findings_policy"] = findings["policy"]
@@ -2880,7 +2838,7 @@ class ResearchStrategyWorkspace:
                 "Position sizes are research lot targets from screen weights and admitted marks.",
                 "max_name_notional caps each name; target_volatility, max_expected_shortfall, max_gross_exposure, and max_adv_participation constrain notionals.",
                 "ADV caps use trailing close×volume means from the saved panel; they are descriptive liquidity bounds.",
-                "previous_size_id measures one-way NAV turnover; max_size_turnover blends toward the prior signed notionals.",
+                "previous_size_id measures one-way NAV turnover; max_size_turnover funds mandatory cuts before prorating increases.",
                 "Optional findings_id applies FI gate-hold / weight-adjust overlays before sizing; the screen artifact is unchanged.",
                 "Optional calculator_record_id replaces screen research_weight with saved risk-parity / HRP / max-div weights.",
                 "No broker order, OMS prepare, or trading approval is established.",
@@ -2957,11 +2915,17 @@ class ResearchStrategyWorkspace:
                                   classification="UNAVAILABLE", scope="workspace.research-strategy",
                                   error=public_error("DATA_UNAVAILABLE"))
         at = _evidence_clock(fields["now"], source, proposal)
-        lot = int(fields.get("lot_size", source["request"]["lot_size"]))
-        if lot < 1:
-            raise ValueError("lot_size must be a positive integer")
+        lot = _whole_lot(fields.get("lot_size", source["request"]["lot_size"]))
         portfolio = Decimal(source["request"]["portfolio_notional"])
         source_by_name = {row["instrument_id"]: row for row in source["rows"]}
+        def conflict() -> Contract:
+            return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
+                                  classification="UNAVAILABLE", scope="workspace.research-strategy",
+                                  evidence_state="REBALANCE_SOURCE_CONFLICT", error=public_error("DATA_UNAVAILABLE"))
+
+        if not allocation_eligible(source):
+            return conflict()
+        seen = set()
         marks = dict(source.get("marks") or {})
         sized: list[dict[str, Any]] = []
         actions_kept = 0
@@ -2980,28 +2944,25 @@ class ResearchStrategyWorkspace:
                 actions_shrunk += 1
             else:
                 raise ValueError("rebalance row action must be KEEP, TRADE, SKIP, or SHRINK")
+            name = row["instrument_id"]
+            if name in seen:
+                return conflict()
+            seen.add(name)
             side = row["side"]
-            if side == "flat":
-                continue
             notional = Decimal(row["target_notional"])
-            if notional <= 0:
+            if side == "flat" and notional == 0:
                 continue
+            base = source_by_name.get(name)
             price = Decimal(row["reference_price"])
-            if price <= 0:
-                raise ValueError("rebalance reference_price must be positive")
+            if (not base or side != base["side"] or not 0 < notional <= Decimal(base["target_notional"])
+                    or price <= 0 or price != Decimal(base["reference_price"])
+                    or name not in marks or price != Decimal(marks[name]["price"])):
+                return conflict()
             quantity = int(Fraction(notional) / Fraction(price) / Fraction(lot)) * lot
+            if quantity > Decimal(base["quantity"]):
+                return conflict()
             if quantity <= 0:
                 continue
-            base = source_by_name.get(row["instrument_id"]) or {
-                "instrument_id": row["instrument_id"],
-                "stance": "HOLD",
-                "research_weight": float(row.get("research_weight") or 0),
-                "uncapped_notional": str(notional),
-                "capped": False,
-                "reference_price": str(price),
-                "price_asof": source["as_of"],
-                "trading_approved": False,
-            }
             sized.append({
                 **base,
                 "side": side,
@@ -3012,11 +2973,6 @@ class ResearchStrategyWorkspace:
                 "rebalance_action": action,
                 "rebalance_skip_reason": row.get("skip_reason"),
                 "trading_approved": False,
-            })
-            marks.setdefault(row["instrument_id"], {
-                "instrument_id": row["instrument_id"],
-                "price": str(price),
-                "as_of": source["as_of"],
             })
         if not sized:
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
@@ -3051,6 +3007,7 @@ class ResearchStrategyWorkspace:
             "size_turnover_nav": str(turnover_nav),
             proposal_key: proposal_id,
             "materialized_from": origin,
+            "source_guard": REBALANCE_POLICY,
             "rebalance_mode": (proposal.get("request") or {}).get("mode"),
         }
         body = {
@@ -3151,9 +3108,7 @@ class ResearchStrategyWorkspace:
         impact_eta = _positive(fields.get("impact_eta", "0.10"), "impact_eta")
         if impact_eta > Decimal("10"):
             raise ValueError("impact_eta must lie in (0, 10]")
-        lookback = int(fields.get("adv_lookback_bars", 20))
-        if not 5 <= lookback <= 252:
-            raise ValueError("adv_lookback_bars must lie between 5 and 252")
+        lookback = integer(fields.get("adv_lookback_bars", 20), "adv_lookback_bars", 5, 252)
         portfolio = Decimal(sized["request"]["portfolio_notional"])
         current = {
             row["instrument_id"]: Decimal(row["target_notional"]) * (
@@ -3172,18 +3127,7 @@ class ResearchStrategyWorkspace:
             for row in previous["rows"]:
                 marks.setdefault(row["instrument_id"], row)
         names = sorted(set(current) | set(prior))
-        panel = pd.DataFrame(dataset["panel_rows"])
-        if not {"timestamp", "instrument_id", "close", "volume"}.issubset(panel.columns):
-            return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
-                                  classification="UNAVAILABLE", scope="workspace.research-strategy",
-                                  error=public_error("DATA_UNAVAILABLE"))
-        panel = panel.copy()
-        panel["timestamp"] = pd.to_datetime(panel["timestamp"], utc=True)
-        panel = panel.loc[panel["timestamp"] <= pd.Timestamp(at)]
-        panel["close"] = pd.to_numeric(panel["close"], errors="coerce")
-        panel["volume"] = pd.to_numeric(panel["volume"], errors="coerce")
-        panel = panel.dropna(subset=["close", "volume"])
-        panel = panel.loc[panel["volume"] > 0]
+        volume_window = VolumeWindow(dataset, at, lookback)
         bp = Decimal("0.0001")
         rows_out: list[dict[str, Any]] = []
         total_notional = Decimal(0)
@@ -3200,19 +3144,10 @@ class ResearchStrategyWorkspace:
             if price <= 0:
                 raise ValueError("reference_price must be positive")
             quantity = trade_notional / price
-            history = panel.loc[panel["instrument_id"] == name].sort_values("timestamp")
-            if len(history) < lookback:
-                return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
-                                      classification="UNAVAILABLE",
-                                      scope="workspace.research-strategy",
-                                      error=public_error("DATA_UNAVAILABLE"))
-            recent = history.tail(lookback)
-            adv = Decimal(str(float((recent["close"] * recent["volume"]).astype(float).mean())))
-            if adv <= 0:
-                return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
-                                      classification="UNAVAILABLE",
-                                      scope="workspace.research-strategy",
-                                      error=public_error("DATA_UNAVAILABLE"))
+            measured = volume_window.measure(name)
+            if measured is None or measured[0] <= 0:
+                return _liquidity_stop(measured is None)
+            adv, _, evidence = measured
             participation = trade_notional / adv
             impact_bps = impact_eta * participation.sqrt() * Decimal(10_000)
             fees = trade_notional * commission_bps * bp
@@ -3227,6 +3162,7 @@ class ResearchStrategyWorkspace:
                 "quantity": str(quantity),
                 "reference_price": str(price),
                 "adv_dollar": str(adv),
+                "volume_window": evidence,
                 "participation": str(participation),
                 "spread_bps": str(spread_bps),
                 "commission_bps": str(commission_bps),

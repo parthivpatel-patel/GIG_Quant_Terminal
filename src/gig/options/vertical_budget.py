@@ -7,6 +7,7 @@ from decimal import Decimal
 
 from gig.checks import integer
 from gig.execution.oms import _decimal, _exact
+from gig.options.vertical_stress import adverse_marks, reprice, stress_terms
 
 
 def _usd(value):
@@ -55,7 +56,7 @@ def _expiry_floor(grid, counts):
 @_exact
 def allocate_verticals(rows, runs, policy):
     """Maximize the smallest named expiry P&L, including the zero-exposure alternative."""
-    if not isinstance(policy, dict) or set(policy) - {"max_expiry_loss_usd"} != {
+    if not isinstance(policy, dict) or set(policy) - {"max_expiry_loss_usd", "pre_expiry"} != {
         "ranks", "max_units_each", "max_debit_usd", "entry_fee_per_contract_usd", "max_abs_vega_usd", "spot_shocks_bps"
     }:
         raise ValueError("complete vertical budget and scenarios required")
@@ -76,11 +77,18 @@ def allocate_verticals(rows, runs, policy):
     fee = _usd(policy["entry_fee_per_contract_usd"])
     vega_cap = _usd(policy["max_abs_vega_usd"])
     cap_loss = _usd(policy["max_expiry_loss_usd"]) if "max_expiry_loss_usd" in policy else None
+    pre_limit = None
+    groups: dict[str, list] = {}
+    if "pre_expiry" in policy:
+        days, pairs = stress_terms(policy["pre_expiry"])
+        pre_limit = _usd(policy["pre_expiry"]["max_loss_usd"])
     legs = []
     selected = [rows[i-1] for i in ranks]
     if len({r["expiry"] for r in selected}) != 1:
         raise ValueError("all candidates must share an expiry")
     sources = {run["run_id"]: run for run in runs}
+    if pre_limit is not None and len({sources[r["options_run_id"]].get("valuation_clock") for r in selected}) != 1:
+        raise ValueError("pre-expiry stress requires a common valuation clock")
     used = set()
     symbols = {}
     units = []
@@ -108,12 +116,16 @@ def allocate_verticals(rows, runs, policy):
             terminal = Decimal(str(run["spot"])) * (10000 + shock) / 10000
             a, b = (max(Decimal(0), sign * (terminal - Decimal(str(leg["strike"])))) for leg in (long, short))
             outcomes.append(mult * (a - b) - cost)
+        if pre_limit is not None:
+            pnl_path = reprice(run, long, short, cost, days, pairs)
+            groups.setdefault(name, []).append((len(units), pnl_path))
         units.append((cost, Decimal(str(row["modeled_greeks"]["vega"])), outcomes))
 
     def total(weights, values):
         return sum((q * v for q, v in zip(weights, values, strict=True)), Decimal(0))
 
     grid = _expiry_grid(legs) if cap_loss is not None else {}
+    pre_blocked = 0
     blocked = 0
     best = None
     feasible = 0
@@ -126,6 +138,9 @@ def allocate_verticals(rows, runs, policy):
             continue
         if cap_loss is not None and _expiry_floor(grid, counts)[0] < -cap_loss:
             blocked += 1
+            continue
+        if pre_limit is not None and adverse_marks(groups, counts, pairs)[0] < -pre_limit:
+            pre_blocked += 1
             continue
         feasible += 1
         pnl = [total(counts, (unit[2][j] for unit in units)) for j in range(len(shocks))]
@@ -144,6 +159,19 @@ def allocate_verticals(rows, runs, policy):
             zip(counts, selected, strict=True) if row["underlying_id"] == name)
             for key in ("delta", "gamma", "vega", "theta", "rho")}
     extra = {}
+    if pre_limit is not None:
+        floor, witness = adverse_marks(groups, counts, pairs)
+        extra["pre_expiry"] = {
+            "method": "INDEPENDENT_UNDERLYING_BSM_MARKS_V1", "days": days,
+            "classification": "MODEL_ESTIMATE", "minimum_sampled_pnl_usd": str(floor),
+            "loss_limit_usd": str(pre_limit), "additional_rejections": pre_blocked, "witness": witness,
+            "per_unit": [{"structure_rank": ranks[i], "underlying_id": name,
+                          "scenarios": [{"spot_bps": move, "iv_bps": shift, "pnl_usd": str(value)}
+                                        for (move, shift), value in zip(pairs, path, strict=True)]}
+                         for name in sorted(groups) for i, path in groups[name]],
+            "scope": "ACT/365F elapsed days. Sticky-strike IV plus absolute shocks, unchanged rates and yields. "
+                     "Independent worst sampled mark by underlying less crossed debit and entry fees. "
+                     "No financing, liquidation quotes, early exercise or probability estimate."}
     if cap_loss is not None:
         floor, witness = _expiry_floor(grid, counts)
         if floor > score[0] or floor < -debit:

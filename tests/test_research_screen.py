@@ -527,10 +527,21 @@ class ScreenFlowTests(unittest.TestCase):
         query = {"structures_id": basket["data"]["structures_id"]}
         reopened = ResearchScreenWorkspace(self.base)
         self.assertEqual(reopened.replay_option_structures(query).to_dict(), basket)
+        stressed = reopened.allocate_option_structures({
+            "structures_id": body["structures_id"], "basket_policy": {
+                **basket["data"]["request"]["basket_policy"],
+                "pre_expiry": {"days": 1, "max_loss_usd": "50", "shocks": [
+                    {"spot_bps": -100, "iv_bps": 100}, {"spot_bps": 100, "iv_bps": 0}]},
+            }}).to_dict()
+        self.assertNotEqual(stressed["data"]["structures_id"], query["structures_id"])
+        stress_query = {"structures_id": stressed["data"]["structures_id"]}
+        self.assertEqual(ResearchScreenWorkspace(self.base).replay_option_structures(stress_query).to_dict(), stressed)
         source = options._path("runs/" + selected["options_run_id"] + ".json")
         source.write_bytes(source.read_bytes() + b" ")
         with self.assertRaisesRegex(ValueError, "integrity"):
             reopened.replay_option_structures(query)
+        with self.assertRaisesRegex(ValueError, "integrity"):
+            reopened.replay_option_structures(stress_query)
 
 
 

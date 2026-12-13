@@ -21,9 +21,11 @@ from gig.execution.oms import TERMINAL, OfflineOMS, _decimal, _exact
 from gig.execution.outbox import ExecutionOutbox
 from gig.execution.scheduler import DurableTWAPScheduler
 from gig.portfolio.construct import dollar_neutral_quantiles
+from gig.portfolio.turnover import allocation_eligible
 from gig.research.model_pipeline import integer, sha256
 from gig.risk.analytics import portfolio_risk
 from gig.risk.partial_fills import fill_policy, inherit_fill_policy, partial_fill_risk
+from gig.risk.trade_capacity import assess_changes, capacity_limits
 from gig.service.contracts import Contract, State
 from gig.service.execution_workspace import _stamp
 from gig.service.serialization import dumps, loads, public_error
@@ -112,12 +114,14 @@ class ResearchAllocationWorkspace:
 
     @_exact
     def build(self, payload: dict[str, Any]) -> Contract:
-        _fields(payload, {"fill_risk", "run_id", "signal_id", "screen_id", "size_id", "rebalance_id", "factor_rebalance_id", "pair_run_id", "max_turnover", "max_transaction_cost", "now", "initial_cash", "n_long", "n_short", "gross_leverage",
+        _fields(payload, {"trade_capacity", "fill_risk", "run_id", "signal_id", "screen_id", "size_id", "rebalance_id", "factor_rebalance_id", "pair_run_id", "max_turnover", "max_transaction_cost", "now", "initial_cash", "n_long", "n_short", "gross_leverage",
                           "max_name_weight", "lot_size", "max_age_seconds", "annualization",
                           "metadata", "limits", "commission_bps", "slippage_bps", "price_tick"},
                 {"now", "initial_cash", "n_long", "n_short", "gross_leverage",
                  "max_name_weight", "lot_size", "max_age_seconds", "annualization", "metadata", "limits"})
         request = loads(dumps(payload))
+        if "trade_capacity" in request:
+            capacity_limits(request["trade_capacity"])
         sources = set(request) & {"run_id", "signal_id", "screen_id", "pair_run_id"}
         if len(sources) != 1:
             raise ValueError("allocation requires exactly one saved model, signal, screen or pair source")
@@ -198,7 +202,8 @@ class ResearchAllocationWorkspace:
                 raise ValueError("size caps require the same saved screen and dataset")
             if aware_timestamp(sized["as_of"]) != at or Decimal(sized["request"]["lot_size"]) != lot:
                 raise ValueError("size caps require the same decision time and lot")
-            if strategies._invalidation_hits(screen_id=source_id, size_id=sized["size_id"]):
+            if (not allocation_eligible(sized)
+                    or strategies._invalidation_hits(screen_id=source_id, size_id=sized["size_id"])):
                 return self._contract(None, at.isoformat(), state=State.UNAVAILABLE)
             size_caps = {r["instrument_id"]: Decimal(r["quantity"]) * (1 if r["side"] == "buy" else -1)
                          for r in sized["rows"]}
@@ -380,6 +385,13 @@ class ResearchAllocationWorkspace:
             if len(complete) >= 20:
                 risk = {"state": "AVAILABLE", "data": portfolio_risk(complete.to_numpy(),
                     [float(target_weights[s]) for s in symbols], annualization=annualization)}
+        if "trade_capacity" in request:
+            capacity = assess_changes(dataset, at, marks, planned, request["trade_capacity"])
+            if capacity is None:
+                return self._contract(None, at.isoformat(), state=State.UNAVAILABLE, evidence="TRADE_CAPACITY_UNKNOWN")
+            if not capacity["within_limit"]:
+                return self._contract(None, at.isoformat(), state=State.ERROR, evidence="TRADE_CAPACITY_BREACH")
+            risk["trade_capacity"] = capacity
         if fill_limits is not None:
             bounds = partial_fill_risk(panel, prior_weights, target_weights, annualization, fill_limits)
             if bounds is None:
@@ -419,7 +431,12 @@ class ResearchAllocationWorkspace:
         if document.get("source_kind") == "screen_id":
             from gig.service.research_screen import ResearchScreenWorkspace
             screen = ResearchScreenWorkspace(self.base_dir).load(document["research_source_identity"])
-            return _screen_allowed(self.base_dir, screen, decision, document["request"].get("size_id"))
+            size_id = document["request"].get("size_id")
+            if size_id:
+                from gig.service.research_strategy import ResearchStrategyWorkspace
+                if not allocation_eligible(ResearchStrategyWorkspace(self.base_dir).load_size(size_id)):
+                    return False
+            return _screen_allowed(self.base_dir, screen, decision, size_id)
         return True
 
     @staticmethod

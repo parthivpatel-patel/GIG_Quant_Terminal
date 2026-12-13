@@ -14,11 +14,13 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
+from gig.checks import integer
 from gig.microstructure.engine_book import compare_books
+from gig.research.entry_capacity import VolumeWindow
 from gig.service.contracts import Contract, State
 from gig.service.dataset_workspace import PersistedDatasetWorkspace
 from gig.service.quant_analytics import ANALYSES, run
-from gig.service.serialization import dumps, loads, public_error
+from gig.service.serialization import MAX_EXACT_INTEGER, dumps, loads, public_error
 from gig.service.workspace import TerminalWorkspace, _fields
 from gig.timestamps import aware_timestamp
 
@@ -254,7 +256,24 @@ class CalculatorJournal:
         if dumps(body) != row[0] or hashlib.sha256(row[0].encode()).hexdigest() != identity \
                 or body.get("implementation") != IMPLEMENTATION:
             raise ValueError("calculator record integrity failed")
-        again = _journal_calculation(body["kind"], body["inputs"])
+        inputs = body["inputs"]
+        if body["kind"] == "participation-schedule":
+            # Only decode canonical large volume integers in verified stored
+            # inputs. Tagged JSON objects are never accepted on submission.
+            volumes = []
+            for value in inputs["volumes"]:
+                if isinstance(value, dict):
+                    if (set(value) != {"$integer"} or not isinstance(value["$integer"], str)
+                            or not 1 <= len(value["$integer"]) <= 20
+                            or not value["$integer"].isascii() or not value["$integer"].isdecimal()):
+                        raise ValueError("invalid volume encoding")
+                    number = int(value["$integer"])
+                    if number <= MAX_EXACT_INTEGER or str(number) != value["$integer"]:
+                        raise ValueError("noncanonical volume encoding")
+                    value = number
+                volumes.append(value)
+            inputs = {**inputs, "volumes": volumes}
+        again = _journal_calculation(body["kind"], inputs)
         if dumps(again) != dumps(body["result"]):
             raise ValueError("calculator replay changed")
         return {**body, "record_id": identity, "replay_state": "REPRODUCED_FROM_PINNED_INPUTS"}
@@ -436,9 +455,7 @@ class CalculatorJournalWorkspace:
             }
             return self.journal.save(kind, {**inputs, "asset_returns": matrix, "weights": weights},
                                      source=source)
-        lookback = int(fields.get("adv_lookback_bars", 20))
-        if not 5 <= lookback <= 252:
-            raise ValueError("adv_lookback_bars must lie between 5 and 252")
+        lookback = integer(fields.get("adv_lookback_bars", 20), "adv_lookback_bars", 5, 252)
         rows = list(sized["rows"])
         if "instrument_id" in fields:
             rows = [row for row in rows if row["instrument_id"] == fields["instrument_id"]]
@@ -453,8 +470,11 @@ class CalculatorJournalWorkspace:
         panel_rows = dataset["panel_rows"]
         if not isinstance(panel_rows, list):
             raise ValueError("dataset panel is unavailable")
-        closes: list[float] = []
-        volumes: list[float] = []
+        measured = VolumeWindow(dataset, sized["as_of"], lookback).measure(selected["instrument_id"])
+        if measured is None or measured[0] <= 0:
+            raise ValueError("size binding requires complete volume evidence with a positive total")
+        amount, volumes, evidence = measured
+        adv = float(amount)
         returns: list[float] = []
 
         def _finite(value: Any) -> float | None:
@@ -474,21 +494,12 @@ class CalculatorJournalWorkspace:
         for row in panel_rows:
             if not isinstance(row, dict) or row.get("instrument_id") != selected["instrument_id"]:
                 continue
-            close = _finite(row.get("close"))
-            volume = _finite(row.get("volume"))
-            ret = _finite(row.get("return_1"))
-            if close is not None and volume is not None and volume > 0 and close > 0:
-                closes.append(close)
-                volumes.append(volume)
-            if ret is not None:
-                returns.append(ret)
-        if len(closes) < lookback or len(returns) < 20:
+            if aware_timestamp(row["timestamp"]) <= aware_timestamp(sized["as_of"]):
+                ret = _finite(row.get("return_1"))
+                if ret is not None:
+                    returns.append(ret)
+        if len(returns) < 20:
             raise ValueError("selected instrument lacks enough panel history for size binding")
-        recent_closes = closes[-lookback:]
-        recent_volumes = volumes[-lookback:]
-        adv = sum(c * v for c, v in zip(recent_closes, recent_volumes, strict=True)) / lookback
-        if adv <= 0:
-            raise ValueError("average daily value must be positive")
         mean_ret = sum(returns) / len(returns)
         variance = sum((value - mean_ret) ** 2 for value in returns) / (len(returns) - 1)
         volatility = math.sqrt(max(variance, 0.0))
@@ -510,10 +521,10 @@ class CalculatorJournalWorkspace:
         elif kind == "participation-schedule":
             if any(key in inputs for key in ("shares", "volumes")):
                 raise ValueError("calculator inputs must leave shares and volumes unbound")
-            whole_shares = int(float(selected["quantity"]))
+            whole_shares = int(selected["quantity"])
             if whole_shares < 1:
                 raise ValueError("participation schedule needs a positive whole-share quantity")
-            volume_forecast = [max(1, int(value)) for value in volumes[-lookback:]]
+            volume_forecast = volumes
             if not volume_forecast:
                 raise ValueError("participation schedule needs a volume forecast")
             bound = {
@@ -528,7 +539,7 @@ class CalculatorJournalWorkspace:
             intervals = inputs.get("intervals", 5)
             if isinstance(intervals, bool) or not isinstance(intervals, int) or not 1 <= intervals <= 64:
                 raise ValueError("shortfall-simulation binding needs intervals in [1, 64]")
-            whole_shares = int(float(selected["quantity"]))
+            whole_shares = int(selected["quantity"])
             if whole_shares < intervals:
                 raise ValueError("shortfall-simulation needs quantity at least equal to intervals")
             base, rem = divmod(whole_shares, intervals)
@@ -558,6 +569,7 @@ class CalculatorJournalWorkspace:
             "screen_id": sized["screen_id"],
             "instrument_id": selected["instrument_id"],
             "adv_lookback_bars": lookback,
+            "volume_window": evidence,
             "observations": len(returns),
             "extraction": extraction,
             "trading_approved": False,

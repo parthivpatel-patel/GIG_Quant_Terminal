@@ -540,6 +540,11 @@ def replay(corpus: FinancialCorpus, record_id: str) -> dict[str, Any]:
         from gig.financial_intelligence.xbrl import instance
 
         again = instance(corpus, saved["document_id"])
+    elif operation == "xbrl-balance-bridge":
+        from gig.financial_intelligence.xbrl import balance_bridge
+
+        again = balance_bridge(corpus, saved["instance_id"], saved["duration_id"], saved["balance"],
+                               saved["movements"], saved["unit"], saved["as_of"])
     elif operation == "xbrl-period-change":
         from gig.financial_intelligence.xbrl import compare_periods
 

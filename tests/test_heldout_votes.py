@@ -237,3 +237,54 @@ def test_capacity_policy_rejects_invalid_terms_before_loading_models(tmp_path, c
     request["model_budget"]["entry_capacity"].update(change)
     with pytest.raises(ValueError):
         SignalWorkspace(tmp_path).run(request)
+
+
+def test_both_comparators_pay_actual_elapsed_entry_carry_and_recompute_omissions():
+    runs, data, request = example()
+    request["model_budget"].update(one_way_cost_bps=[0, 5], omit_dates=2)
+    baseline = score_runs(runs, data, request)["model_budget"]["heldout"]
+    policy = {"annual_long_funding_bps": 500, "annual_short_borrow_bps": 1500}
+    request["model_budget"]["carry"] = policy
+    held = score_runs(runs, data, request)["model_budget"]["heldout"]
+    net = held["round_trips"]
+    assert held["frozen_votes"] == baseline["frozen_votes"]
+    assert net["carry"]["mean_charge_per_gross"] == pytest.approx(.1 / (365 * 24))
+    assert len(net["carry"]["charge_by_window"]) == 8
+    assert net["carry"]["observed_borrow_available"] is None
+    for row, base in zip(net["scenarios"], baseline["round_trips"]["scenarios"], strict=True):
+        for name in ("frozen_net", "equal_net"):
+            assert row[name] == pytest.approx(base[name] - .1 / (365 * 24))
+        assert row["difference"] == base["difference"]
+    # Equal votes turn over slightly more, so the smallest excess over the
+    # stronger comparator occurs at zero fees on every identical return path.
+    for window in held["stability"]["windows"]:
+        assert window["weakest_cost"] == net["scenarios"][0]
+        assert window["weakest_cost"]["frozen_net"] == pytest.approx(.01 - .1 / (365 * 24))
+
+
+def test_positive_rank_gain_cannot_override_negative_net_after_carry():
+    import pandas as pd
+
+    runs, data, request = example()
+    request["model_budget"].update(one_way_cost_bps=[5], omit_dates=2)
+    for row in data["rows"]:
+        end = (pd.Timestamp(row["timestamp"]) + pd.Timedelta(hours=23)).isoformat()
+        row["label_vintages"][0].update(label_end=end, knowledge_at=end)
+    assert score_runs(runs, data, request)["model_budget"]["heldout"]["state"] == "PASS"
+    request["model_budget"]["carry"] = {"annual_long_funding_bps": 2000, "annual_short_borrow_bps": 80000}
+    result = score_runs(runs, data, request)
+    held = result["model_budget"]["heldout"]
+    assert held["mean_difference"] > 0
+    assert held["state"] == "ABSTAIN" and held["stability"]["failed_windows"] == 7
+    assert not result["usable_for_portfolio"] and not result["rows"]
+
+
+@pytest.mark.parametrize("change", [{"annual_short_borrow_bps": True}, {"annual_long_funding_bps": -1},
+                                    {"annual_short_borrow_bps": 100001}, {"locate": True}])
+def test_carry_rejects_unbound_or_coerced_terms(tmp_path, change):
+    _, _, request = example()
+    request["run_ids"] = ["1"*64, "2"*64]
+    request["model_budget"].update(one_way_cost_bps=[5], carry={
+        "annual_long_funding_bps": 500, "annual_short_borrow_bps": 1500, **change})
+    with pytest.raises(ValueError):
+        SignalWorkspace(tmp_path).run(request)

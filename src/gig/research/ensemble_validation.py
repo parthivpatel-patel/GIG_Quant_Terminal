@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import rankdata
 
+from gig.checks import integer
 from gig.research.ic import newey_west_tstat
 from gig.timestamps import aware_timestamp
 
@@ -27,25 +28,57 @@ def _legs(ranks, targets, names):
     return result, change, turnover
 
 
-def _score_round_trips(trials, grid):
+def carry_policy(raw):
+    """Ex-ante scalar scenarios only. No borrow availability or historical rate claim."""
+    keys = {"annual_long_funding_bps", "annual_short_borrow_bps"}
+    if not isinstance(raw, dict) or set(raw) != keys:
+        raise ValueError("carry requires explicit long funding and short borrow assumptions")
+    terms = {k: integer(raw[k], k, 0, 100000) for k in sorted(keys)}
+    if not any(terms.values()):
+        raise ValueError("carry requires a positive stress")
+    return terms
+
+
+def _carry(trial, policy):
+    if policy is None:
+        return Fraction()
+    elapsed = aware_timestamp(trial["end"]).value - aware_timestamp(trial["timestamp"]).value
+    if elapsed <= 0:
+        raise ValueError("holding window must have positive duration")
+    # Each leg is half of gross. No short proceeds credit or compounding.
+    return Fraction(elapsed * sum(policy.values()), 365 * 86400 * 10**9 * 20000)
+
+
+def _score_round_trips(trials, grid, carry=None):
+    charges = [_carry(t, carry) for t in trials]
+    mean_cost = sum(charges, Fraction()) / len(trials)
     paths = []
     for key in ("frozen", "equal"):
         gross = sum(t[key][1] for t in trials) / len(trials)
         turnover = sum(t[key][2] for t in trials) / len(trials)
-        paths.append([gross - turnover*cost/10000 for cost in grid])
+        paths.append([gross - mean_cost - turnover*cost/10000 for cost in grid])
     rows = [{"one_way_bps": cost, "frozen_net": float(a), "equal_net": float(b),
              "difference": float(a-b), "beats_flat_and_equal": a > max(0, b)}
             for cost, a, b in zip(grid, *paths, strict=True)]
-    return {"state": "PASS" if all(row["beats_flat_and_equal"] for row in rows) else "ABSTAIN",
+    extra = {}
+    scope = "Fixed gross entry. No financing, borrow, execution evidence, or compounding."
+    if carry is not None:
+        extra["carry"] = {"method": "ACT_365F_SIMPLE_HALF_GROSS_V1", "assumptions": carry,
+                          "mean_charge_per_gross": float(mean_cost), "observed_borrow_available": None,
+                          "charge_by_window": [{"timestamp": t["timestamp"], "end": t["end"],
+                                                "per_gross": float(c)} for t, c in zip(trials, charges, strict=True)]}
+        scope = ("Fixed gross entry. Both books pay simple ACT/365F funding on long entry and borrow on short "
+                 "entry. No short proceeds credit, compounding, locate evidence or execution evidence.")
+    return {**extra, "state": "PASS" if all(row["beats_flat_and_equal"] for row in rows) else "ABSTAIN",
             "scenarios": rows, "positions": [{"timestamp": t["timestamp"], "end": t["end"],
                 **{key: {**t[key][0], "gross": float(t[key][1]), "turnover": float(t[key][2])}
                    for key in ("frozen", "equal")}} for t in trials],
             "scope": "Nonoverlapping adjusted-return labels. Half long and half short, fully closed each window. "
-                     "Fixed gross entry. No financing, borrow, execution evidence, or compounding.",
+                     + scope,
             "economically_validated": False, "trading_approved": False}
 
 
-def _block_stability(rows, trips, grid, width):
+def _block_stability(rows, trips, grid, width, carry=None):
     """Delete contiguous matched dates without changing any predictions or weights."""
     cases = []
     count = len(rows) - width
@@ -54,7 +87,7 @@ def _block_stability(rows, trips, grid, width):
         subset = trips[:offset] + trips[offset+width:]
         ic = float(np.mean([r["ic"] for r in keep]))
         gain = float(np.mean([r["difference"] for r in keep]))
-        net = _score_round_trips(subset, grid)["scenarios"]
+        net = _score_round_trips(subset, grid, carry)["scenarios"]
         worst = min(net, key=lambda r: min(r["frozen_net"], r["difference"]))
         cases.append({"omit_from": rows[offset]["timestamp"], "omit_through": rows[offset+width-1]["timestamp"],
                       "mean_ic": ic, "mean_ic_gain": gain, "weakest_cost": worst,
@@ -67,7 +100,7 @@ def _block_stability(rows, trips, grid, width):
                      "Overlapping deletions are sensitivity checks, not independent trials."}
 
 
-def heldout_votes(runs, labels, cutoff, dates, weights_at, *, round_trip_bps=None, omit_dates=None):
+def heldout_votes(runs, labels, cutoff, dates, weights_at, *, round_trip_bps=None, omit_dates=None, carry=None):
     """Leave one prediction date out for target maturity. Never move a missing date."""
     panel = {}
     for index, run in enumerate(runs):
@@ -91,9 +124,17 @@ def heldout_votes(runs, labels, cutoff, dates, weights_at, *, round_trip_bps=Non
         if (type(omit_dates) is not int or not 1 <= omit_dates <= dates // 4 or not round_trip_bps):
             raise ValueError("a bounded omission and explicit trading costs are required")
         report["stability"] = {"state": "UNKNOWN", "omit_dates": omit_dates, "windows": []}
+    if carry is not None:
+        carry = carry_policy(carry)
+        if not round_trip_bps:
+            raise ValueError("carry requires round trip costs")
     trips = []
     if round_trip_bps is not None:
         report["round_trips"] = {"state": "UNKNOWN", "scenarios": [], "one_way_bps": round_trip_bps}
+
+    if carry is not None:
+        report["round_trips"]["carry"] = {"assumptions": carry, "mean_charge_per_gross": None,
+                                         "charge_by_window": [], "observed_borrow_available": None}
 
     def missing(reason, stamp=None):
         return {**report, "reason": reason, "unavailable_at": stamp}
@@ -163,12 +204,12 @@ def heldout_votes(runs, labels, cutoff, dates, weights_at, *, round_trip_bps=Non
     passed = mean > 0 and gain > 1e-12
     reason = None if passed else "NO_POSITIVE_EDGE_OVER_EQUAL_RANKS"
     if round_trip_bps is not None:
-        report["round_trips"] = _score_round_trips(trips, round_trip_bps)
+        report["round_trips"] = _score_round_trips(trips, round_trip_bps, carry)
         if passed and report["round_trips"]["state"] != "PASS":
             passed = False
             reason = "NO_ROBUST_NET_EDGE_OVER_FLAT_AND_EQUAL"
     if omit_dates is not None:
-        report["stability"] = _block_stability(report["rows"], trips, round_trip_bps, omit_dates)
+        report["stability"] = _block_stability(report["rows"], trips, round_trip_bps, omit_dates, carry)
         if passed and report["stability"]["state"] != "PASS":
             passed = False
             reason = "SENSITIVE_TO_HELDOUT_WINDOW"
