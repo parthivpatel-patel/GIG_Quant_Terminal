@@ -91,9 +91,8 @@ def _sizing_controls(fields: dict, *, cycle: bool = False) -> None:
         integer(fields.get("regime_long_bars"), "regime_long_bars", short + 1, 252)
     if "adv_lookback_bars" in fields:
         integer(fields["adv_lookback_bars"], "adv_lookback_bars", 5, 252)
-        if "max_adv_participation" not in fields and not (
-            cycle and (fields.get("estimate_cost") is True or fields.get("cost_rebalance") is True)
-        ):
+        # A cycle template can retain a validated cost window while estimation is off.
+        if "max_adv_participation" not in fields and not cycle:
             raise ValueError("adv_lookback_bars requires participation or cost estimation")
     if "max_adv_participation" in fields:
         if "adv_lookback_bars" not in fields:
