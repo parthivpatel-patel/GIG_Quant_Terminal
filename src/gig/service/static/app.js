@@ -978,6 +978,7 @@
     model_budget: { max_model_weight_bps: 6000, min_active_models: 2 } };
   examples["workspace-model-holdout"] = { ...examples["workspace-model-budget"], lookback: 40,
     model_budget: { ...examples["workspace-model-budget"].model_budget, validation_dates: 8, omit_dates: 2,
+      carry: {annual_long_funding_bps: 500, annual_short_borrow_bps: 1500},
       entry_capacity: {gross_usd: 10000, prior_bars: 10, participation_bps: 100}, one_way_cost_bps: [0, 5, 25, 100] } };
   examples["workspace-model-overlap"] = { ...examples["workspace-model-budget"],
     model_budget: { ...examples["workspace-model-budget"].model_budget, overlap: { min_dates: 10, max_mean_absolute_rank_bps: 8000 } } };
@@ -1984,6 +1985,13 @@
           ["Scope", held.scope]);
         const rounds = held.round_trips;
         if (rounds) {
+          if (rounds.carry) {
+            const scenario = rounds.carry;
+            entries.push(["Annual funding / borrow", scenario.assumptions.annual_long_funding_bps / 100 + "% / " +
+              scenario.assumptions.annual_short_borrow_bps / 100 + "% · assumptions only"],
+              ["Mean carry per gross", scenario.mean_charge_per_gross == null ? "Unknown" : number(10000 * scenario.mean_charge_per_gross) + " bps"],
+              ["Borrow availability", "Unknown · no locate evidence"]);
+          }
           entries.push(["Round-trip stress", rounds.state], ["Cost scope", rounds.scope || held.reason]);
           for (const scenario of rounds.scenarios) entries.push([scenario.one_way_bps + " bps each way",
             number(100 * scenario.frozen_net) + "% frozen · " + number(100 * scenario.equal_net) +
