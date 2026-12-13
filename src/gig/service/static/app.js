@@ -1051,7 +1051,7 @@
   delete scheduledModels.operation;
   delete scheduledModels.now;
   examples["workspace-ensemble-schedule"] = { operation: "schedule", action: "cycle", now: pipelineStamp(79),
-    cadence_seconds: 3600, max_ticks: 1, request: scheduledModels };
+    cadence_seconds: 3600, max_ticks: 1, min_ic_ir: 0, min_qualified_weight_bps: 7500, request: scheduledModels };
   examples["workspace-strategy-replay"] = { operation: "replay", strategy_id: "0".repeat(64) };
   examples["workspace-size-replay"] = { operation: "size-replay", size_id: "0".repeat(64) };
   examples["workspace-cycle-replay"] = { operation: "cycle-replay", cycle_id: "0".repeat(64) };
@@ -1456,7 +1456,7 @@
       "workspace-cycle-replay": "Reload a saved research opportunity cycle by identity. Replay does not approve trading.",
       "workspace-research-watch": "Explicit watch pass: monitor successive saved signals, optional FI enrich, size the latest screen, optionally scan options. Not a live subscription; broker stays off.",
       "workspace-watch-replay": "Reload a saved research watch pass by identity. Replay does not approve trading.",
-      "workspace-ensemble-schedule": "Pin nominated saved model runs and their shared panel. Check the clock and weight budget. One explicit offline tick is required. The default requests no fills.",
+      "workspace-ensemble-schedule": "Pin nominated saved model runs and their shared panel. Set min_qualified_weight_bps from 1 to 10000. Each qualifying model must pass all selected IC ratio and half-life limits. Missing evidence stops preparation. One explicit offline tick is required. The default requests no fills.",
       "workspace-model-holdout": "Freeze prior estimator weights. Compare 8–32 held-out dates against equal votes, leaving one date for target maturity. The optional one_way_cost_bps grid charges entry and exit. Each scenario must beat equal votes and staying flat. Missing or inferior evidence blocks the current research vote.",
       "workspace-model-overlap": "Require dissimilar ranks across shared earlier dates. At least three names per date are needed. Missing evidence blocks that pairing. A limit of 8000 means a mean absolute rank correlation of 0.80.",
       "workspace-model-trials": "Enter the full trial count, including discarded candidates. This approximate two-sided Newey–West IC test requires at least 20 dates with three or more names. It does not control repeated monitoring.",
@@ -1872,6 +1872,19 @@
         } else entries.push(["Spread attribution", spread.reason.replaceAll("_", " ")]);
       }
     }
+    const quality = data.vote_quality ?? data.preparation_stop?.vote_quality;
+    if (isObject(quality)) {
+      const pct = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 4 });
+      entries.push(["Joint vote quality", quality.state],
+        ["Qualifying weight", quality.qualified_share == null ? "Unknown" : pct.format(quality.qualified_share)],
+        ["Required support", pct.format(quality.min_qualified_weight_bps / 10000)]);
+      for (const vote of quality.active) {
+        const outcome = vote.unknown.length ? "Unknown" : vote.failed.length ? "Below threshold" : "Pass";
+        entries.push([vote.model + " · " + pct.format(vote.weight), outcome + " · " +
+          Object.keys(quality.limits).map(k => (k === "min_ic_ir" ? "IC ratio" : "Half-life") + " " +
+            (vote.observed[k] == null ? "unknown" : vote.observed[k].toFixed(4)) + " vs " + quality.limits[k]).join(" · ")]);
+      }
+    }
     if (isObject(data.notional_fractions_usd)) {
       const exact = data.notional_fractions_usd;
       const usd = new Intl.NumberFormat("en-US", { maximumFractionDigits: 6 });
@@ -1984,6 +1997,10 @@
         ["Admitted panel", data.dataset_id], ["Decision clock", data.as_of],
         ["Model binding", data.ensemble_sha256], ["Offline fill request", data.request.fill ? "Requested on explicit tick" : "Disabled"],
         ["Tick limit", data.max_ticks]);
+      if (data.min_qualified_weight_bps) {
+        entries.push(["Required joint vote", data.min_qualified_weight_bps / 100 + "% of active weight"],
+          ["Minimum IC ratio", data.min_ic_ir ?? "Off"], ["Minimum IC half-life", data.min_ic_half_life_steps ?? "Off"]);
+      }
       data.request.run_ids.forEach((id, index) => entries.push(["Saved run " + (index + 1), id]));
       entries.push(["Eligibility", "Rechecked at dispatch. A saved plan grants no trading approval."]);
     }

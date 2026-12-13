@@ -347,6 +347,22 @@ def main():
                           and pinned["ticks_completed"] == 0 and not pinned["trading_approved"]
                           and pinned["ensemble_sha256"] in page.locator("#analysis-summary").inner_text())
                     page.locator("#analysis-summary").screenshot(path=str(output / "ensemble-binding.png"))
+                    check("bound ensemble displays the required joint vote",
+                          "75% of active weight" in page.locator("#analysis-summary").inner_text())
+                    quality_request = {**pinned["request"], "buy_threshold": 0., "sell_threshold": -.000001}
+                    del quality_request["model_budget"]
+                    strict = action("ensemble-schedule", "research-strategy", change={
+                        "min_ic_ir": 1000000, "request": quality_request})["data"]
+                    denial = action("research-schedule-tick", "research-strategy", expect="UNKNOWN", change={
+                        "now": strict["as_of"], "schedule_id": strict["schedule_id"]})
+                    stopped = action("schedule-recovery", "research-strategy", change={"schedule_id": strict["schedule_id"]})["data"]
+                    halt = stopped["preparation_stop"]
+                    check("joint vote shortfall survives recovery before any intents",
+                          denial["provenance"]["evidence_state"] == "JOINT_VOTE_BREACH"
+                          and halt["vote_quality"]["qualified_fraction"] == "0"
+                          and halt["prepared_orders"] == stopped["committed_ticks"] == 0
+                          and "Below threshold" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "joint-votes.png"))
                     # A later dataset is reserved for scoring the previously saved decision.
                     decision = "2026-11-02T15:35:00Z"
                     early = action("research-dataset", change={"end": decision, "as_of": decision})
