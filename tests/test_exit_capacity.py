@@ -63,3 +63,56 @@ def test_malformed_or_ambiguous_evidence_rejected(sample):
     sample[0]["panel_rows"].append(sample[0]["panel_rows"][0])
     with pytest.raises(ValueError, match="duplicate"):
         assess_exits(*sample)
+
+
+@pytest.mark.parametrize(("side","expected"), [("buy", "3/2"), ("sell", "-3/2")])
+def test_later_close_shortfall_over_whole_lots_and_sides(sample, side, expected):
+    panel, outcome, book, limits = sample
+    panel["request"] = dict(currency="USD", adjustment="RAW")
+    outcome["rows"][0]["side"] = book["rows"][0]["side"] = side
+    rows = panel["panel_rows"]
+    rows[1].update(volume=1000, raw_close="5.10")
+    rows[2].update(raw_close="4.90")
+    rows[3].update(volume=10000, raw_close="6.00")
+    review = assess_exits(*sample, delay_review=True)
+    assert review["delay_review"]["shortfall_usd_fraction"] == expected
+    delay = review["rows"][0]["delay"]
+    assert delay["state"] == "COMPLETE" and delay["remaining_units"] == "0"
+    assert [r["applied_units"] for r in delay["slices"]] == ["5", "5"]
+    assert [r["decision"] for r in delay["slices"]] == [stamp(2), stamp(3)]
+    assert not review["delay_review"]["execution_observed"] and not review["exit_price_verified"]
+    assert "delay_review" not in assess_exits(*sample)
+
+
+def test_partial_coverage_does_not_supply_whole_book_cost(sample):
+    panel, outcome, book, limits = sample
+    panel["request"] = dict(currency="USD", adjustment="RAW")
+    rows = panel["panel_rows"]
+    rows[2]["raw_close"] = "6"
+    review = assess_exits(*sample, delay_review=True)
+    delay = review["rows"][0]["delay"]
+    assert delay["state"] == "PARTIAL" and delay["remaining_units"] == delay["covered_units"] == "5"
+    assert delay["covered_shortfall_usd_fraction"] == "17/4"
+    assert review["delay_review"]["shortfall_usd"] is delay["shortfall_usd"] is None
+    rows[2]["volume"] = 0
+    none = assess_exits(*sample, delay_review=True)["rows"][0]["delay"]
+    assert none["covered_units"] == "0" and none["covered_shortfall_usd_fraction"] is None
+    rows[2]["available_at"] = stamp(4)
+    missing = assess_exits(*sample, delay_review=True)
+    assert missing["rows"][0]["delay"]["state"] == "UNKNOWN"
+    assert missing["delay_review"]["shortfall_usd"] is None
+
+
+def test_no_shared_clock_or_adjusted_exit_proxy(sample):
+    panel, _, _, _ = sample
+    for currency, basis in (("EUR", "RAW"), ("USD", "SPLIT")):
+        panel["request"] = dict(currency=currency, adjustment=basis)
+        with pytest.raises(ValueError, match="raw USD"):
+            assess_exits(*sample, delay_review=True)
+    panel["request"] = dict(currency="USD", adjustment="RAW")
+    rows = panel["panel_rows"]
+    rows[1]["event_timestamp"] = stamp(2).replace("09:", "06:")
+    rows[2]["event_timestamp"] = stamp(2).replace("09:", "08:")
+    review = assess_exits(*sample, delay_review=True)
+    assert review["rows"][0]["delay"]["reason"] == "OVERLAPPING_DECISION_CLOCKS"
+    assert review["delay_review"]["shortfall_usd"] is None

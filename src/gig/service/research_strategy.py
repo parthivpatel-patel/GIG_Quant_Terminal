@@ -2184,7 +2184,10 @@ class ResearchStrategyWorkspace:
 
     def compare_outcomes(self, payload: dict[str, Any], *, _verify_id: str | None = None) -> Contract:
         keys = {"left_outcome_id", "right_outcome_id"}
-        fields = _fields(payload, keys | {"exit_capacity", "regret_review"}, keys)
+        fields = _fields(payload, keys | {"exit_capacity", "regret_review", "delay_review"}, keys)
+        delayed = fields.get("delay_review", False)
+        if type(delayed) is not bool or (delayed and "exit_capacity" not in fields):
+            raise ValueError("delay_review requires a boolean and exit capacity")
         review = fields.get("regret_review", False)
         if type(review) is not bool:
             raise ValueError("regret_review must be a boolean")
@@ -2200,7 +2203,7 @@ class ResearchStrategyWorkspace:
         comparison = compare_paths(left, right, review=review)
         if limits is not None:
             panel = PersistedDatasetWorkspace(self.base_dir).load(left["outcome_dataset_id"])
-            reviews = [assess_exits(panel, item, self.load_size(item["size_id"]), limits) for item in results]
+            reviews = [assess_exits(panel, item, self.load_size(item["size_id"]), limits, delay_review=delayed) for item in results]
             comparison["exit_capacity"] = reviews
             if any(review["state"] != "WITHIN_LIMIT" for review in reviews):
                 comparison.update(state="UNAVAILABLE", reason="EXIT_CAPACITY_NOT_ESTABLISHED",

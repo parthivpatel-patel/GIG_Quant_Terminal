@@ -485,6 +485,12 @@ def main():
                           stress["comparison"]["reason"] == "EXIT_CAPACITY_NOT_ESTABLISHED" and
                           "Post-trigger volume stress" in page.locator("#analysis-summary").inner_text())
                     page.locator("#analysis-summary").screenshot(path=str(output / "exit-capacity.png"))
+                    first_book = stress["comparison"]["exit_capacity"][0]
+                    check("later bar pressure leaves residual units unpriced",
+                          first_book["delay_review"]["shortfall_usd"] is None
+                          and first_book["rows"][0]["delay"]["remaining_units"] == "53"
+                          and "21 covered · 53 unpriced" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "delay-shortfall.png"))
                     check("volume review replays", action("compare-outcomes-replay", "research-strategy")["data"] == stress)
                     # A factor-only screen cannot meet a fitted-model IC requirement.
                     gated = action("research-schedule", "research-strategy", change={
