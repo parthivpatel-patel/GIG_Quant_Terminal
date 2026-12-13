@@ -1004,7 +1004,7 @@
   examples["workspace-model-budget"] = { run_ids: [], now: pipelineStamp(79), lookback: 20, min_ic_observations: 5,
     model_budget: { max_model_weight_bps: 6000, min_active_models: 2 } };
   examples["workspace-model-holdout"] = { ...examples["workspace-model-budget"], lookback: 40,
-    model_budget: { ...examples["workspace-model-budget"].model_budget, validation_dates: 8, omit_dates: 2,
+    model_budget: { ...examples["workspace-model-budget"].model_budget, validation_dates: 8, omit_dates: 2, paired_blocks_bps: 9000,
       carry: {annual_long_funding_bps: 500, annual_short_borrow_bps: 1500},
       entry_capacity: {gross_usd: 10000, prior_bars: 10, participation_bps: 100}, one_way_cost_bps: [0, 5, 25, 100] } };
   examples["workspace-model-overlap"] = { ...examples["workspace-model-budget"],
@@ -2022,6 +2022,17 @@
           ["Mean rank IC · frozen / equal", number(held.mean_ic) + " / " + number(held.equal_mean_ic)],
           ["Paired difference", number(held.mean_difference)], ["Newey–West t-statistic", number(held.nw_tstat)],
           ["Scope", held.scope]);
+        if (held.paired_blocks) {
+          const paired = held.paired_blocks;
+          entries.push(["Paired block stress", paired.state + " · require " + paired.minimum_passing_bps / 100 + "% passing"],
+            ["Passing block pairs", paired.pairs == null ? "Unknown" :
+              (paired.pairs - paired.failed_pairs) + " of " + paired.pairs],
+            ["Lower decile net margin", paired.lower_decile_margin == null ? "Unknown" :
+              number(paired.lower_decile_margin * 10000) + " bps"]);
+          if (paired.worst) entries.push(["Worst paired margin", number(paired.worst.margin * 10000) + " bps vs " +
+            paired.worst.comparator + " at " + paired.worst.one_way_bps + " bps per side"],
+            ["Block starts", paired.worst.starts.join(" · ")], ["Interpretation", paired.scope]);
+        }
         const rounds = held.round_trips;
         if (rounds) {
           if (rounds.carry) {

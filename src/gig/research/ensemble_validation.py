@@ -78,6 +78,47 @@ def _score_round_trips(trials, grid, carry=None):
             "economically_validated": False, "trading_approved": False}
 
 
+def _paired_blocks(trials, grid, carry, minimum_bps):
+    """Enumerate *all* ordered pairs of circular half-window starts.
+
+    Both policies keep the same dates and costs. The net margins versus flat
+    and equal votes are affine in fees, so the endpoints cover the whole grid.
+    """
+    n = len(trials)
+    lengths = (n // 2, n - n // 2)
+    margins = []
+    for trial in trials:
+        charge = _carry(trial, carry)
+        _, gain, traded = trial["frozen"]
+        _, base, baseline_turnover = trial["equal"]
+        margins.append((gain - charge - traded * grid[-1] / 10000,
+                        gain - base - (traded - baseline_turnover) * grid[0] / 10000,
+                        gain - base - (traded - baseline_turnover) * grid[-1] / 10000))
+
+    def blocks(width):
+        return [tuple(sum(values, Fraction()) for values in zip(
+            *(margins[(i+j) % n] for j in range(width)), strict=True)) for i in range(n)]
+
+    first, second = map(blocks, lengths)
+    distribution = []
+    for i, left in enumerate(first):
+        for j, right in enumerate(second):
+            margin, k = min(((a+b)/n, index) for index, (a, b) in enumerate(zip(left, right, strict=True)))
+            distribution.append((margin, i, j, k))
+    distribution.sort()
+    count = len(distribution)
+    failing = sum(margin <= 0 for margin, *_ in distribution)
+    worst, a, b, k = distribution[0]
+    return {"state": "PASS" if (count-failing)*10000 >= minimum_bps*count else "ABSTAIN",
+            "method": "EXHAUSTIVE_CIRCULAR_TWO_BLOCK_V1", "minimum_passing_bps": minimum_bps,
+            "block_lengths": list(lengths), "pairs": count, "failed_pairs": failing,
+            "worst": {"starts": [trials[i]["timestamp"] for i in (a, b)], "margin": float(worst),
+                      "comparator": "FLAT" if k == 0 else "EQUAL", "one_way_bps": grid[0] if k == 1 else grid[-1]},
+            "lower_decile_margin": float(distribution[(count-1)//10][0]),
+            "scope": "Paired circular block sensitivity. Overlap and repeated dates allowed. "
+                     "The passing fraction is neither a probability nor a significance test."}
+
+
 def _block_stability(rows, trips, grid, width, carry=None):
     """Delete contiguous matched dates without changing any predictions or weights."""
     cases = []
@@ -100,7 +141,7 @@ def _block_stability(rows, trips, grid, width, carry=None):
                      "Overlapping deletions are sensitivity checks, not independent trials."}
 
 
-def heldout_votes(runs, labels, cutoff, dates, weights_at, *, round_trip_bps=None, omit_dates=None, carry=None):
+def heldout_votes(runs, labels, cutoff, dates, weights_at, *, round_trip_bps=None, omit_dates=None, carry=None, paired_blocks_bps=None):
     """Leave one prediction date out for target maturity. Never move a missing date."""
     panel = {}
     for index, run in enumerate(runs):
@@ -128,6 +169,12 @@ def heldout_votes(runs, labels, cutoff, dates, weights_at, *, round_trip_bps=Non
         carry = carry_policy(carry)
         if not round_trip_bps:
             raise ValueError("carry requires round trip costs")
+    if paired_blocks_bps is not None:
+        integer(paired_blocks_bps, "paired_blocks_bps", 5000, 10000)
+        if not round_trip_bps or not 8 <= dates <= 32:
+            raise ValueError("paired stress requires cost scenarios and 8 to 32 dates")
+        report["paired_blocks"] = {"state": "UNKNOWN", "minimum_passing_bps": paired_blocks_bps,
+                                   "pairs": None, "failed_pairs": None, "worst": None, "lower_decile_margin": None}
     trips = []
     if round_trip_bps is not None:
         report["round_trips"] = {"state": "UNKNOWN", "scenarios": [], "one_way_bps": round_trip_bps}
@@ -213,6 +260,10 @@ def heldout_votes(runs, labels, cutoff, dates, weights_at, *, round_trip_bps=Non
         if passed and report["stability"]["state"] != "PASS":
             passed = False
             reason = "SENSITIVE_TO_HELDOUT_WINDOW"
+    if paired_blocks_bps is not None:
+        report["paired_blocks"] = _paired_blocks(trips, round_trip_bps, carry, paired_blocks_bps)
+        if passed and report["paired_blocks"]["state"] != "PASS":
+            passed, reason = False, "FRAGILE_PAIRED_NET_MARGINS"
     return {**report, "state": "PASS" if passed else "ABSTAIN", "mean_ic": mean, "mean_difference": gain,
             "equal_mean_ic": float(np.mean([r["equal_ic"] for r in report["rows"]])),
             "nw_tstat": float(tstat) if np.isfinite(tstat) else None,

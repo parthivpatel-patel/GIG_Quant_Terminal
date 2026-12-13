@@ -327,6 +327,10 @@ def main():
                           comparison["round_trips"]["carry"]["mean_charge_per_gross"] is None
                           and "Mean carry per gross" in page.locator("#analysis-summary").inner_text()
                           and "no locate evidence" in page.locator("#analysis-summary").inner_text())
+                    check("missing breadth cannot fabricate passing resampled pairs",
+                          comparison["paired_blocks"]["state"] == "UNKNOWN"
+                          and comparison["paired_blocks"]["pairs"] is None
+                          and "Paired block stress" in page.locator("#analysis-summary").inner_text())
                     check("missing matched entries cannot support a capacity claim",
                           comparison["entry_capacity"]["state"] == "UNKNOWN"
                           and comparison["entry_capacity"]["max_matched_gross_usd"] is None

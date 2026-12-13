@@ -288,3 +288,63 @@ def test_carry_rejects_unbound_or_coerced_terms(tmp_path, change):
         "annual_long_funding_bps": 500, "annual_short_borrow_bps": 1500, **change})
     with pytest.raises(ValueError):
         SignalWorkspace(tmp_path).run(request)
+
+
+def test_paired_blocks_fence_fragile_averages_at_exact_policy_boundary():
+    runs, data, request = example()
+    for row in data["rows"][-30:-9]:
+        row["label_vintages"][0]["target"] /= 20
+    request["model_budget"].update(one_way_cost_bps=[0, 5], paired_blocks_bps=7500)
+    outcome = score_runs(runs, data, request)
+    held = outcome["model_budget"]["heldout"]
+    pairs = held["paired_blocks"]
+    # Exactly four of eight circular starts miss the single strong day.
+    # Two such starts give sixteen nonpositive pairs, all other pairs pass.
+    assert pairs["pairs"] == 64 and pairs["failed_pairs"] == 16
+    assert pairs["state"] == held["state"] == "PASS"
+    assert pairs["worst"]["comparator"] == "FLAT" and pairs["worst"]["one_way_bps"] == 5
+    assert pairs["lower_decile_margin"] == pytest.approx(.0005 - .0005 * 2.0005)
+    request["model_budget"]["paired_blocks_bps"] = 7501
+    blocked = score_runs(runs, data, request)
+    assert blocked["model_budget"]["heldout"]["reason"] == "FRAGILE_PAIRED_NET_MARGINS"
+    assert blocked["model_budget"]["heldout"]["frozen_votes"] == held["frozen_votes"]
+    assert not blocked["rows"] and not blocked["usable_for_portfolio"]
+
+
+def test_all_cost_levels_match_independent_odd_length_exhaustion():
+    from itertools import product
+
+    runs, data, request = example()
+    request["model_budget"].update(validation_dates=9, one_way_cost_bps=[0, 5, 40],
+                                   paired_blocks_bps=9500, carry={"annual_long_funding_bps": 500,
+                                                               "annual_short_borrow_bps": 1500})
+    for i, row in enumerate(data["rows"]):
+        row["label_vintages"][0]["target"] *= 1+(i//3)%3
+    held = score_runs(runs, data, request)["model_budget"]["heldout"]
+    book = held["round_trips"]
+    margins = []
+    for i, j in product(range(9), repeat=2):
+        window = [(i+k)%9 for k in range(4)] + [(j+k)%9 for k in range(5)]
+        scores = []
+        for fee in (0, 5, 40):
+            net = {}
+            for side in ("frozen", "equal"):
+                net[side] = sum(book["positions"][t][side]["gross"]
+                                - book["positions"][t][side]["turnover"]*fee/10000
+                                - book["carry"]["charge_by_window"][t]["per_gross"] for t in window)/9
+            scores.append(net["frozen"] - max(net["equal"], 0))
+        margins.append(min(scores))
+    stress = held["paired_blocks"]
+    assert stress["block_lengths"] == [4, 5] and stress["pairs"] == 81
+    assert stress["worst"]["margin"] == pytest.approx(min(margins))
+    assert stress["lower_decile_margin"] == pytest.approx(sorted(margins)[8])
+    assert stress["failed_pairs"] == sum(v <= 0 for v in margins)
+
+
+@pytest.mark.parametrize("bad", [True, 1, 10001, 9500., "9500", None])
+def test_paired_policy_must_be_bounded_and_explicit(tmp_path, bad):
+    _, _, request = example()
+    request["run_ids"] = ["1"*64, "2"*64]
+    request["model_budget"].update(paired_blocks_bps=bad, one_way_cost_bps=[5])
+    with pytest.raises(ValueError):
+        SignalWorkspace(tmp_path).run(request)

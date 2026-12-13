@@ -347,14 +347,14 @@ def score_runs(runs, dataset, request):
         if trial_report is not None:
             report["multiple_testing"] = trial_report
         if "validation_dates" in budget:
-            prior_policy = {key: value for key, value in budget.items() if key not in {"validation_dates", "one_way_cost_bps", "omit_dates", "entry_capacity", "carry"}}
+            prior_policy = {key: value for key, value in budget.items() if key not in {"validation_dates", "one_way_cost_bps", "omit_dates", "entry_capacity", "carry", "paired_blocks_bps"}}
 
             def freeze(stamp):
                 return score_runs(runs, dataset, {**request, "model_budget": prior_policy, "now": stamp})
 
             validation = heldout_votes(runs, labels, cutoff, budget["validation_dates"], freeze,
                                        round_trip_bps=budget.get("one_way_cost_bps"), omit_dates=budget.get("omit_dates"),
-                                       carry=budget.get("carry"))
+                                       carry=budget.get("carry"), paired_blocks_bps=budget.get("paired_blocks_bps"))
             if "entry_capacity" in budget:
                 capacity = entry_challenge(dataset, validation, budget["entry_capacity"])
                 validation["entry_capacity"] = capacity
@@ -487,7 +487,7 @@ class SignalWorkspace:
             "min_ic_observations": integer(fields.get("min_ic_observations", 5), 2, 200, "min_ic_observations")}
         if "model_budget" in fields:
             keys = {"min_active_models", "max_model_weight_bps"}
-            policy = _fields(fields["model_budget"], keys | {"multiple_testing", "overlap", "validation_dates", "one_way_cost_bps", "omit_dates", "entry_capacity", "carry"}, keys)
+            policy = _fields(fields["model_budget"], keys | {"multiple_testing", "overlap", "validation_dates", "one_way_cost_bps", "omit_dates", "entry_capacity", "carry", "paired_blocks_bps"}, keys)
             request["model_budget"] = {
                 "min_active_models": integer(policy["min_active_models"], 2, 8, "min_active_models"),
                 "max_model_weight_bps": integer(policy["max_model_weight_bps"], 1250, 10000, "max_model_weight_bps"),
@@ -499,6 +499,11 @@ class SignalWorkspace:
                 if "validation_dates" not in policy or grid[-1] == 0:
                     raise ValueError("cost sensitivity requires validation_dates and a positive stress")
                 request["model_budget"]["one_way_cost_bps"] = grid
+            if "paired_blocks_bps" in policy:
+                if "one_way_cost_bps" not in policy:
+                    raise ValueError("paired block sensitivity requires cost scenarios and validation dates")
+                request["model_budget"]["paired_blocks_bps"] = integer(
+                    policy["paired_blocks_bps"], 5000, 10000, "paired_blocks_bps")
             if "carry" in policy:
                 if "one_way_cost_bps" not in policy:
                     raise ValueError("carry requires cost scenarios and validation dates")

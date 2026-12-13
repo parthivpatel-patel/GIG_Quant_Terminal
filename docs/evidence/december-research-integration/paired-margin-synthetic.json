@@ -1,0 +1,1229 @@
+{
+  "as_of": "2026-03-23T20:00:00.000000123+00:00",
+  "dataset_id": "0946a24aff058421cc1c820fed67af4db10af2954840249c490b62813b6a4f52",
+  "diagnostics": [
+    {
+      "adaptive_weight": 0.0,
+      "confidence": {
+        "method": "NO_PROBABILITY_CALIBRATION",
+        "state": "UNKNOWN",
+        "value": null
+      },
+      "dates": [
+        {
+          "ic": -0.3,
+          "instruments": 5,
+          "timestamp": "2026-02-07T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.9999999999999999,
+          "instruments": 5,
+          "timestamp": "2026-02-08T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": -0.49999999999999994,
+          "instruments": 5,
+          "timestamp": "2026-02-09T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": -0.19999999999999998,
+          "instruments": 5,
+          "timestamp": "2026-02-10T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.7,
+          "instruments": 5,
+          "timestamp": "2026-02-11T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": -0.19999999999999998,
+          "instruments": 5,
+          "timestamp": "2026-02-12T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": -0.6,
+          "instruments": 5,
+          "timestamp": "2026-02-13T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.9999999999999999,
+          "instruments": 5,
+          "timestamp": "2026-02-14T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.3,
+          "instruments": 5,
+          "timestamp": "2026-02-15T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": -0.6,
+          "instruments": 5,
+          "timestamp": "2026-02-16T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.9999999999999999,
+          "instruments": 5,
+          "timestamp": "2026-02-17T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.7,
+          "instruments": 5,
+          "timestamp": "2026-02-18T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.09999999999999999,
+          "instruments": 5,
+          "timestamp": "2026-02-19T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.9999999999999999,
+          "instruments": 5,
+          "timestamp": "2026-02-20T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.7,
+          "instruments": 5,
+          "timestamp": "2026-02-21T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.0,
+          "instruments": 5,
+          "timestamp": "2026-02-22T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.8999999999999998,
+          "instruments": 5,
+          "timestamp": "2026-02-23T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.8999999999999998,
+          "instruments": 5,
+          "timestamp": "2026-02-24T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": -0.3,
+          "instruments": 5,
+          "timestamp": "2026-02-25T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.39999999999999997,
+          "instruments": 5,
+          "timestamp": "2026-02-26T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.7999999999999999,
+          "instruments": 5,
+          "timestamp": "2026-02-27T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": -0.7,
+          "instruments": 5,
+          "timestamp": "2026-02-28T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": -0.09999999999999999,
+          "instruments": 5,
+          "timestamp": "2026-03-01T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.8999999999999998,
+          "instruments": 5,
+          "timestamp": "2026-03-02T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": -0.8999999999999998,
+          "instruments": 5,
+          "timestamp": "2026-03-03T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": -0.09999999999999999,
+          "instruments": 5,
+          "timestamp": "2026-03-04T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.8999999999999998,
+          "instruments": 5,
+          "timestamp": "2026-03-05T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": -0.6,
+          "instruments": 5,
+          "timestamp": "2026-03-06T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": -0.6,
+          "instruments": 5,
+          "timestamp": "2026-03-07T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.9999999999999999,
+          "instruments": 5,
+          "timestamp": "2026-03-08T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": -0.7999999999999999,
+          "instruments": 5,
+          "timestamp": "2026-03-09T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": -0.3,
+          "instruments": 5,
+          "timestamp": "2026-03-10T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.7999999999999999,
+          "instruments": 5,
+          "timestamp": "2026-03-11T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": -0.6,
+          "instruments": 5,
+          "timestamp": "2026-03-12T20:00:00.000000123+00:00"
+        }
+      ],
+      "ic_drift": {
+        "binning": "reference_quantiles",
+        "bins": 5,
+        "current_count": 17,
+        "max_ic_drift_psi": null,
+        "pseudocount": 0.5,
+        "psi": 0.3532184866017267,
+        "reference_count": 17,
+        "standardized_mean_shift": -0.4240210543490863,
+        "state": "AVAILABLE",
+        "weight_zeroed": false
+      },
+      "ic_half_life": {
+        "half_life_steps": 0.5751544496051884,
+        "method": "AR1_ABS_PHI_HALF_LIFE",
+        "observations": 34,
+        "phi": -0.29964715556460336,
+        "state": "AVAILABLE"
+      },
+      "ic_hit_rate": 0.5,
+      "ic_ir": 3.993640645957447,
+      "ic_ir_state": "AVAILABLE",
+      "ic_ir_weight_zeroed": false,
+      "ic_nw_state": "AVAILABLE",
+      "ic_pvalue_nw": 0.07735562469002688,
+      "ic_state": "AVAILABLE",
+      "ic_tstat_nw": 1.8231194629991012,
+      "ic_tstat_weight_zeroed": false,
+      "mean_oos_rank_ic": 0.16764705882352937,
+      "min_ic_ir": null,
+      "min_ic_tstat": null,
+      "model": "kalman",
+      "observations": 34,
+      "prediction_kind": "FILTERED_RETURN_STATE",
+      "raw_adaptive_weight": 0.10555555555555553,
+      "run_id": "25429459b25e598a9640d8af3796dea2d1946ed4e8a5a93eeed13e278924edb4",
+      "selected_label_evidence_hash": "84f2d865c9eb6c1d3a53633a35916592ce82ad23be23cdcd35f08de6cf6dfe8d",
+      "two_instrument_dates": 0,
+      "unavailable_budget_gates": []
+    },
+    {
+      "adaptive_weight": 0.0,
+      "confidence": {
+        "method": "NO_PROBABILITY_CALIBRATION",
+        "state": "UNKNOWN",
+        "value": null
+      },
+      "dates": [
+        {
+          "ic": 0.6,
+          "instruments": 5,
+          "timestamp": "2026-02-07T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.7,
+          "instruments": 5,
+          "timestamp": "2026-02-08T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": -0.7,
+          "instruments": 5,
+          "timestamp": "2026-02-09T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.6,
+          "instruments": 5,
+          "timestamp": "2026-02-10T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.3,
+          "instruments": 5,
+          "timestamp": "2026-02-11T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": -0.7999999999999999,
+          "instruments": 5,
+          "timestamp": "2026-02-12T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.09999999999999999,
+          "instruments": 5,
+          "timestamp": "2026-02-13T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.3,
+          "instruments": 5,
+          "timestamp": "2026-02-14T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": -0.8999999999999998,
+          "instruments": 5,
+          "timestamp": "2026-02-15T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": -0.6,
+          "instruments": 5,
+          "timestamp": "2026-02-16T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.3,
+          "instruments": 5,
+          "timestamp": "2026-02-17T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": -0.3,
+          "instruments": 5,
+          "timestamp": "2026-02-18T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.09999999999999999,
+          "instruments": 5,
+          "timestamp": "2026-02-19T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.9999999999999999,
+          "instruments": 5,
+          "timestamp": "2026-02-20T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.7,
+          "instruments": 5,
+          "timestamp": "2026-02-21T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.0,
+          "instruments": 5,
+          "timestamp": "2026-02-22T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.8999999999999998,
+          "instruments": 5,
+          "timestamp": "2026-02-23T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.8999999999999998,
+          "instruments": 5,
+          "timestamp": "2026-02-24T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": -0.3,
+          "instruments": 5,
+          "timestamp": "2026-02-25T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.39999999999999997,
+          "instruments": 5,
+          "timestamp": "2026-02-26T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.7999999999999999,
+          "instruments": 5,
+          "timestamp": "2026-02-27T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": -0.7,
+          "instruments": 5,
+          "timestamp": "2026-02-28T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": -0.09999999999999999,
+          "instruments": 5,
+          "timestamp": "2026-03-01T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.8999999999999998,
+          "instruments": 5,
+          "timestamp": "2026-03-02T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": -0.7,
+          "instruments": 5,
+          "timestamp": "2026-03-03T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": -0.09999999999999999,
+          "instruments": 5,
+          "timestamp": "2026-03-04T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.8999999999999998,
+          "instruments": 5,
+          "timestamp": "2026-03-05T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": -0.6,
+          "instruments": 5,
+          "timestamp": "2026-03-06T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": -0.6,
+          "instruments": 5,
+          "timestamp": "2026-03-07T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.8999999999999998,
+          "instruments": 5,
+          "timestamp": "2026-03-08T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": -0.7999999999999999,
+          "instruments": 5,
+          "timestamp": "2026-03-09T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": -0.6,
+          "instruments": 5,
+          "timestamp": "2026-03-10T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.7,
+          "instruments": 5,
+          "timestamp": "2026-03-11T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": -0.19999999999999998,
+          "instruments": 5,
+          "timestamp": "2026-03-12T20:00:00.000000123+00:00"
+        }
+      ],
+      "ic_drift": {
+        "binning": "reference_quantiles",
+        "bins": 5,
+        "current_count": 17,
+        "max_ic_drift_psi": null,
+        "pseudocount": 0.5,
+        "psi": 0.5673066775228076,
+        "reference_count": 17,
+        "standardized_mean_shift": -0.1500450202601304,
+        "state": "AVAILABLE",
+        "weight_zeroed": false
+      },
+      "ic_half_life": {
+        "half_life_steps": 0.3764850361157229,
+        "method": "AR1_ABS_PHI_HALF_LIFE",
+        "observations": 34,
+        "phi": -0.15864257834895035,
+        "state": "AVAILABLE"
+      },
+      "ic_hit_rate": 0.5294117647058824,
+      "ic_ir": 2.2809763461214,
+      "ic_ir_state": "AVAILABLE",
+      "ic_ir_weight_zeroed": false,
+      "ic_nw_state": "AVAILABLE",
+      "ic_pvalue_nw": 0.3517100102934365,
+      "ic_state": "AVAILABLE",
+      "ic_tstat_nw": 0.944636355902825,
+      "ic_tstat_weight_zeroed": false,
+      "mean_oos_rank_ic": 0.09117647058823526,
+      "min_ic_ir": null,
+      "min_ic_tstat": null,
+      "model": "ridge",
+      "observations": 34,
+      "prediction_kind": "FORWARD_RETURN_ESTIMATE",
+      "raw_adaptive_weight": 0.057407407407407386,
+      "run_id": "b94546a017a24df7c48fb59e6688762cc24cf884fdf34084eeac54c7f7c06ed0",
+      "selected_label_evidence_hash": "35c2a5d9b8588c806ad7cf093902a550ac12d7bce5aa77d17a685476489d940d",
+      "two_instrument_dates": 0,
+      "unavailable_budget_gates": []
+    },
+    {
+      "adaptive_weight": 0.0,
+      "confidence": {
+        "method": "NO_PROBABILITY_CALIBRATION",
+        "state": "UNKNOWN",
+        "value": null
+      },
+      "dates": [
+        {
+          "ic": 0.49999999999999994,
+          "instruments": 5,
+          "timestamp": "2026-02-07T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.6,
+          "instruments": 5,
+          "timestamp": "2026-02-08T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.39999999999999997,
+          "instruments": 5,
+          "timestamp": "2026-02-09T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.7,
+          "instruments": 5,
+          "timestamp": "2026-02-10T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.7,
+          "instruments": 5,
+          "timestamp": "2026-02-11T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.19999999999999998,
+          "instruments": 5,
+          "timestamp": "2026-02-12T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.8999999999999998,
+          "instruments": 5,
+          "timestamp": "2026-02-13T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.09999999999999999,
+          "instruments": 5,
+          "timestamp": "2026-02-14T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.3,
+          "instruments": 5,
+          "timestamp": "2026-02-15T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.7,
+          "instruments": 5,
+          "timestamp": "2026-02-16T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": -0.3,
+          "instruments": 5,
+          "timestamp": "2026-02-17T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.09999999999999999,
+          "instruments": 5,
+          "timestamp": "2026-02-18T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.6,
+          "instruments": 5,
+          "timestamp": "2026-02-19T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.7,
+          "instruments": 5,
+          "timestamp": "2026-02-20T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.7999999999999999,
+          "instruments": 5,
+          "timestamp": "2026-02-21T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": -0.09999999999999999,
+          "instruments": 5,
+          "timestamp": "2026-02-22T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.49999999999999994,
+          "instruments": 5,
+          "timestamp": "2026-02-23T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.39999999999999997,
+          "instruments": 5,
+          "timestamp": "2026-02-24T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.49999999999999994,
+          "instruments": 5,
+          "timestamp": "2026-02-25T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.19999999999999998,
+          "instruments": 5,
+          "timestamp": "2026-02-26T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.7999999999999999,
+          "instruments": 5,
+          "timestamp": "2026-02-27T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.49999999999999994,
+          "instruments": 5,
+          "timestamp": "2026-02-28T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.8999999999999998,
+          "instruments": 5,
+          "timestamp": "2026-03-01T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.8999999999999998,
+          "instruments": 5,
+          "timestamp": "2026-03-02T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.7999999999999999,
+          "instruments": 5,
+          "timestamp": "2026-03-03T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.8999999999999998,
+          "instruments": 5,
+          "timestamp": "2026-03-04T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.19999999999999998,
+          "instruments": 5,
+          "timestamp": "2026-03-05T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.8999999999999998,
+          "instruments": 5,
+          "timestamp": "2026-03-06T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.7999999999999999,
+          "instruments": 5,
+          "timestamp": "2026-03-07T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.7,
+          "instruments": 5,
+          "timestamp": "2026-03-08T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.8999999999999998,
+          "instruments": 5,
+          "timestamp": "2026-03-09T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.9999999999999999,
+          "instruments": 5,
+          "timestamp": "2026-03-10T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.7,
+          "instruments": 5,
+          "timestamp": "2026-03-11T20:00:00.000000123+00:00"
+        },
+        {
+          "ic": 0.7,
+          "instruments": 5,
+          "timestamp": "2026-03-12T20:00:00.000000123+00:00"
+        }
+      ],
+      "ic_drift": {
+        "binning": "reference_quantiles",
+        "bins": 5,
+        "current_count": 17,
+        "max_ic_drift_psi": null,
+        "pseudocount": 0.5,
+        "psi": 0.8169914327514392,
+        "reference_count": 17,
+        "standardized_mean_shift": 0.7912850013921673,
+        "state": "AVAILABLE",
+        "weight_zeroed": false
+      },
+      "ic_half_life": {
+        "half_life_steps": 0.27348516711003173,
+        "method": "AR1_ABS_PHI_HALF_LIFE",
+        "observations": 34,
+        "phi": 0.07930164289025078,
+        "state": "AVAILABLE"
+      },
+      "ic_hit_rate": 0.9411764705882353,
+      "ic_ir": 28.02027663383995,
+      "ic_ir_state": "AVAILABLE",
+      "ic_ir_weight_zeroed": false,
+      "ic_nw_state": "AVAILABLE",
+      "ic_pvalue_nw": 3.962195016526948e-10,
+      "ic_state": "AVAILABLE",
+      "ic_tstat_nw": 8.763071359052983,
+      "ic_tstat_weight_zeroed": false,
+      "mean_oos_rank_ic": 0.5647058823529411,
+      "min_ic_ir": null,
+      "min_ic_tstat": null,
+      "model": "lightgbm",
+      "observations": 34,
+      "prediction_kind": "CROSS_SECTIONAL_RANK_SCORE",
+      "raw_adaptive_weight": 0.35555555555555546,
+      "run_id": "d19cd21404b35b7edd97f0e6c77860e6acf52be9d984abcdc352a29f048843de",
+      "selected_label_evidence_hash": "ac628c22d693ce209fa6d80605d3f7474a7c3c86da48717d33c54ee84b6f1fd7",
+      "two_instrument_dates": 0,
+      "unavailable_budget_gates": []
+    }
+  ],
+  "economically_validated": false,
+  "input_classification": "SYNTHETIC",
+  "library_versions": {
+    "numpy": "2.5.5",
+    "pandas": "3.1.2"
+  },
+  "method": "MODEL_CAPPED_PRIOR_OOS_RANK_IC",
+  "metrics": {
+    "eligible_models": 0,
+    "instruments": 0,
+    "trading_approved": false
+  },
+  "model_budget": {
+    "effective_model_count": null,
+    "eligible_model_names": [
+      "kalman",
+      "lightgbm",
+      "ridge"
+    ],
+    "eligible_models": 3,
+    "heldout": {
+      "embargo_date": "2026-03-13T20:00:00.000000123+00:00",
+      "equal_mean_ic": 0.1776074212631111,
+      "frozen_votes": [
+        {
+          "adaptive_weight": 0.27397260273972607,
+          "model": "kalman",
+          "run_id": "25429459b25e598a9640d8af3796dea2d1946ed4e8a5a93eeed13e278924edb4",
+          "selected_label_evidence_hash": "c6e310abda32d767cc50291f82dc30b28ed2c43b7a9078786685d3fd58d8e879"
+        },
+        {
+          "adaptive_weight": 0.15981735159817348,
+          "model": "ridge",
+          "run_id": "b94546a017a24df7c48fb59e6688762cc24cf884fdf34084eeac54c7f7c06ed0",
+          "selected_label_evidence_hash": "68d3d6f9de12858ee98a4ecfed26ddf9dbded04ae4dee9bbf30316191b5a087d"
+        },
+        {
+          "adaptive_weight": 0.5662100456621004,
+          "model": "lightgbm",
+          "run_id": "d19cd21404b35b7edd97f0e6c77860e6acf52be9d984abcdc352a29f048843de",
+          "selected_label_evidence_hash": "9cfe5df3670186e7658f118b2f0e05ca12912c1c2c6388543d8c1453d5c86750"
+        }
+      ],
+      "mean_difference": 0.38489257873688887,
+      "mean_ic": 0.5625,
+      "method": "FROZEN_OOS_RANK_VOTES_V1",
+      "nw_tstat": 4.726209073675675,
+      "paired_blocks": {
+        "block_lengths": [
+          4,
+          4
+        ],
+        "failed_pairs": 64,
+        "lower_decile_margin": -0.01841367832868179,
+        "method": "EXHAUSTIVE_CIRCULAR_TWO_BLOCK_V1",
+        "minimum_passing_bps": 9000,
+        "pairs": 64,
+        "scope": "Paired circular block sensitivity. Overlap and repeated dates allowed. The passing fraction is neither a probability nor a significance test.",
+        "state": "ABSTAIN",
+        "worst": {
+          "comparator": "FLAT",
+          "margin": -0.018676368452638845,
+          "one_way_bps": 100,
+          "starts": [
+            "2026-03-06T20:00:00.000000123+00:00",
+            "2026-03-06T20:00:00.000000123+00:00"
+          ]
+        }
+      },
+      "reason": "NO_ROBUST_NET_EDGE_OVER_FLAT_AND_EQUAL",
+      "requested_dates": 8,
+      "round_trips": {
+        "economically_validated": false,
+        "positions": [
+          {
+            "end": "2026-03-06T20:00:00.000000123+00:00",
+            "equal": {
+              "gross": 0.0028275006372218414,
+              "long": [
+                "US:AAA",
+                "US:BBB"
+              ],
+              "short": [
+                "US:DDD",
+                "US:EEE"
+              ],
+              "turnover": 2.0003012894498577
+            },
+            "frozen": {
+              "gross": 0.0022332828387437997,
+              "long": [
+                "US:CCC"
+              ],
+              "short": [
+                "US:DDD"
+              ],
+              "turnover": 2.000693038565788
+            },
+            "timestamp": "2026-03-05T20:00:00.000000123+00:00"
+          },
+          {
+            "end": "2026-03-07T20:00:00.000000123+00:00",
+            "equal": {
+              "gross": -0.00033994578666590725,
+              "long": [
+                "US:BBB"
+              ],
+              "short": [
+                "US:CCC",
+                "US:DDD",
+                "US:EEE"
+              ],
+              "turnover": 1.9998068211392168
+            },
+            "frozen": {
+              "gross": 0.00030233321029865534,
+              "long": [
+                "US:BBB"
+              ],
+              "short": [
+                "US:CCC"
+              ],
+              "turnover": 1.9991645421422521
+            },
+            "timestamp": "2026-03-06T20:00:00.000000123+00:00"
+          },
+          {
+            "end": "2026-03-08T20:00:00.000000123+00:00",
+            "equal": {
+              "gross": -0.000807816099875569,
+              "long": [
+                "US:BBB"
+              ],
+              "short": [
+                "US:EEE"
+              ],
+              "turnover": 2.0008814107388915
+            },
+            "frozen": {
+              "gross": 0.0012066597514241995,
+              "long": [
+                "US:CCC"
+              ],
+              "short": [
+                "US:EEE"
+              ],
+              "turnover": 2.0028958865901916
+            },
+            "timestamp": "2026-03-07T20:00:00.000000123+00:00"
+          },
+          {
+            "end": "2026-03-09T20:00:00.000000123+00:00",
+            "equal": {
+              "gross": 0.0037024634974877624,
+              "long": [
+                "US:BBB"
+              ],
+              "short": [
+                "US:EEE"
+              ],
+              "turnover": 2.000463780414416
+            },
+            "frozen": {
+              "gross": 0.0037024634974877624,
+              "long": [
+                "US:BBB"
+              ],
+              "short": [
+                "US:EEE"
+              ],
+              "turnover": 2.000463780414416
+            },
+            "timestamp": "2026-03-08T20:00:00.000000123+00:00"
+          },
+          {
+            "end": "2026-03-10T20:00:00.000000123+00:00",
+            "equal": {
+              "gross": -0.001289330999177829,
+              "long": [
+                "US:BBB"
+              ],
+              "short": [
+                "US:EEE"
+              ],
+              "turnover": 2.000008162866318
+            },
+            "frozen": {
+              "gross": 9.45545944296966e-05,
+              "long": [
+                "US:BBB"
+              ],
+              "short": [
+                "US:CCC"
+              ],
+              "turnover": 1.9986242772727105
+            },
+            "timestamp": "2026-03-09T20:00:00.000000123+00:00"
+          },
+          {
+            "end": "2026-03-11T20:00:00.000000123+00:00",
+            "equal": {
+              "gross": -0.002455470791062897,
+              "long": [
+                "US:BBB"
+              ],
+              "short": [
+                "US:EEE"
+              ],
+              "turnover": 2.0001750427881455
+            },
+            "frozen": {
+              "gross": 0.0030137920356300696,
+              "long": [
+                "US:CCC"
+              ],
+              "short": [
+                "US:AAA"
+              ],
+              "turnover": 1.9997927424880422
+            },
+            "timestamp": "2026-03-10T20:00:00.000000123+00:00"
+          },
+          {
+            "end": "2026-03-12T20:00:00.000000123+00:00",
+            "equal": {
+              "gross": 0.002751723242384263,
+              "long": [
+                "US:BBB"
+              ],
+              "short": [
+                "US:EEE"
+              ],
+              "turnover": 1.9998438201727753
+            },
+            "frozen": {
+              "gross": 0.002751723242384263,
+              "long": [
+                "US:BBB"
+              ],
+              "short": [
+                "US:EEE"
+              ],
+              "turnover": 1.9998438201727753
+            },
+            "timestamp": "2026-03-11T20:00:00.000000123+00:00"
+          },
+          {
+            "end": "2026-03-13T20:00:00.000000123+00:00",
+            "equal": {
+              "gross": -0.0010817390690247564,
+              "long": [
+                "US:BBB"
+              ],
+              "short": [
+                "US:EEE"
+              ],
+              "turnover": 1.9993239333368416
+            },
+            "frozen": {
+              "gross": 0.0018654648528081408,
+              "long": [
+                "US:AAA"
+              ],
+              "short": [
+                "US:EEE"
+              ],
+              "turnover": 2.0022711372586746
+            },
+            "timestamp": "2026-03-12T20:00:00.000000123+00:00"
+          }
+        ],
+        "scenarios": [
+          {
+            "beats_flat_and_equal": true,
+            "difference": 0.0014828611739899598,
+            "equal_net": 0.0004134230789108635,
+            "frozen_net": 0.0018962842529008234,
+            "one_way_bps": 0
+          },
+          {
+            "beats_flat_and_equal": true,
+            "difference": 0.0014826771137400605,
+            "equal_net": -0.0005866271873957903,
+            "frozen_net": 0.0008960499263442703,
+            "one_way_bps": 5
+          },
+          {
+            "beats_flat_and_equal": false,
+            "difference": 0.0014819408727404636,
+            "equal_net": -0.004586828252622406,
+            "frozen_net": -0.003104887379881942,
+            "one_way_bps": 25
+          },
+          {
+            "beats_flat_and_equal": false,
+            "difference": 0.0014791799689919752,
+            "equal_net": -0.019587582247222214,
+            "frozen_net": -0.01810840227823024,
+            "one_way_bps": 100
+          }
+        ],
+        "scope": "Nonoverlapping adjusted-return labels. Half long and half short, fully closed each window. Fixed gross entry. No financing, borrow, execution evidence, or compounding.",
+        "state": "ABSTAIN",
+        "trading_approved": false
+      },
+      "rows": [
+        {
+          "difference": -0.1905694150420948,
+          "equal_ic": 0.7905694150420948,
+          "ic": 0.6,
+          "names": 5,
+          "target_sha256": "f06835b6f6746d8bfd17771ab0cb90ab0f08413fc13be62ac031492cdf9196ef",
+          "timestamp": "2026-03-05T20:00:00.000000123+00:00"
+        },
+        {
+          "difference": 0.7236067977499789,
+          "equal_ic": -0.22360679774997894,
+          "ic": 0.49999999999999994,
+          "names": 5,
+          "target_sha256": "0c7b770aa9c7d839ca97719c5b75306d45a82e4a3126b21d1458c78922966943",
+          "timestamp": "2026-03-06T20:00:00.000000123+00:00"
+        },
+        {
+          "difference": 0.6,
+          "equal_ic": -0.3,
+          "ic": 0.3,
+          "names": 5,
+          "target_sha256": "0cfd49f3a5cbbf6c1ad05ac714f15520371e3d2ec96780a3a39efb7e52483dc2",
+          "timestamp": "2026-03-07T20:00:00.000000123+00:00"
+        },
+        {
+          "difference": 0.0,
+          "equal_ic": 0.8999999999999998,
+          "ic": 0.8999999999999998,
+          "names": 5,
+          "target_sha256": "80d9a30b95257345ca39477d39007a6637b746d1236a66645ccd5662eb32f311",
+          "timestamp": "2026-03-08T20:00:00.000000123+00:00"
+        },
+        {
+          "difference": 0.9668859288553502,
+          "equal_ic": -0.6668859288553501,
+          "ic": 0.3,
+          "names": 5,
+          "target_sha256": "a522eaa2e37b9a661f74d7fafa56788bad9c5c12cbd7f28172747e7159ad86b0",
+          "timestamp": "2026-03-09T20:00:00.000000123+00:00"
+        },
+        {
+          "difference": 0.7,
+          "equal_ic": 0.09999999999999999,
+          "ic": 0.7999999999999999,
+          "names": 5,
+          "target_sha256": "c1d5cad99d28d184a5b168659e40e73e420c43fd75e2889fe73fdfd3e47e8525",
+          "timestamp": "2026-03-10T20:00:00.000000123+00:00"
+        },
+        {
+          "difference": -0.12078268166812334,
+          "equal_ic": 0.8207826816681233,
+          "ic": 0.7,
+          "names": 5,
+          "target_sha256": "421e72922230a642b7a1ba8c8a7b3743868980a917db25571de78b66c98afffe",
+          "timestamp": "2026-03-11T20:00:00.000000123+00:00"
+        },
+        {
+          "difference": 0.39999999999999997,
+          "equal_ic": 0.0,
+          "ic": 0.39999999999999997,
+          "names": 5,
+          "target_sha256": "b81f3257e5e5e6cec2acc59ad03e985104dccc9da856bf8d4a69aaae009d566a",
+          "timestamp": "2026-03-12T20:00:00.000000123+00:00"
+        }
+      ],
+      "scope": "Retrospective weight-policy diagnostic. OOS estimators may refit. No economic or selection-bias validation.",
+      "stability": {
+        "failed_windows": 7,
+        "method": "DELETE_MATCHED_DATES_V1",
+        "omit_dates": 2,
+        "retained_dates": 6,
+        "scope": "Omit each contiguous block once, retaining frozen votes. Require positive rank IC, improvement over equal votes and a net gain over both baselines at every cost. Overlapping deletions are sensitivity checks, not independent trials.",
+        "state": "ABSTAIN",
+        "windows": [
+          {
+            "mean_ic": 0.5666666666666667,
+            "mean_ic_gain": 0.42435054119787113,
+            "omit_from": "2026-03-05T20:00:00.000000123+00:00",
+            "omit_through": "2026-03-06T20:00:00.000000123+00:00",
+            "passes": false,
+            "weakest_cost": {
+              "beats_flat_and_equal": false,
+              "difference": 0.0019638122091064896,
+              "equal_net": -0.019864521953740482,
+              "frozen_net": -0.017900709744633994,
+              "one_way_bps": 100
+            }
+          },
+          {
+            "mean_ic": 0.6166666666666666,
+            "mean_ic_gain": 0.2925889720241886,
+            "omit_from": "2026-03-06T20:00:00.000000123+00:00",
+            "omit_through": "2026-03-07T20:00:00.000000123+00:00",
+            "passes": false,
+            "weakest_cost": {
+              "beats_flat_and_equal": false,
+              "difference": 0.0015317344787024703,
+              "equal_net": -0.01925766896207586,
+              "frozen_net": -0.01772593448337339,
+              "one_way_bps": 100
+            }
+          },
+          {
+            "mean_ic": 0.5499999999999999,
+            "mean_ic_gain": 0.4131901049825184,
+            "omit_from": "2026-03-07T20:00:00.000000123+00:00",
+            "omit_through": "2026-03-08T20:00:00.000000123+00:00",
+            "passes": false,
+            "weakest_cost": {
+              "beats_flat_and_equal": false,
+              "difference": 0.001639851443191505,
+              "equal_net": -0.019930308910642805,
+              "frozen_net": -0.0182904574674513,
+              "one_way_bps": 100
+            }
+          },
+          {
+            "mean_ic": 0.5499999999999999,
+            "mean_ic_gain": 0.35204245017329344,
+            "omit_from": "2026-03-08T20:00:00.000000123+00:00",
+            "omit_through": "2026-03-09T20:00:00.000000123+00:00",
+            "passes": false,
+            "weakest_cost": {
+              "beats_flat_and_equal": false,
+              "difference": 0.0017392858837320334,
+              "equal_net": -0.019851511840546718,
+              "frozen_net": -0.018112225956814686,
+              "one_way_bps": 100
+            }
+          },
+          {
+            "mean_ic": 0.5666666666666667,
+            "mean_ic_gain": 0.2353757835066268,
+            "omit_from": "2026-03-09T20:00:00.000000123+00:00",
+            "omit_through": "2026-03-10T20:00:00.000000123+00:00",
+            "passes": false,
+            "weakest_cost": {
+              "beats_flat_and_equal": false,
+              "difference": 0.0008271049121163672,
+              "equal_net": -0.018825670688498726,
+              "frozen_net": -0.01799856577638236,
+              "one_way_bps": 100
+            }
+          },
+          {
+            "mean_ic": 0.49999999999999994,
+            "mean_ic_gain": 0.41665388526053904,
+            "omit_from": "2026-03-10T20:00:00.000000123+00:00",
+            "omit_through": "2026-03-11T20:00:00.000000123+00:00",
+            "passes": false,
+            "weakest_cost": {
+              "beats_flat_and_equal": false,
+              "difference": 0.0010600589870403006,
+              "equal_net": -0.01949945363324831,
+              "frozen_net": -0.018439394646208012,
+              "one_way_bps": 100
+            }
+          },
+          {
+            "mean_ic": 0.5666666666666665,
+            "mean_ic_gain": 0.4666538852605391,
+            "omit_from": "2026-03-11T20:00:00.000000123+00:00",
+            "omit_through": "2026-03-12T20:00:00.000000123+00:00",
+            "passes": false,
+            "weakest_cost": {
+              "beats_flat_and_equal": false,
+              "difference": 0.001485951311553539,
+              "equal_net": -0.019729827436006844,
+              "frozen_net": -0.018243876124453304,
+              "one_way_bps": 100
+            }
+          }
+        ]
+      },
+      "state": "ABSTAIN",
+      "weight_cutoff": "2026-03-05T20:00:00.000000123+00:00"
+    },
+    "reason": "NO_ROBUST_NET_EDGE_OVER_FLAT_AND_EQUAL",
+    "state": "UNKNOWN"
+  },
+  "model_ids": [
+    "011918102d696bf5f76cfecde1138b1678a1f65609fe1737616d47c8e82ebf64",
+    "0806f67cfb77eebe68b46cb72a5b00233da01880fc7959969617016a5b2d8b35",
+    "14ffc97ef9b917038106e5587cd51411e664d59ac7325ff1a909402dbfc485ec",
+    "1564d0dd52bb95af8030b97d38776448f465e04050defefe9eee1c5b90681ecf",
+    "169a80e2a705ef65db7b7560535b292097d4a8139fdaac1e2be9ff5c6fd74190",
+    "173bbc727ab0db9079670d8e58abcde612bf632c11f9952921c67454e591fe5d",
+    "1fa0d8c9725dfe3e14db2a2f392532b4c58cfbb39d83fd4c99847e00b36b8219",
+    "271997b42375e76c40e4d9ca6dbf30d5b3f60a95812866ea529c0f415514079d",
+    "4513dc3f606d7ab71942030984103393507d9d64c289f50814dbb72b8ab14d60",
+    "5b6e3e8e7fb59fe64d436c5dc83f26bdb6668f0e191064cfec1afed89ad4f5b0",
+    "5e452c39f8042f7035da55b23e163574b07c460cb47f3c4f7d245fd79e057612",
+    "6202b0abf392a46ea7598c0413009eeb94514046ca48b526a6290dad64aac83e",
+    "66129e1253187e19a45dbca1fb0ecdb045096975eca215c786a8f601bd7c2e7c",
+    "6d046a8027d9420cee5d118bbad53c6514e235479bb6b30708b51cc9de0ef360",
+    "78daf24627376d0b0d98e37b30d5d96e2e0b0097df43de2a3a2c61407b4dcfe1",
+    "793eabbd75ae7a5e434097a6d1dbf33e68bfe66524cb287c55a6f19d66584ca7",
+    "7dee4beb74ec36029b2be75895b6c791db755101dc1dc6201c0738c2952e79e7",
+    "8b3ea9fda0b9567b9ef4709159de9070f1808adb241dfea0263a6c54ee1238f2",
+    "9a0722f2a25223f6e2c5dd40b62e01925139aecbbde35b9a52823ed68246431d",
+    "9f2b09eeedb435da57aaaf7392be5c08de16b52ac739912beda45db9c3621506",
+    "acbc590ca609149bd55b76e6a06b20dc72af4172c6dbf9e3b913913a6c81257c",
+    "b1c4e3fb4e169b2d3752c823ff3bf575933e30dbd65b0b3477f6598cbc8a4c4d",
+    "be2fde903c24f39b8951e3c2f8474d0e9f3d3ca0e5361c476c807ba11c207c6c",
+    "c99c8ecf378ed663eff8d2bf45942bf2682ba482df0539c8152c0a8d6d295a5e",
+    "c9e773a1a30ca03d28fb7f07f215b574ff2fa9a58a8685d101de8705b34dd38b",
+    "d24046c0dce5eab54f77a9ee9b0cebde616d0da8d2c35de0c7b6bebbd1bdb5ba",
+    "d517825442b9c01b58d7d9f45e12f8bc5081905aa598a72bd8226e3248a93a36",
+    "e62c2e66066cee0d39438bab4b0792b89aeaaa18f4976951f6d4672948e2c36a",
+    "e7064a9ba3bf51391358e0d85d69256e388ae94e88b4544504202d3e7cdf7493",
+    "f40e2e311fa380081ef850dd47161a7edea610a1d03ad93f992961ff169b231a",
+    "f6d4571b3c4259ac8dab4bc520b23a620d11359a6a0a5ac7fe9774d0d64d9f9e",
+    "f8efd88e46491bad04ec9b38df465e01877e9f0571fb7f68c4bc08e9e58f3873",
+    "faa7db6178863bead58e52f61e6cebd9a89e46d5d6e9bb48f13ce268d1c56118"
+  ],
+  "notes": [
+    "Latest-decision outcome and later-known label revisions are excluded from IC adaptation.",
+    "Two-name rank IC takes +/-1; neither IC nor shrinkage is calibrated confidence or economic validation.",
+    "Nonpositive or insufficient IC gets zero ensemble weight; no automatic sign reversal.",
+    "ic_drift is a descriptive PSI on the prior OOS IC path; max_ic_drift_psi may zero a model weight.",
+    "ic_half_life is a descriptive AR(1) half-life on the OOS IC path, not an alpha lifetime claim.",
+    "ic_ir annualizes mean/std of the OOS IC path; ic_tstat_nw is Newey\u2013West on that path.",
+    "min_ic_ir and min_ic_tstat may zero a model weight; they are not calibrated alpha gates."
+  ],
+  "request": {
+    "lookback": 40,
+    "min_ic_observations": 5,
+    "model_budget": {
+      "max_model_weight_bps": 6000,
+      "min_active_models": 2,
+      "omit_dates": 2,
+      "one_way_cost_bps": [
+        0,
+        5,
+        25,
+        100
+      ],
+      "paired_blocks_bps": 9000,
+      "validation_dates": 8
+    },
+    "now": "2026-03-23T20:00:00.000000123+00:00",
+    "run_ids": [
+      "25429459b25e598a9640d8af3796dea2d1946ed4e8a5a93eeed13e278924edb4",
+      "b94546a017a24df7c48fb59e6688762cc24cf884fdf34084eeac54c7f7c06ed0",
+      "d19cd21404b35b7edd97f0e6c77860e6acf52be9d984abcdc352a29f048843de"
+    ]
+  },
+  "rows": [],
+  "run_ids": [
+    "25429459b25e598a9640d8af3796dea2d1946ed4e8a5a93eeed13e278924edb4",
+    "b94546a017a24df7c48fb59e6688762cc24cf884fdf34084eeac54c7f7c06ed0",
+    "d19cd21404b35b7edd97f0e6c77860e6acf52be9d984abcdc352a29f048843de"
+  ],
+  "schema_version": "pit-oos-model-budget-v1",
+  "scoring_state": "UNKNOWN",
+  "signal_as_of": "2026-03-14T20:00:00.000000123+00:00",
+  "signal_id": "adf07cb4afb00d13d545d355f19bf465e7b047d880156bafc977e5c5f5d95b5d",
+  "source": "authored-persisted-research-fixture-v1",
+  "trading_approved": false,
+  "usable_for_portfolio": false
+}
