@@ -65,6 +65,23 @@ def _exposure_bounds(account, orders):
     return {s: max(abs(lower[s]), abs(upper[s])) for s in lower}
 
 
+def _notional_bounds(snapshot, request, units, bounds, required):
+    """Use decimal marks directly. Option deltas remain model approximations."""
+    gross_by_name: dict[str, Fraction] = {}
+    deltas = {}
+    for symbol in required:
+        instrument = snapshot["instruments"][symbol]
+        value = bounds[symbol] * Fraction(request["marks"][symbol]["price"]) * instrument["multiplier"]
+        name = units[symbol]["underlying_id"]
+        gross_by_name[name] = gross_by_name.get(name, Fraction()) + value
+        deltas[symbol] = (value if instrument["kind"] == "EQUITY"
+                          else bounds[symbol] * abs(Fraction(str(units[symbol]["delta_notional"]))))
+    limits = {"max_gross_notional": sum(gross_by_name.values(), Fraction()),
+              "max_name_notional": max(gross_by_name.values(), default=Fraction()),
+              "max_abs_delta_notional": sum(deltas.values(), Fraction())}
+    return limits, deltas, gross_by_name
+
+
 class FundedRiskWorkspace:
     def __init__(self, base_dir: Path, *, fault_hook=None):
         self.base_dir = Path(base_dir).absolute()
@@ -263,7 +280,7 @@ class FundedRiskWorkspace:
         return units
 
     @staticmethod
-    def _factor_budgets(request, units, quantities, worst_quantity):
+    def _factor_budgets(request, units, quantities, worst_quantity, *, deltas=None):
         """Conservative delta-equivalent USD budgets, never guessed loadings."""
         limits = request["limits"]
         sector_requested = "max_sector_gross_notional" in limits
@@ -278,7 +295,8 @@ class FundedRiskWorkspace:
         age = _seconds(request["now"], known)
         if not 0 <= age <= request["max_age_seconds"]:
             raise RiskMetadataUnavailable("requested risk metadata is stale or future")
-        sectors, factor_bounds, signed_factors = {}, dict.fromkeys(factor_caps, 0.), dict.fromkeys(factor_caps, 0.)
+        zero = Fraction() if deltas is not None else 0.
+        sectors, factor_bounds, signed_factors = {}, dict.fromkeys(factor_caps, zero), dict.fromkeys(factor_caps, 0.)
         underlying_bounds = {}
         for symbol in sorted(worst_quantity):
             unit = units[symbol]
@@ -286,26 +304,37 @@ class FundedRiskWorkspace:
             item = metadata.get(underlying)
             if item is None:
                 raise RiskMetadataUnavailable("a required underlying has no risk metadata")
-            delta_bound = worst_quantity[symbol]*abs(unit["delta_notional"])
-            underlying_bounds[underlying] = underlying_bounds.get(underlying, 0.)+delta_bound
+            delta_bound = (deltas[symbol] if deltas is not None
+                           else worst_quantity[symbol]*abs(unit["delta_notional"]))
+            underlying_bounds[underlying] = underlying_bounds.get(underlying, zero)+delta_bound
             if sector_requested:
                 if item.get("sector") is None:
                     raise RiskMetadataUnavailable("a required sector is unknown")
-                sectors[item["sector"]] = sectors.get(item["sector"], 0.)+delta_bound
+                sectors[item["sector"]] = sectors.get(item["sector"], zero)+delta_bound
             for factor in factor_caps:
                 loading = item["factors"].get(factor)
                 if loading is None:
                     raise RiskMetadataUnavailable("a requested factor loading is unknown")
-                factor_bounds[factor] += delta_bound*abs(loading)
+                factor_bounds[factor] += delta_bound*abs(Fraction(str(loading)) if deltas is not None else loading)
                 signed_factors[factor] += quantities.get(symbol, 0.)*unit["delta_notional"]*loading
+
+        def exceeds(value, cap):
+            return value > (Fraction(str(cap)) if deltas is not None else cap)
+
         violations = []
         if sector_requested:
             violations += ["sector:"+sector for sector, value in sorted(sectors.items())
-                           if value > limits["max_sector_gross_notional"]]
-        violations += ["factor:"+factor for factor, value in sorted(factor_bounds.items()) if value > factor_caps[factor]]
+                           if exceeds(value, limits["max_sector_gross_notional"])]
+        violations += ["factor:"+factor for factor, value in sorted(factor_bounds.items()) if exceeds(value, factor_caps[factor])]
+        evidence = {}
+        if deltas is not None:
+            evidence = {"sector_budget_fractions": {k: str(v) for k, v in sectors.items()},
+                        "factor_budget_fractions": {k: str(v) for k, v in factor_bounds.items()}}
+            underlying_bounds, sectors, factor_bounds = (
+                {k: float(v) for k, v in values.items()} for values in (underlying_bounds, sectors, factor_bounds))
         return {"state": "AVAILABLE", "metadata_source_identity": source, "metadata_available_at": known,
                 "metadata_evidence_state": "CALLER_DECLARED_NOT_INDEPENDENTLY_VALIDATED",
-                "underlying_delta_gross_usd": underlying_bounds, "sector_delta_gross_usd": sectors,
+                **evidence, "underlying_delta_gross_usd": underlying_bounds, "sector_delta_gross_usd": sectors,
                 "factor_abs_budget_usd": factor_bounds, "current_signed_factor_exposure_usd": signed_factors,
                 "method": "SUM_ABSOLUTE_PER_LEG_DELTA_USD_TIMES_ABSOLUTE_LOADING_NO_NETTING_CREDIT",
                 "point_and_budget_units": "USD_DELTA_EQUIVALENT", "calibrated_factor_model": False}, violations
@@ -472,7 +501,21 @@ class FundedRiskWorkspace:
             worst = current+sum(min(0., change*units[s]["scenario_pnl"][name]) for s in required for change in changes.get(s, []))-entry_cost
             scenarios.append({"name": name, "current_model_pnl": current, "worst_async_model_pnl": worst})
         measures["max_scenario_loss"] = max((max(0., -r["worst_async_model_pnl"]) for r in scenarios), default=0.)
-        violations = [key for key, value in measures.items() if value > request["limits"][key]]
+        # Old immutable reports replay their original calculations. Every new
+        # decision, including an offset against a saved report, uses exact marks.
+        if oms is not None:
+            snapshot["notional_comparison"] = "DECIMAL_MARK_BOUNDS_V1"
+        if snapshot.get("notional_comparison") not in (None, "DECIMAL_MARK_BOUNDS_V1"):
+            raise RiskUnavailable("unknown notional comparison")
+        bounds = _exposure_bounds(account, orders)
+        notional, deltas = {}, None
+        if snapshot.get("notional_comparison") is not None or candidate is not None:
+            notional, deltas, gross = _notional_bounds(snapshot, request, units, bounds, required)
+            by_underlying = {k: float(v) for k, v in gross.items()}
+            measures.update({k: float(v) for k, v in notional.items()})
+        violations = [key for key, value in measures.items()
+                      if (notional[key] > Fraction(str(request["limits"][key])) if key in notional
+                          else value > request["limits"][key])]
         available = Decimal(account["available_cash"])
         if candidate is not None and candidate["client_id"] not in existing_clients:
             amount = Decimal(candidate["quantity"])*Decimal(candidate["limit_price"])*snapshot["instruments"][candidate["instrument_id"]]["multiplier"] if candidate["side"] == "buy" else Decimal(0)
@@ -489,7 +532,6 @@ class FundedRiskWorkspace:
         if method not in (None, "EXACT_PARTICIPATION_V1"):
             raise RiskUnavailable("unknown participation comparison")
         exact = cap is not None and (method is not None or candidate is not None)
-        bounds = _exposure_bounds(account, orders) if exact else {}
         for symbol in sorted(required):
             item = request["liquidity"].get(symbol)
             known = item is not None and 0 <= _seconds(request["now"], item["as_of"]) <= request["max_age_seconds"]
@@ -516,7 +558,10 @@ class FundedRiskWorkspace:
         rows = [{"instrument_id": s, "actual_quantity": quantities.get(s, 0.), "worst_working_quantity": worst_quantity[s], **units[s]} for s in sorted(required)]
         historical = self._historical(oms, snapshot, request)
         extension = {}
-        factor_risk, extra_violations = self._factor_budgets(request, units, quantities, worst_quantity)
+        if notional:
+            extension["notional_fractions_usd"] = {key: str(value) for key, value in notional.items()}
+            extension["notional_basis"] = "Exact mark fractions. Option delta uses the declared model estimate."
+        factor_risk, extra_violations = self._factor_budgets(request, units, quantities, worst_quantity, deltas=deltas)
         if factor_risk is not None:
             extension["sector_factor_risk"] = factor_risk
             violations += extra_violations
