@@ -21,6 +21,8 @@ import pandas as pd
 from gig.artifacts import write_immutable
 from gig.checks import integer, number
 from gig.data.validated import PointInTimeStore
+from gig.portfolio.turnover import POLICY as TURNOVER_POLICY
+from gig.portfolio.turnover import constrain_targets
 from gig.research.exit_paths import close_path
 from gig.research.matched_costs import compare_paths
 from gig.research.model_pipeline import sha256
@@ -467,6 +469,7 @@ class ResearchStrategyWorkspace:
             return Contract.admit(sized["state"], sized.get("data"),
                                   source="persisted-research-strategy",
                                   classification=sized["provenance"]["classification"],
+                                  evidence_state=sized["provenance"]["evidence_state"],
                                   as_of=sized["provenance"].get("as_of"),
                                   scope="workspace.research-strategy",
                                   error=sized.get("error"),
@@ -762,6 +765,7 @@ class ResearchStrategyWorkspace:
             return Contract.admit(sized["state"], sized.get("data"),
                                   source="persisted-research-strategy",
                                   classification=sized["provenance"]["classification"],
+                                  evidence_state=sized["provenance"]["evidence_state"],
                                   as_of=sized["provenance"].get("as_of"),
                                   scope="workspace.research-strategy",
                                   error=sized.get("error"),
@@ -2727,82 +2731,18 @@ class ResearchStrategyWorkspace:
         turnover_nav = None
         turnover_cap_applied = False
         if previous_size is not None:
-            prior = {
-                row["instrument_id"]: Decimal(row["target_notional"]) * (
-                    Decimal(1) if row["side"] == "buy" else Decimal(-1))
-                for row in previous_size["rows"]
-            }
-            current = {
-                row["instrument_id"]: Decimal(row["target_notional"]) * (
-                    Decimal(1) if row["side"] == "buy" else Decimal(-1))
-                for row in sized
-            }
-            names = set(prior) | set(current)
-            turnover = sum((abs(current.get(name, Decimal(0)) - prior.get(name, Decimal(0)))
-                            for name in names), Decimal(0)) / Decimal(2)
-            turnover_nav = turnover / portfolio
+            turnover_cap = None
             if "max_size_turnover" in fields:
                 turnover_cap = _positive(fields["max_size_turnover"], "max_size_turnover")
                 if turnover_cap > Decimal("8"):
                     raise ValueError("max_size_turnover must lie in (0, 8]")
-                if turnover_nav > turnover_cap and turnover > 0:
-                    # Blend toward the previous signed notionals so |Δ|/2 ≤ cap * NAV.
-                    # Solve: (1-a)*turnover_nav = turnover_cap  => a = 1 - cap/turnover_nav.
-                    blend = Decimal(1) - (turnover_cap / turnover_nav)
-                    blended: list[dict[str, Any]] = []
-                    for name in sorted(names):
-                        signed = ((Decimal(1) - blend) * current.get(name, Decimal(0))
-                                  + blend * prior.get(name, Decimal(0)))
-                        if signed == 0:
-                            continue
-                        notional = abs(signed)
-                        if name in marks:
-                            price = Decimal(marks[name]["price"])
-                            price_asof = marks[name]["as_of"]
-                        else:
-                            # Fall back to previous mark when a closed name lacks a current mark.
-                            prior_mark = next(row for row in previous_size["rows"]
-                                              if row["instrument_id"] == name)
-                            price = Decimal(prior_mark["reference_price"])
-                            price_asof = previous_size["as_of"]
-                        quantity = int(Fraction(notional) / Fraction(price) / Fraction(lot)) * lot
-                        if quantity <= 0:
-                            continue
-                        prior_row = next((row for row in sized if row["instrument_id"] == name), None)
-                        base = prior_row or {
-                            "instrument_id": name,
-                            "stance": "HOLD",
-                            "research_weight": 0.0,
-                            "uncapped_notional": str(notional),
-                            "capped": False,
-                            "reference_price": str(price),
-                            "price_asof": price_asof,
-                            "trading_approved": False,
-                        }
-                        blended.append({
-                            **base,
-                            "side": "buy" if signed > 0 else "sell",
-                            "target_notional": str(notional),
-                            "quantity": str(quantity),
-                            "turnover_blended": True,
-                        })
-                    sized = blended
-                    turnover_cap_applied = True
-                    if not sized:
-                        return Contract.admit(State.UNAVAILABLE, None,
-                                              source="persisted-research-strategy",
-                                              classification="UNAVAILABLE",
-                                              scope="workspace.research-strategy",
-                                              error=public_error("DATA_UNAVAILABLE"))
-                    current = {
-                        row["instrument_id"]: Decimal(row["target_notional"]) * (
-                            Decimal(1) if row["side"] == "buy" else Decimal(-1))
-                        for row in sized
-                    }
-                    names = set(prior) | set(current)
-                    turnover = sum((abs(current.get(name, Decimal(0)) - prior.get(name, Decimal(0)))
-                                    for name in names), Decimal(0)) / Decimal(2)
-                    turnover_nav = turnover / portfolio
+            constrained = constrain_targets(sized, previous_size["rows"], portfolio, lot, turnover_cap)
+            if constrained is None:
+                return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
+                                      classification="UNAVAILABLE", scope="workspace.research-strategy",
+                                      evidence_state="TURNOVER_CONSTRAINT_CONFLICT",
+                                      error=public_error("DATA_UNAVAILABLE"))
+            sized, turnover_nav, turnover_cap_applied = constrained
         gross = sum((Decimal(row["target_notional"]) for row in sized), Decimal(0))
         net = sum((Decimal(row["target_notional"]) * (1 if row["side"] == "buy" else -1)
                    for row in sized), Decimal(0))
@@ -2838,6 +2778,7 @@ class ResearchStrategyWorkspace:
                 request["max_size_turnover"] = str(
                     _positive(fields["max_size_turnover"], "max_size_turnover"))
                 request["size_turnover_cap_applied"] = turnover_cap_applied
+                request["turnover_policy"] = TURNOVER_POLICY
         if findings is not None:
             request["findings_id"] = findings["findings_id"]
             request["findings_policy"] = findings["policy"]
@@ -2896,7 +2837,7 @@ class ResearchStrategyWorkspace:
                 "Position sizes are research lot targets from screen weights and admitted marks.",
                 "max_name_notional caps each name; target_volatility, max_expected_shortfall, max_gross_exposure, and max_adv_participation constrain notionals.",
                 "ADV caps use trailing close×volume means from the saved panel; they are descriptive liquidity bounds.",
-                "previous_size_id measures one-way NAV turnover; max_size_turnover blends toward the prior signed notionals.",
+                "previous_size_id measures one-way NAV turnover; max_size_turnover funds mandatory cuts before prorating increases.",
                 "Optional findings_id applies FI gate-hold / weight-adjust overlays before sizing; the screen artifact is unchanged.",
                 "Optional calculator_record_id replaces screen research_weight with saved risk-parity / HRP / max-div weights.",
                 "No broker order, OMS prepare, or trading approval is established.",
