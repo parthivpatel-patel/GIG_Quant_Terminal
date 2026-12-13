@@ -296,6 +296,21 @@ def main():
         status, recalled, _ = run("record-replay")
         check("saved guidance changes reverify the two source spans",
               status == 200 and recalled["data"]["rows"] == guidance["data"]["rows"])
+        status, fixture, _ = run("bridge-admit")
+        status, instance, _ = run("xbrl")
+        selected = select("xbrl-bridge")
+        check("bridge identifies the extracted synthetic instance", status == 200
+              and selected["instance_id"] == instance["data"]["record_id"]
+              and fixture["data"]["document_id"] == instance["data"]["document_id"])
+        status, bridge, summary = run("xbrl-bridge")
+        check("rounding cannot explain a three-cent discrepancy", status == 200
+              and "DISCREPANCY" in summary and "-0.03" in summary and "bytes [" in summary
+              and bridge["data"]["rounding_interval"] == ["-0.050", "-0.010"])
+        page.locator("#analysis-summary").screenshot(path=str(args.evidence_dir / "balance-bridge.png"))
+        status, again, _ = run("record-replay")
+        check("saved balance evidence recomputes against original bytes", status == 200
+              and bridge["data"]["record_id"] == again["data"]["record_id"]
+              and bridge["data"]["rows"] == again["data"]["rows"])
         for theme in ("dark", "light"):
             page.evaluate("theme=>document.documentElement.dataset.theme=theme", arg=theme)
             if args.axe:

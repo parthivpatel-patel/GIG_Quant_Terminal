@@ -434,3 +434,81 @@ def compare_periods(corpus: FinancialCorpus, base_record_id: str, comparison_rec
     if ratio is not None:
         body.update(ratio=ratio, ratio_change=_ratio_change(rows, ratio))
     return {**body, "record_id": digest(body)}
+
+
+def balance_bridge(corpus: FinancialCorpus, instance_id: str, duration_id: str,
+                   balance: str, movements: dict, unit: str, as_of: str) -> dict[str, Any]:
+    """Check a caller-selected opening + signed duration facts = closing identity."""
+    report = _saved_instance(corpus, instance_id)
+    cutoff = aware_timestamp(as_of)
+    if aware_timestamp(report["known_at"]) > cutoff:
+        raise ValueError("instance unknown at the selected cutoff")
+    if not isinstance(duration_id, str) or duration_id not in report["contexts"]:
+        raise ValueError("choose a declared duration")
+    context = report["contexts"][duration_id]["declaration"]
+    period = context["period"]
+    if period["kind"] != "DURATION" or date.fromisoformat(period["end_date"]) >= aware_timestamp(report["known_at"]).date():
+        raise ValueError("a completed duration is required")
+    if (not isinstance(movements, dict) or not 1 <= len(movements) <= 12
+            or any(type(v) is not int or v not in (-1, 1) for v in movements.values())
+            or not isinstance(balance, str) or balance in movements):
+        raise ValueError("select a balance and one to twelve distinct signed movement concepts")
+    scheme = context["declared_scheme"]
+    if (not isinstance(unit, str) or not re.fullmatch(r"\{http://www\.xbrl\.org/2003/iso4217\}[A-Z]{3}", unit)
+            or not re.fullmatch(r"[A-Za-z][A-Za-z0-9+.-]*:[^\s]+", scheme)
+            or any(not isinstance(k, str) or len(k) > 512 or not re.fullmatch(
+                r"[A-Za-z][A-Za-z0-9+.-]*:[^\s}]+\}[^\s}]+", k) for k in [balance, *movements])):
+        raise ValueError("absolute concept, entity scheme and monetary unit required")
+    start = date.fromisoformat(period["start_date"])
+    if start == date.min:
+        raise ValueError("opening date is outside the supported calendar")
+    opening = date.fromordinal(start.toordinal()-1).isoformat()
+    groups = _fact_groups(report)
+    def lookup(concept, selected):
+        return groups.get((concept, scheme, context["declared_entity"], tuple(sorted(selected.items())), unit), [])
+
+    legs = [("OPENING", balance, 1, {"kind": "INSTANT", "instant": opening}),
+            *(("MOVEMENT", key, sign, period) for key, sign in sorted(movements.items())),
+            ("CLOSING", balance, -1, {"kind": "INSTANT", "instant": period["end_date"]})]
+    rows = []
+    residual = radius = Decimal(0)
+    precise = True
+    complete = True
+    with localcontext(Context(prec=64)):
+        for role, concept, sign, selected in legs:
+            found = lookup(concept, selected)
+            if len(found) != 1:
+                state = "AMBIGUOUS" if found else "MISSING"
+            elif found[0]["decimal_value"] is None:
+                state = "NIL"
+            else:
+                state = "DECLARED"
+                residual += sign * Decimal(found[0]["decimal_value"])
+                accuracy = found[0]["declared_decimals"]
+                if accuracy is None:
+                    precise = False
+                elif accuracy != "INF":
+                    radius += Decimal("0.5").scaleb(-int(accuracy))
+            complete &= state == "DECLARED"
+            rows.append({"role": role, "coefficient": sign, "concept": concept, "period": selected,
+                         "state": state, "declarations": found})
+        interval = None
+        status = "INCOMPLETE" if not complete else "UNKNOWN_PRECISION"
+        if complete and precise:
+            interval = [format(residual-radius, "f"), format(residual+radius, "f")]
+            status = ("EXACT_DECLARATIONS" if residual == radius == 0 else
+                      "CONSISTENT_WITH_ROUNDING" if abs(residual) <= radius else "DISCREPANCY")
+    contexts = {r["context_id"] for row in rows for r in row["declarations"]}
+    units = {r["unit_id"] for row in rows for r in row["declarations"]}
+    body = {"operation": "xbrl-balance-bridge", "implementation": IMPLEMENTATION, "profile": "signed-movements-v1",
+            "instance_id": instance_id, "duration_id": duration_id, "balance": balance,
+            "movements": movements, "unit": unit, "as_of": cutoff.isoformat(), "known_at": report["known_at"],
+            "classification": report["classification"], "rows": rows, "bridge_state": status,
+            "residual": format(residual, "f") if complete else None, "rounding_interval": interval,
+            "contexts": {k: report["contexts"][k] for k in sorted(contexts | {duration_id})},
+            "units": {k: report["units"][k] for k in sorted(units)},
+            "source_authenticity_state": "UNKNOWN", "issuer_identity_state": "UNKNOWN",
+            "content_truth_state": "UNKNOWN", "trading_approved": False, "certified": False,
+            "scope": "Opening plus caller-signed movements less closing. Closed half-unit rounding intervals. "
+                     "The identity, completeness of movements and financial truth are unverified."}
+    return {**body, "record_id": digest(body)}

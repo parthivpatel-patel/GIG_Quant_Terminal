@@ -17,6 +17,8 @@ from gig.service.serialization import public_error
 from gig.service.workspace import TerminalWorkspace, _fields
 
 RESEARCH = {
+    "xbrl-balance-bridge": ({"instance_id", "duration_id", "balance", "movements", "unit", "as_of"}, set(),
+                            "Opening and closing XBRL declarations with signed movements"),
     "xbrl-period-change": ({"base_record_id", "comparison_record_id", "base_context_id", "comparison_context_id", "as_of"}, {"ratio"}, "Adjacent-period XBRL declaration changes"),
     "xbrl-compare": ({"base_record_id", "comparison_record_id"}, set(), "Same-period XBRL declaration differences"),
     "xbrl-instance": ({"document_id"}, set(), "Standalone XBRL declarations; not verified financial facts"),
@@ -153,6 +155,11 @@ class FinancialIntelligenceWorkspace:
                 from gig.financial_intelligence.xbrl import instance
 
                 data = instance(self.corpus, payload["document_id"])
+            elif operation == "xbrl-balance-bridge":
+                from gig.financial_intelligence.xbrl import balance_bridge
+
+                data = balance_bridge(self.corpus, payload["instance_id"], payload["duration_id"], payload["balance"],
+                                      payload["movements"], payload["unit"], payload["as_of"])
             elif operation == "xbrl-period-change":
                 from gig.financial_intelligence.xbrl import compare_periods
 
