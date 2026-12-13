@@ -7,7 +7,9 @@ caller assumptions; nothing here routes, sizes or approves an order.
 """
 from __future__ import annotations
 
+import heapq
 import math
+from fractions import Fraction
 
 import numpy as np
 
@@ -94,22 +96,31 @@ def participation_schedule(shares, volumes, *, max_participation=.1) -> dict:
     Shares the cap cannot place are reported as unfilled, never forced.
     """
     total = checks.integer(shares, "shares", 1, 10**12)
-    volume = checks.array(volumes, "volumes", dimensions=1, maximum=MAX_INTERVALS)
+    checks.array(volumes, "volumes", dimensions=1, maximum=MAX_INTERVALS)
     rate = checks.number(max_participation, "max_participation", positive=True, high=1.)
-    if np.any(volume < 0) or volume.sum() <= 0:
+    # Preserve integer forecasts above 2**53 and the submitted decimal rate.
+    # An epsilon at the floor can authorize a whole extra share.
+    weights = [Fraction(str(v)) for v in volumes]
+    mass = sum(weights, Fraction())
+    if min(weights) < 0 or mass <= 0:
         raise ValueError("volumes must be nonnegative with a positive total")
-    capacity = np.floor(rate*volume+1e-9).astype(np.int64)
-    placed = min(total, int(capacity.sum()))
-    ideal = placed*volume/volume.sum()
-    slices = np.minimum(np.floor(ideal+1e-9).astype(np.int64), capacity)
-    while slices.sum() < placed:
-        spare = np.where(slices < capacity)[0]
-        best = spare[np.argmax((ideal-slices)[spare])]
-        slices[best] += 1
-    with np.errstate(divide="ignore", invalid="ignore"):
-        used = np.where(volume > 0, slices/volume, 0.)
+    limit = Fraction(str(max_participation))
+    capacity = [int(limit * v) for v in weights]
+    placed = min(total, sum(capacity))
+    ideal = [placed * v / mass for v in weights]
+    slices = [int(value) for value in ideal]
+    # Floor deficits sum to less than the number of intervals. Break equal
+    # shortfalls by original sequence, even when several caps are saturated.
+    spare = [(n - ideal[i], i) for i, n in enumerate(slices) if n < capacity[i]]
+    heapq.heapify(spare)
+    for _ in range(placed - sum(slices)):
+        gap, i = heapq.heappop(spare)
+        slices[i] += 1
+        if slices[i] < capacity[i]:
+            heapq.heappush(spare, (gap + 1, i))
+    used = [float(n / v) if v else 0. for n, v in zip(slices, weights, strict=True)]
     return {"method": "VOLUME_PROPORTIONAL_PARTICIPATION_CAP", "shares": total, "max_participation": rate,
-            "slices": slices.tolist(), "participation": used.tolist(), "scheduled_shares": placed,
+            "slices": slices, "participation": used, "scheduled_shares": placed,
             "unfilled_shares": total-placed, "feasible": placed == total,
             "volume_limits": "VOLUMES_ARE_CALLER_FORECASTS_NOT_OBSERVED_LIQUIDITY",
             "classification": "MODEL_ESTIMATE"}

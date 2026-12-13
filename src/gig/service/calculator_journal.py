@@ -20,7 +20,7 @@ from gig.research.entry_capacity import VolumeWindow
 from gig.service.contracts import Contract, State
 from gig.service.dataset_workspace import PersistedDatasetWorkspace
 from gig.service.quant_analytics import ANALYSES, run
-from gig.service.serialization import dumps, loads, public_error
+from gig.service.serialization import MAX_EXACT_INTEGER, dumps, loads, public_error
 from gig.service.workspace import TerminalWorkspace, _fields
 from gig.timestamps import aware_timestamp
 
@@ -256,7 +256,24 @@ class CalculatorJournal:
         if dumps(body) != row[0] or hashlib.sha256(row[0].encode()).hexdigest() != identity \
                 or body.get("implementation") != IMPLEMENTATION:
             raise ValueError("calculator record integrity failed")
-        again = _journal_calculation(body["kind"], body["inputs"])
+        inputs = body["inputs"]
+        if body["kind"] == "participation-schedule":
+            # Only decode canonical large volume integers in verified stored
+            # inputs. Tagged JSON objects are never accepted on submission.
+            volumes = []
+            for value in inputs["volumes"]:
+                if isinstance(value, dict):
+                    if (set(value) != {"$integer"} or not isinstance(value["$integer"], str)
+                            or not 1 <= len(value["$integer"]) <= 20
+                            or not value["$integer"].isascii() or not value["$integer"].isdecimal()):
+                        raise ValueError("invalid volume encoding")
+                    number = int(value["$integer"])
+                    if number <= MAX_EXACT_INTEGER or str(number) != value["$integer"]:
+                        raise ValueError("noncanonical volume encoding")
+                    value = number
+                volumes.append(value)
+            inputs = {**inputs, "volumes": volumes}
+        again = _journal_calculation(body["kind"], inputs)
         if dumps(again) != dumps(body["result"]):
             raise ValueError("calculator replay changed")
         return {**body, "record_id": identity, "replay_state": "REPRODUCED_FROM_PINNED_INPUTS"}
