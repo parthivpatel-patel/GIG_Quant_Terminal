@@ -22,7 +22,7 @@ from gig.artifacts import write_immutable
 from gig.checks import integer, number
 from gig.data.validated import PointInTimeStore
 from gig.portfolio.turnover import POLICY as TURNOVER_POLICY
-from gig.portfolio.turnover import constrain_targets
+from gig.portfolio.turnover import REBALANCE_POLICY, allocation_eligible, constrain_targets
 from gig.research.exit_paths import close_path
 from gig.research.matched_costs import compare_paths
 from gig.research.model_pipeline import sha256
@@ -1856,6 +1856,7 @@ class ResearchStrategyWorkspace:
                     exposure_id = factor_rebalanced["data"].get("exposure_id")
         source_size_id = result.get("size_id")
         materialized_size_id = None
+        materialization: dict[str, Any] | None = None
         if plan.get("materialize_rebalance") and source_size_id:
             mat_payload: dict[str, Any] | None = None
             # Prefer factor shrink materialization when both proposals exist.
@@ -1871,6 +1872,10 @@ class ResearchStrategyWorkspace:
                 }
             if mat_payload is not None:
                 materialized = self.size_from_rebalance(mat_payload).to_dict()
+                materialization = {"state": materialized["state"],
+                                   "evidence_state": materialized["provenance"]["evidence_state"],
+                                   "proposal_id": next(v for k, v in mat_payload.items() if k != "now"),
+                                   "source_size_id": source_size_id}
                 if (materialized["state"] == State.AVAILABLE.value
                         and isinstance(materialized.get("data"), dict)):
                     materialized_size_id = materialized["data"]["size_id"]
@@ -1922,6 +1927,7 @@ class ResearchStrategyWorkspace:
             "watch_id": result.get("watch_id"),
             "screen_id": result.get("screen_id"),
             "size_id": tick_size_id,
+            "materialization": materialization,
             "source_size_id": source_size_id if materialized_size_id is not None else None,
             "previous_size_id": request.get("previous_size_id"),
             "cost_id": result.get("cost_id"),
@@ -2917,6 +2923,14 @@ class ResearchStrategyWorkspace:
         lot = _whole_lot(fields.get("lot_size", source["request"]["lot_size"]))
         portfolio = Decimal(source["request"]["portfolio_notional"])
         source_by_name = {row["instrument_id"]: row for row in source["rows"]}
+        def conflict() -> Contract:
+            return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
+                                  classification="UNAVAILABLE", scope="workspace.research-strategy",
+                                  evidence_state="REBALANCE_SOURCE_CONFLICT", error=public_error("DATA_UNAVAILABLE"))
+
+        if not allocation_eligible(source):
+            return conflict()
+        seen = set()
         marks = dict(source.get("marks") or {})
         sized: list[dict[str, Any]] = []
         actions_kept = 0
@@ -2935,28 +2949,25 @@ class ResearchStrategyWorkspace:
                 actions_shrunk += 1
             else:
                 raise ValueError("rebalance row action must be KEEP, TRADE, SKIP, or SHRINK")
+            name = row["instrument_id"]
+            if name in seen:
+                return conflict()
+            seen.add(name)
             side = row["side"]
-            if side == "flat":
-                continue
             notional = Decimal(row["target_notional"])
-            if notional <= 0:
+            if side == "flat" and notional == 0:
                 continue
+            base = source_by_name.get(name)
             price = Decimal(row["reference_price"])
-            if price <= 0:
-                raise ValueError("rebalance reference_price must be positive")
+            if (not base or side != base["side"] or not 0 < notional <= Decimal(base["target_notional"])
+                    or price <= 0 or price != Decimal(base["reference_price"])
+                    or name not in marks or price != Decimal(marks[name]["price"])):
+                return conflict()
             quantity = int(Fraction(notional) / Fraction(price) / Fraction(lot)) * lot
+            if quantity > Decimal(base["quantity"]):
+                return conflict()
             if quantity <= 0:
                 continue
-            base = source_by_name.get(row["instrument_id"]) or {
-                "instrument_id": row["instrument_id"],
-                "stance": "HOLD",
-                "research_weight": float(row.get("research_weight") or 0),
-                "uncapped_notional": str(notional),
-                "capped": False,
-                "reference_price": str(price),
-                "price_asof": source["as_of"],
-                "trading_approved": False,
-            }
             sized.append({
                 **base,
                 "side": side,
@@ -2967,11 +2978,6 @@ class ResearchStrategyWorkspace:
                 "rebalance_action": action,
                 "rebalance_skip_reason": row.get("skip_reason"),
                 "trading_approved": False,
-            })
-            marks.setdefault(row["instrument_id"], {
-                "instrument_id": row["instrument_id"],
-                "price": str(price),
-                "as_of": source["as_of"],
             })
         if not sized:
             return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
@@ -3006,6 +3012,7 @@ class ResearchStrategyWorkspace:
             "size_turnover_nav": str(turnover_nav),
             proposal_key: proposal_id,
             "materialized_from": origin,
+            "source_guard": REBALANCE_POLICY,
             "rebalance_mode": (proposal.get("request") or {}).get("mode"),
         }
         body = {

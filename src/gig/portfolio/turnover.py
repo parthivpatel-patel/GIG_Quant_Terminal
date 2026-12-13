@@ -2,6 +2,7 @@
 from decimal import ROUND_DOWN, Decimal, localcontext
 from fractions import Fraction
 
+REBALANCE_POLICY = "SUBSET_OF_SCREENED_LOTS_V1"
 POLICY = "MANDATORY_REDUCTIONS_FIRST_V1"
 
 
@@ -58,4 +59,6 @@ def constrain_targets(rows: list[dict], previous: list[dict], nav: Decimal, lot:
 def allocation_eligible(size: dict) -> bool:
     """Keep older blends replayable without authorizing a new simulation."""
     request = size["request"]
+    if request.get("materialized_from") and request.get("source_guard") != REBALANCE_POLICY:
+        return False
     return not request.get("size_turnover_cap_applied") or request.get("turnover_policy") == POLICY

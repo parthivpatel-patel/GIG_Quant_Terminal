@@ -86,3 +86,40 @@ def test_legacy_unbounded_blend_can_be_read_but_cannot_prepare_orders(setup, mon
     prepared = ws.allocations.prepare({"now": decision.isoformat(),
                                        "allocation_id": plan["data"]["allocation_id"]})
     assert prepared.to_dict()["state"] == "UNAVAILABLE"
+
+
+def test_skip_cannot_reinstate_an_outsize_prior_book_after_restart(setup, tmp_path):
+    ws, decision, screen, params = setup
+    now = decision.isoformat()
+    request = dict(screen_id=screen["screen_id"], now=now, lot_size=1, portfolio_notional="100000",
+                   max_name_notional="20000", max_age_seconds=params["max_age_seconds"])
+    old = ws.size(request).to_dict()["data"]
+    smaller = ws.size({**request, "max_name_notional": "1000",
+                       "previous_size_id": old["size_id"]}).to_dict()["data"]
+    skip = ws.cost_rebalance(dict(size_id=smaller["size_id"], previous_size_id=old["size_id"],
+                                  now=now, mode="SKIP_BELOW_COST", min_trade_notional="1000000")).to_dict()["data"]
+    assert all(row["action"] == "SKIP" and Decimal(row["target_notional"]) == 20000 for row in skip["rows"])
+    before = set(ws._path("sizes").iterdir())
+    for instance in (ws, ResearchStrategyWorkspace(tmp_path)):
+        result = instance.size_from_rebalance(dict(now=now, rebalance_id=skip["rebalance_id"])).to_dict()
+        assert result["state"] == "UNAVAILABLE" and result["data"] is None
+        assert result["provenance"]["evidence_state"] == "REBALANCE_SOURCE_CONFLICT"
+        assert set(ws._path("sizes").iterdir()) == before
+
+
+def test_rebalanced_lots_preserve_parent_price_side_and_quantity(setup, monkeypatch):
+    ws, decision, screen, params = setup
+    now = decision.isoformat()
+    size = ws.size(dict(screen_id=screen["screen_id"], now=now, lot_size=1, portfolio_notional="100000",
+                        max_name_notional="20000", max_age_seconds=params["max_age_seconds"])).to_dict()["data"]
+    book = ws.cost_rebalance(dict(size_id=size["size_id"], now=now, mode="SKIP_BELOW_COST",
+                                  min_trade_notional="1")).to_dict()["data"]
+    payload = dict(now=now, rebalance_id=book["rebalance_id"])
+    good = ws.size_from_rebalance(payload).to_dict()["data"]
+    assert allocation_eligible(good) and good["request"]["source_guard"] == "SUBSET_OF_SCREENED_LOTS_V1"
+    first, *others = book["rows"]
+    for change in (dict(instrument_id="absent"), dict(side="sell" if first["side"] == "buy" else "buy"),
+                   dict(reference_price="1"), dict(target_notional="20001"), dict(instrument_id=others[0]["instrument_id"])):
+        proposal = {**book, "rows": [{**first, **change}, *others]}
+        monkeypatch.setattr(ws, "load_rebalance", lambda _, proposal=proposal: proposal)
+        assert ws.size_from_rebalance(payload).to_dict()["state"] == "UNAVAILABLE"

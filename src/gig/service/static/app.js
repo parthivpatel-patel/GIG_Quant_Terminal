@@ -1750,8 +1750,33 @@
   $("scan-line").addEventListener("change", drawScanLine);
   function renderAnalysisSummary(result) {
     const data = result.data;
+    const stop = result.provenance?.evidence_state;
+    if (result.state === "UNAVAILABLE" && ["TURNOVER_CONSTRAINT_CONFLICT", "REBALANCE_SOURCE_CONFLICT"].includes(stop)) {
+      $("analysis-summary-title").textContent = "Target book blocked";
+      $("analysis-summary-values").replaceChildren();
+      $("analysis-summary-note").textContent = (stop === "TURNOVER_CONSTRAINT_CONFLICT"
+        ? "Required reductions or lot constraints conflict with the turnover budget. Compare the prior book with current caps."
+        : "The proposal cannot be reconciled to the screened lots. Review skipped reductions, marks and the original limits.")
+        + " No new size was saved.";
+      $("analysis-summary").classList.remove("hidden");
+      return;
+    }
     if (!["AVAILABLE", "STALE"].includes(result.state) || !isObject(data)) return;
     const entries = [];
+    if (data.size_id && data.request?.max_name_notional && data.metrics?.gross_notional != null && Array.isArray(data.rows)) {
+      entries.push(["Research targets", data.rows.length + " · " + data.input_classification],
+        ["Gross target (USD)", data.metrics.gross_notional], ["Per-name limit (USD)", data.request.max_name_notional],
+        ["One-way target turnover / NAV", data.metrics.size_turnover_nav ?? "No prior book"]);
+      if (data.request.turnover_policy === "MANDATORY_REDUCTIONS_FIRST_V1") {
+        entries.push(["Turnover ceiling / NAV", data.request.max_size_turnover],
+          ["Required reductions first", data.metrics.size_turnover_cap_applied ? "Additions limited" : "Within budget"]);
+      }
+      if (data.request.source_guard === "SUBSET_OF_SCREENED_LOTS_V1") entries.push(["Screened lots", "Source limits verified"]);
+      for (const row of data.rows.slice(0, 8)) entries.push([row.instrument_id, row.side + " · " + row.quantity + " units at " + row.reference_price]);
+      if (data.rows.length > 8) entries.push(["Further names in raw results", data.rows.length - 8]);
+    }
+    if (data.materialization) entries.push(["Rebalanced targets", data.materialization.state === "AVAILABLE"
+      ? "Saved within source limits" : "Source retained · " + data.materialization.evidence_state]);
     showScan(data);
     if (data.passive_queue) {
       const queue = data.passive_queue;

@@ -68,11 +68,11 @@ def main():
                     ready = "!document.getElementById('refresh').disabled"
                     page.wait_for_function(ready)
 
-                    def action(kind, endpoint=None, *, expect="AVAILABLE", change=None):
+                    def action(kind, endpoint=None, *, expect="AVAILABLE", change=None, explicit=False):
                         endpoint = endpoint or kind
                         page.locator("#analytics-kind").select_option("workspace-" + kind)
                         if change:
-                            payload = json.loads(page.locator("#analytics-input").input_value())
+                            payload = {} if explicit else json.loads(page.locator("#analytics-input").input_value())
                             payload.update(change)
                             page.locator("#analytics-input").fill(json.dumps(payload))
                         with page.expect_response(lambda r: r.url.endswith("/api/v1/workspace/" + endpoint)) as exchange:
@@ -415,6 +415,34 @@ def main():
                           and stopped["preparation_stop"]["prepared_orders"] == stopped["committed_ticks"] == 0
                           and "Stopped before preparation" in page.locator("#analysis-summary").inner_text())
                     page.locator("#analysis-summary").screenshot(path=str(output / "preparation-stop.png"))
+                    prior = action("size-replay", "research-strategy", change={"size_id": outcome["size_id"]})["data"]
+                    sizing = dict(operation="size", now=decision, screen_id=prior["screen_id"],
+                                  portfolio_notional="100000", max_name_notional="1000", lot_size=1,
+                                  previous_size_id=prior["size_id"])
+                    conflict = action("research-size", "research-strategy", expect="UNAVAILABLE", explicit=True,
+                                      change={**sizing, "max_size_turnover": ".0001"})
+                    summary = page.locator("#analysis-summary")
+                    check("blocked turnover clears prior targets", conflict["provenance"]["evidence_state"] ==
+                          "TURNOVER_CONSTRAINT_CONFLICT" and "Target book blocked" in summary.inner_text()
+                          and "Gross target" not in summary.inner_text())
+                    lower = action("research-size", "research-strategy", explicit=True, change=sizing)["data"]
+                    proposal = action("research-cost-rebalance", "research-strategy", explicit=True, change={
+                        "operation": "cost-rebalance", "size_id": lower["size_id"], "now": decision,
+                        "previous_size_id": prior["size_id"], "adv_lookback_bars": 10,
+                        "mode": "SKIP_BELOW_COST", "min_trade_notional": "1000000"})["data"]
+                    rejected = action("size-from-rebalance", "research-strategy", expect="UNAVAILABLE", explicit=True,
+                                      change={"operation": "size-from-rebalance", "now": decision,
+                                              "rebalance_id": proposal["rebalance_id"]})
+                    check("cost skip cannot reinstate a larger prior book",
+                          rejected["provenance"]["evidence_state"] == "REBALANCE_SOURCE_CONFLICT"
+                          and "No new size was saved" in summary.inner_text())
+                    raised = action("research-size", "research-strategy", explicit=True, change={
+                        **sizing, "max_name_notional": "8000", "max_size_turnover": ".001",
+                        "previous_size_id": lower["size_id"]})["data"]
+                    check("budgeted increase replays with screened lot counts",
+                          action("size-replay", "research-strategy")["data"]["size_id"] == raised["size_id"]
+                          and "Additions limited" in summary.inner_text() and "units at" in summary.inner_text())
+                    summary.screenshot(path=str(output / "turnover-priority.png"))
                     check("no JavaScript exceptions", not errors, errors)
                     browser.close()
             except Exception as exc:
