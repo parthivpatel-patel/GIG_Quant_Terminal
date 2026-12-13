@@ -602,19 +602,19 @@ class SignalWorkspace:
             row = connection.execute("SELECT as_of FROM signals WHERE identity=?", (identity,)).fetchone()
         if row is None or row[0] != document["as_of"]:
             raise ValueError("signal index differs from preserved artifact")
-        dataset = PersistedDatasetWorkspace(self.base_dir).load(document["dataset_id"])
         if schema == FACTOR_SCHEMA:
-            if score_factor_dataset(dataset, document["request"]) != body:
+            dataset = PersistedDatasetWorkspace(self.base_dir).load(document["request"]["dataset_id"])
+            if _hash(score_factor_dataset(dataset, document["request"])) != identity:
                 raise ValueError("signal evidence differs from deterministic replay")
             return document
         if schema == PAIRS_SCHEMA:
             from gig.service.pairs_workspace import PairsResearchWorkspace
             pair_run = PairsResearchWorkspace(self.base_dir).load(document["request"]["pair_run_id"])
-            if score_pair_run(pair_run, document["request"]) != body:
+            if _hash(score_pair_run(pair_run, document["request"])) != identity:
                 raise ValueError("signal evidence differs from deterministic replay")
             return document
-        runs = [PersistedResearchWorkspace(self.base_dir).load(i) for i in document["run_ids"]]
-        if score_runs(runs, dataset, document["request"]) != body:
+        request, runs, dataset = self.resolve_ensemble(document["request"])
+        if _hash(score_runs(runs, dataset, request)) != identity:
             raise ValueError("signal evidence differs from deterministic replay")
         return document
 
