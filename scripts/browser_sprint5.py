@@ -211,6 +211,12 @@ def main():
                           any(float(x["signed_delta_usd"]) for x in delta["per_unit"][0]["scenarios"])
                           and "Stressed gross dollar delta" in page.locator("#analysis-summary").inner_text())
                     page.locator("#analysis-summary").screenshot(path=str(output / "shocked-delta.png"))
+                    offsets = basket["basket"]["offset_review"]
+                    check("hypothetical offsets do not override a flat selection",
+                          offsets["selected"] == [] and offsets["orders_submitted"] == 0
+                          and offsets["per_unit"][0]["after_usd"] <= offsets["per_unit"][0]["before_usd"]
+                          and "Flat · no offset" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "vertical-offsets.png"))
                     stress = basket["basket"]["expiry_stress"]
                     check("all-price expiry floor remains zero for a flat allocation",
                           float(stress["minimum_pnl_usd"]) == 0 and stress["loss_limit_usd"] == "250"

@@ -1033,7 +1033,7 @@
   examples["workspace-research-options-basket"] = { operation: "options-basket", structures_id: "0".repeat(64),
     basket_policy: { ranks: [1], max_units_each: 4, max_debit_usd: "3000", entry_fee_per_contract_usd: "0.65",
       max_abs_vega_usd: "100", max_expiry_loss_usd: "250",
-      pre_expiry: {days: 5, max_loss_usd: "125", max_gross_delta_usd: "5000", shocks: [
+      pre_expiry: {days: 5, max_loss_usd: "125", max_gross_delta_usd: "5000", offset_review: {lot_size: 1, max_shares_per_name: 100}, shocks: [
         {spot_bps: -500, iv_bps: 300}, {spot_bps: 0, iv_bps: 0}, {spot_bps: 500, iv_bps: -200}]},
       spot_shocks_bps: [-2000, 0, 2000] } };
   examples["workspace-research-options-structures"] = { operation: "options-structures", screen_id: "0".repeat(64), options_run_ids: ["0".repeat(64)], width_strikes: 1 };
@@ -2364,6 +2364,17 @@
           for (const item of delta.witness) entries.push([item.underlying_id + " · net dollar delta",
             showUSD(item.signed_delta_usd) + " at spot " + item.spot_bps / 100 + "% · IV " + item.iv_bps / 100 + " pts"]);
           entries.push(["Delta scope", delta.scope]);
+        }
+        if (b.offset_review) {
+          const review = b.offset_review;
+          entries.push(["Hypothetical offsets", "Lot " + review.lot_size + " · up to " + review.max_shares_per_name + " shares per name"],
+            ["Selected basket", review.selected.length ? showUSD(review.gross_residual_usd) + " gross residual delta" : "Flat · no offset"]);
+          for (const row of [...review.selected, ...review.per_unit]) {
+            const name = row.structure_rank ? "spread " + row.structure_rank + " alone" : "selected units";
+            entries.push([row.underlying_id + " · " + name, row.signed_shares + " hypothetical shares · peak |delta| " +
+              showUSD(row.before_usd) + " → " + showUSD(row.after_usd)]);
+          }
+          entries.push(["Offset limits", review.scope]);
         }
         if (b.expiry_stress) {
           const stress = b.expiry_stress;
