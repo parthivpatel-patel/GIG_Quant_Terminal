@@ -443,6 +443,13 @@ def main():
                           action("size-replay", "research-strategy")["data"]["size_id"] == raised["size_id"]
                           and "Additions limited" in summary.inner_text() and "units at" in summary.inner_text())
                     summary.screenshot(path=str(output / "turnover-priority.png"))
+                    costs = action("research-estimate-cost", "research-strategy", explicit=True, change={
+                        "operation": "estimate-cost", "size_id": raised["size_id"], "now": decision,
+                        "previous_size_id": lower["size_id"], "adv_lookback_bars": 10})["data"]
+                    check("modeled costs identify a fixed volume window without promising capacity",
+                          costs["rows"][0]["volume_window"]["bars_sha256"][:12] in summary.inner_text()
+                          and "Execution capacity unknown" in summary.inner_text())
+                    summary.screenshot(path=str(output / "volume-window.png"))
                     check("no JavaScript exceptions", not errors, errors)
                     browser.close()
             except Exception as exc:

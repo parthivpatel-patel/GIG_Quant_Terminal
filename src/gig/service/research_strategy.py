@@ -23,6 +23,7 @@ from gig.checks import integer, number
 from gig.data.validated import PointInTimeStore
 from gig.portfolio.turnover import POLICY as TURNOVER_POLICY
 from gig.portfolio.turnover import REBALANCE_POLICY, allocation_eligible, constrain_targets
+from gig.research.entry_capacity import VolumeWindow, conservative_amount
 from gig.research.exit_paths import close_path
 from gig.research.matched_costs import compare_paths
 from gig.research.model_pipeline import sha256
@@ -73,6 +74,13 @@ def _positive(value: Any, name: str) -> Decimal:
     if not number.is_finite() or number <= 0:
         raise ValueError(f"{name} must be a positive decimal")
     return number
+
+
+def _liquidity_stop(missing: bool) -> Contract:
+    return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
+                          classification="UNAVAILABLE", scope="workspace.research-strategy",
+                          evidence_state="INCOMPLETE_VOLUME_WINDOW" if missing else "ZERO_WINDOW_VOLUME",
+                          error=public_error("DATA_UNAVAILABLE"))
 
 
 def _whole_lot(value: Any) -> int:
@@ -2683,36 +2691,14 @@ class ResearchStrategyWorkspace:
         if "max_adv_participation" in fields:
             participation = _positive(fields["max_adv_participation"], "max_adv_participation")
             lookback = fields["adv_lookback_bars"]
-            panel = pd.DataFrame(dataset["panel_rows"])
-            if not {"timestamp", "instrument_id", "close", "volume"}.issubset(panel.columns):
-                return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
-                                      classification="UNAVAILABLE", scope="workspace.research-strategy",
-                                      error=public_error("DATA_UNAVAILABLE"))
-            panel = panel.copy()
-            panel["timestamp"] = pd.to_datetime(panel["timestamp"], utc=True)
-            panel = panel.loc[panel["timestamp"] <= pd.Timestamp(at)]
-            panel["close"] = pd.to_numeric(panel["close"], errors="coerce")
-            panel["volume"] = pd.to_numeric(panel["volume"], errors="coerce")
-            panel = panel.dropna(subset=["close", "volume"])
-            panel = panel.loc[panel["volume"] > 0]
+            volume_window = VolumeWindow(dataset, at, lookback)
             limited: list[dict[str, Any]] = []
             for row in sized:
-                symbol = row["instrument_id"]
-                history = panel.loc[panel["instrument_id"] == symbol].sort_values("timestamp")
-                if len(history) < lookback:
-                    return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
-                                          classification="UNAVAILABLE",
-                                          scope="workspace.research-strategy",
-                                          error=public_error("DATA_UNAVAILABLE"))
-                recent = history.tail(lookback)
-                dollar = (recent["close"] * recent["volume"]).astype(float)
-                adv = Decimal(str(float(dollar.mean())))
-                if adv <= 0:
-                    return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
-                                          classification="UNAVAILABLE",
-                                          scope="workspace.research-strategy",
-                                          error=public_error("DATA_UNAVAILABLE"))
-                cap = adv * participation
+                measured = volume_window.measure(row["instrument_id"])
+                if measured is None or measured[0] <= 0:
+                    return _liquidity_stop(measured is None)
+                adv, _, evidence = measured
+                cap = conservative_amount(Fraction(adv) * Fraction(participation))
                 notional = min(Decimal(row["target_notional"]), cap)
                 price = Decimal(row["reference_price"])
                 quantity = int(Fraction(notional) / Fraction(price) / Fraction(lot)) * lot
@@ -2723,6 +2709,7 @@ class ResearchStrategyWorkspace:
                     "target_notional": str(notional),
                     "quantity": str(quantity),
                     "adv_dollar": str(adv),
+                    "volume_window": evidence,
                     "adv_cap": str(cap),
                     "adv_capped": Decimal(row["target_notional"]) > cap,
                 }
@@ -3132,18 +3119,7 @@ class ResearchStrategyWorkspace:
             for row in previous["rows"]:
                 marks.setdefault(row["instrument_id"], row)
         names = sorted(set(current) | set(prior))
-        panel = pd.DataFrame(dataset["panel_rows"])
-        if not {"timestamp", "instrument_id", "close", "volume"}.issubset(panel.columns):
-            return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
-                                  classification="UNAVAILABLE", scope="workspace.research-strategy",
-                                  error=public_error("DATA_UNAVAILABLE"))
-        panel = panel.copy()
-        panel["timestamp"] = pd.to_datetime(panel["timestamp"], utc=True)
-        panel = panel.loc[panel["timestamp"] <= pd.Timestamp(at)]
-        panel["close"] = pd.to_numeric(panel["close"], errors="coerce")
-        panel["volume"] = pd.to_numeric(panel["volume"], errors="coerce")
-        panel = panel.dropna(subset=["close", "volume"])
-        panel = panel.loc[panel["volume"] > 0]
+        volume_window = VolumeWindow(dataset, at, lookback)
         bp = Decimal("0.0001")
         rows_out: list[dict[str, Any]] = []
         total_notional = Decimal(0)
@@ -3160,19 +3136,10 @@ class ResearchStrategyWorkspace:
             if price <= 0:
                 raise ValueError("reference_price must be positive")
             quantity = trade_notional / price
-            history = panel.loc[panel["instrument_id"] == name].sort_values("timestamp")
-            if len(history) < lookback:
-                return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
-                                      classification="UNAVAILABLE",
-                                      scope="workspace.research-strategy",
-                                      error=public_error("DATA_UNAVAILABLE"))
-            recent = history.tail(lookback)
-            adv = Decimal(str(float((recent["close"] * recent["volume"]).astype(float).mean())))
-            if adv <= 0:
-                return Contract.admit(State.UNAVAILABLE, None, source="persisted-research-strategy",
-                                      classification="UNAVAILABLE",
-                                      scope="workspace.research-strategy",
-                                      error=public_error("DATA_UNAVAILABLE"))
+            measured = volume_window.measure(name)
+            if measured is None or measured[0] <= 0:
+                return _liquidity_stop(measured is None)
+            adv, _, evidence = measured
             participation = trade_notional / adv
             impact_bps = impact_eta * participation.sqrt() * Decimal(10_000)
             fees = trade_notional * commission_bps * bp
@@ -3187,6 +3154,7 @@ class ResearchStrategyWorkspace:
                 "quantity": str(quantity),
                 "reference_price": str(price),
                 "adv_dollar": str(adv),
+                "volume_window": evidence,
                 "participation": str(participation),
                 "spread_bps": str(spread_bps),
                 "commission_bps": str(commission_bps),

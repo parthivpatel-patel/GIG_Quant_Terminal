@@ -1775,6 +1775,14 @@
       for (const row of data.rows.slice(0, 8)) entries.push([row.instrument_id, row.side + " · " + row.quantity + " units at " + row.reference_price]);
       if (data.rows.length > 8) entries.push(["Further names in raw results", data.rows.length - 8]);
     }
+    if (Array.isArray(data.rows) && data.rows.some(row => row?.volume_window?.bars_sha256)) {
+      entries.push(["Turnover evidence", "Raw close × volume per saved bar. Execution capacity unknown."]);
+      for (const row of data.rows.filter(row => row?.volume_window).slice(0, 8)) {
+        const window = row.volume_window;
+        entries.push([row.instrument_id + " · " + window.bars + " bars", window.zero_volume_bars + " with zero volume · mean USD " + row.adv_dollar],
+          ["Last decision · evidence", window.last_decision + " · " + window.bars_sha256.slice(0, 12)]);
+      }
+    }
     if (data.materialization) entries.push(["Rebalanced targets", data.materialization.state === "AVAILABLE"
       ? "Saved within source limits" : "Source retained · " + data.materialization.evidence_state]);
     showScan(data);

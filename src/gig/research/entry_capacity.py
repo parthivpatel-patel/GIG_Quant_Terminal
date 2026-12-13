@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from decimal import ROUND_DOWN, Decimal, localcontext
 from fractions import Fraction
 from statistics import median
 
@@ -19,7 +20,7 @@ def capacity_policy(policy):
             "participation_bps": integer(policy["participation_bps"], "participation_bps", 1, 1000)}
 
 
-def _capacity(rows, bps, count):
+def _turnover(rows):
     evidence = []
     dollars = []
     for stamp, row in rows:
@@ -40,9 +41,61 @@ def _capacity(rows, bps, count):
         dollars.append(Fraction(price)*int(volume))
         evidence.append([stamp, row["event_timestamp"], row["available_at"], row["source_sha256"],
                          row["universe_sha256"], price, volume])
+    return dollars, hashlib.sha256(json.dumps(evidence, separators=(",", ":")).encode()).hexdigest()
+
+
+def _capacity(rows, bps, count):
+    seen = _turnover(rows)
+    if seen is None:
+        return None
+    dollars, digest = seen
     # Half the gross dollars on each side, split equally among tied extremes.
-    value = median(dollars)*2*count*bps/10000
-    return value, hashlib.sha256(json.dumps(evidence, separators=(",", ":")).encode()).hexdigest()
+    return median(dollars)*2*count*bps/10000, digest
+
+
+def conservative_amount(value: Fraction) -> Decimal:
+    with localcontext() as ctx:
+        ctx.prec = 38
+        ctx.rounding = ROUND_DOWN
+        return Decimal(value.numerator) / Decimal(value.denominator)
+
+
+class VolumeWindow:
+    """Use the saved decision grid. A zero is an observation and a gap is unknown."""
+
+    def __init__(self, dataset: dict, at, lookback: int):
+        self.bars = integer(lookback, "adv_lookback_bars", 5, 252)
+        self.panel: dict[str, dict[str, dict]] = {}
+        cutoff = aware_timestamp(at)
+        for row in dataset["panel_rows"]:
+            stamp = row["timestamp"]
+            if aware_timestamp(stamp) > cutoff:
+                continue
+            bucket = self.panel.setdefault(stamp, {})
+            if row["instrument_id"] in bucket:
+                raise ValueError("duplicate name in volume window")
+            bucket[row["instrument_id"]] = row
+        self.dates = sorted(self.panel, key=aware_timestamp)[-self.bars:]
+        self.currency = dataset["request"].get("currency")
+        # The panel alone cannot locate an entirely absent event. Never backfill it.
+        diag = dataset["diagnostics"]
+        expected = diag["event_grid_observations"] - diag["decision_after_research_cutoff"]
+        self.complete = len(self.panel) == expected
+
+    def measure(self, symbol: str) -> tuple[Decimal, list[int], dict] | None:
+        if self.currency != "USD" or not self.complete or len(self.dates) != self.bars:
+            return None
+        rows = [(stamp, self.panel[stamp].get(symbol)) for stamp in self.dates]
+        seen = _turnover(rows)
+        if seen is None:
+            return None
+        dollars, digest = seen
+        volumes = [int(row["volume"]) for _, row in rows if row is not None]
+        amount = conservative_amount(sum(dollars, Fraction()) / self.bars)
+        return amount, volumes, {"method": "MEAN_RAW_CLOSE_TIMES_VOLUME_PER_PANEL_BAR_V1",
+                                 "instrument_id": symbol, "bars": self.bars, "bars_sha256": digest,
+                                 "first_decision": self.dates[0], "last_decision": self.dates[-1],
+                                 "zero_volume_bars": volumes.count(0), "execution_capacity_verified": False}
 
 
 def entry_challenge(dataset, validation, policy):
