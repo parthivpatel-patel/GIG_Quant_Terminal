@@ -7,6 +7,7 @@ transaction. Neither a risk report nor its replay approves trading.
 from __future__ import annotations
 
 import hashlib
+import math
 import sqlite3
 from decimal import Decimal
 from fractions import Fraction
@@ -48,6 +49,20 @@ class RiskUnavailable(ValueError):
 
 class RiskMetadataUnavailable(RiskUnavailable):
     """A requested budget lacks knowable metadata; it is not a zero exposure."""
+
+
+def _exposure_bounds(account, orders):
+    """Exact endpoints for every subset of independent remaining buys and sells."""
+    positions = {name: Fraction(value) for name, value in account["effective_positions"].items()}
+    lower, upper = positions.copy(), positions.copy()
+    for order in orders:
+        symbol = order["symbol"]
+        amount = Fraction(order["quantity"]) - Fraction(order["filled"])
+        if amount < 0 or order["side"] not in {"buy", "sell"}:
+            raise RiskUnavailable("invalid funded working exposure")
+        lower[symbol] = lower.get(symbol, Fraction()) - (amount if order["side"] == "sell" else 0)
+        upper[symbol] = upper.get(symbol, Fraction()) + (amount if order["side"] == "buy" else 0)
+    return {s: max(abs(lower[s]), abs(upper[s])) for s in lower}
 
 
 class FundedRiskWorkspace:
@@ -465,12 +480,38 @@ class FundedRiskWorkspace:
         if available < Decimal(str(request["limits"]["min_available_cash"])) or account["funding_state"] != "AVAILABLE":
             violations.append("min_available_cash_or_funding")
         liquidity_rows = []
+        cap = request.get("max_participation_rate")
+        # Preserve old stored calculations on read. All admissions, including
+        # candidate offsets against historical snapshots, use exact comparisons.
+        if cap is not None and oms is not None:
+            snapshot["liquidity_comparison"] = "EXACT_PARTICIPATION_V1"
+        method = snapshot.get("liquidity_comparison")
+        if method not in (None, "EXACT_PARTICIPATION_V1"):
+            raise RiskUnavailable("unknown participation comparison")
+        exact = cap is not None and (method is not None or candidate is not None)
+        bounds = _exposure_bounds(account, orders) if exact else {}
         for symbol in sorted(required):
             item = request["liquidity"].get(symbol)
             known = item is not None and 0 <= _seconds(request["now"], item["as_of"]) <= request["max_age_seconds"]
-            ratio = worst_quantity[symbol]/item["executed_volume"] if known and item["executed_volume"] > 0 else None
-            liquidity_rows.append({"instrument_id": symbol, "participation": ratio, "state": "AVAILABLE" if ratio is not None else "UNKNOWN"})
-            if "max_participation_rate" in request and (ratio is None or ratio > request["max_participation_rate"]):
+            measured = known and item["executed_volume"] > 0
+            evidence = {}
+            if exact:
+                fraction = bounds[symbol] / Fraction(str(item["executed_volume"])) if measured else None
+                breached = fraction is None or fraction > Fraction(str(cap))
+                try:
+                    ratio = float(fraction) if fraction is not None else None
+                except OverflowError:
+                    ratio = None
+                evidence = {"participation_exact": str(fraction) if fraction is not None else None,
+                            "limit_exceeded_or_unknown": breached}
+            else:
+                ratio = worst_quantity[symbol]/item["executed_volume"] if measured else None
+                if ratio is not None and not math.isfinite(ratio):
+                    ratio = None
+                breached = cap is not None and (ratio is None or ratio > cap)
+            liquidity_rows.append({"instrument_id": symbol, "participation": ratio,
+                                   "state": "AVAILABLE" if ratio is not None else "UNKNOWN", **evidence})
+            if breached:
                 violations.append("liquidity:"+symbol)
         rows = [{"instrument_id": s, "actual_quantity": quantities.get(s, 0.), "worst_working_quantity": worst_quantity[s], **units[s]} for s in sorted(required)]
         historical = self._historical(oms, snapshot, request)
