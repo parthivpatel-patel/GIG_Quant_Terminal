@@ -222,6 +222,36 @@ def admit_claim(ledger: ResearchLedger, job_id: str) -> bool:
     return current is not None and (stored == current or (stored is None and template.objective_id == OBJECTIVE_ID))
 
 
+def _source_replay(runner: str, digest: str, report: dict[str, Any]) -> bool:
+    """Replay one bounded local study outside the worker dispatch table.
+
+    This checks provenance and reproducibility. The separate Skeptic remains
+    responsible for the statistical challenge, including adverse outcomes.
+    """
+    from gig.research_org.energy_experiment import run_energy_direction
+    from gig.research_org.equity_experiments import run_equity_range, run_equity_volume
+    from gig.research_org.positioning_experiment import run_positioning
+    from gig.research_org.template_catalog import run_boc_volatility, run_ecb_risk
+    from gig.research_org.treasury_experiment import run_treasury
+    from gig.research_org.treasury_followup import run_followup
+
+    try:
+        if runner == "cross_positioning":
+            from gig.research_org.cross_positioning import verify_result
+
+            return verify_result(digest, report)
+        reference = {
+            "treasury_yield": run_treasury, "treasury_reversal": run_followup,
+            "ecb_risk": run_ecb_risk, "boc_volatility": run_boc_volatility,
+            "equity_range": run_equity_range, "equity_volume": run_equity_volume,
+            "emini_long_share": run_positioning, "wti_direction": run_energy_direction,
+        }[runner]
+        key, expected = reference()
+        return digest == key and _report_hash(expected) == _report_hash(report)
+    except (ImportError, OSError, ArithmeticError, TypeError, ValueError, LookupError, RuntimeError):
+        return False
+
+
 def _verified_report(template: ResearchTemplate, dataset: dict[str, Any], digest: str, report: dict[str, Any]) -> bool:
     """Bind both ledger identities to the completed, non-tradable registered study."""
     if not isinstance(report, dict):
@@ -267,11 +297,8 @@ def _verified_report(template: ResearchTemplate, dataset: dict[str, Any], digest
         valid = (digest == config_hash(config)
                 and hashlib.sha256(wire.encode()).hexdigest() == report.get("result_hash")
                 and json.dumps(role.get("output"), sort_keys=True) == json.dumps(skeptic, sort_keys=True))
-        if valid and template.runner == "cross_positioning":
-            from gig.research_org.cross_positioning import verify_result
-
-            return verify_result(digest, report)
-        return valid
+        return valid and (dataset.get("classification") == "SYNTHETIC"
+                          or _source_replay(template.runner, digest, report))
     except (TypeError, ValueError, OverflowError, RecursionError):
         return False
 
@@ -286,6 +313,8 @@ def admit_result(ledger: ResearchLedger, job_id: str, report: dict[str, Any], *,
         # Seed records predate Director approval. Keep their narrower scope.
         return bool(seed is not None and isinstance(report, dict)
                     and report.get("hypothesis_id") == seed["hypothesis_id"]
+                    and (seed["runner"] != "treasury_yield"
+                         or (digest is not None and _source_replay(seed["runner"], digest, report)))
                     and report.get("classification") == ("HISTORICAL" if seed["runner"] == "treasury_yield" else "SYNTHETIC")
                     and report.get("economic_claim") == "NONE"
                     and all(type(report.get(k, 0)) is int and report.get(k, 0) == 0
