@@ -2184,7 +2184,10 @@ class ResearchStrategyWorkspace:
 
     def compare_outcomes(self, payload: dict[str, Any], *, _verify_id: str | None = None) -> Contract:
         keys = {"left_outcome_id", "right_outcome_id"}
-        fields = _fields(payload, keys | {"exit_capacity"}, keys)
+        fields = _fields(payload, keys | {"exit_capacity", "regret_review"}, keys)
+        review = fields.get("regret_review", False)
+        if type(review) is not bool:
+            raise ValueError("regret_review must be a boolean")
         limits = exit_limits(fields["exit_capacity"]) if "exit_capacity" in fields else None
         results = []
         for key in ("left_outcome_id", "right_outcome_id"):
@@ -2194,7 +2197,7 @@ class ResearchStrategyWorkspace:
                 return verified
             results.append(response["data"])
         left, right = results
-        comparison = compare_paths(left, right)
+        comparison = compare_paths(left, right, review=review)
         if limits is not None:
             panel = PersistedDatasetWorkspace(self.base_dir).load(left["outcome_dataset_id"])
             reviews = [assess_exits(panel, item, self.load_size(item["size_id"]), limits) for item in results]
@@ -2202,6 +2205,9 @@ class ResearchStrategyWorkspace:
             if any(review["state"] != "WITHIN_LIMIT" for review in reviews):
                 comparison.update(state="UNAVAILABLE", reason="EXIT_CAPACITY_NOT_ESTABLISHED",
                                   scenarios=[], break_even_difference_bps=None)
+        if review and comparison["state"] != "AVAILABLE":
+            comparison["regret_review"] = {"state": "UNAVAILABLE", "reason": comparison["reason"],
+                                           "weights": None, "trading_approved": False}
         report = {"schema_version": "gig.research-strategy.matched-outcomes.v1",
                   "dataset_id": left["dataset_id"], "source": left["source"],
                   "input_classification": left["input_classification"], "as_of": left["as_of"],

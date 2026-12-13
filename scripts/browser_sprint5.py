@@ -467,7 +467,19 @@ def main():
                           and "Holding costs · left / right" in page.locator("#analysis-summary").inner_text())
                     page.locator("#analysis-summary").screenshot(path=str(output / "matched-decisions.png"))
                     check("matched decisions rebuild identically", action("compare-outcomes-replay", "research-strategy")["data"] == matched)
-                    stress = action("exit-capacity", "research-strategy")["data"]
+                    evaluated = action("compare-outcomes", "research-strategy", change={"regret_review": True})["data"]
+                    mix = evaluated["comparison"]["regret_review"]
+                    check("retrospective blend cannot change orders or imply execution capacity",
+                          mix["worst_regret"] <= mix["best_pure_worst_regret"]
+                          and abs(sum(mix["weights"].values())-1) < 1e-12
+                          and not mix["executable"] and not mix["trading_approved"]
+                          and "Joint capacity unknown" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "matched-regret.png"))
+                    check("hindsight mix replays", action("compare-outcomes-replay", "research-strategy")["data"] == evaluated)
+                    stress = action("exit-capacity", "research-strategy", change={"regret_review": True})["data"]
+                    check("failed exit capacity withholds all mix weights",
+                          stress["comparison"]["regret_review"]["weights"] is None
+                          and "Withheld" in page.locator("#analysis-summary").inner_text())
                     check("post-trigger volume can withhold a cost-only ranking",
                           stress["comparison"]["scenarios"] == [] and
                           stress["comparison"]["reason"] == "EXIT_CAPACITY_NOT_ESTABLISHED" and

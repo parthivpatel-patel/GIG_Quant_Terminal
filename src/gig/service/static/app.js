@@ -1467,7 +1467,7 @@
       "workspace-research-schedule": "Persist a bounded research scan schedule (cycle or watch). Optional exit_eval/feedback, cost_rebalance, factor_rebalance/materialize_rebalance, factor_exposure (with factor_breach_action), factor_attribution, and min_ic_ir / min_ic_half_life_steps soft-stop on ticks. Cadence is advisory; ticks are explicit. Broker stays off.",
       "workspace-schedule-recovery": "Read the committed schedule position and pending result evidence. Inspection does not run a worker, release a fence or reconcile OMS effects.",
       "workspace-exit-capacity": "Stress the last two decisions using only bars after each exit trigger. Set the number of bars, participation rate and retained volume. Missing or insufficient capacity withholds the comparison.",
-      "workspace-compare-outcomes": "Compare the last two distinct saved outcomes. Both need raw marks, common panels, horizons, clocks and cost grids. Partial paths withhold the comparison.",
+      "workspace-compare-outcomes": "Compare the last two distinct saved outcomes. Both need raw marks, common panels, horizons, clocks and cost grids. Partial paths withhold the comparison. Set regret_review to true to compare hindsight mixes of both books and flat over the full common cost interval.",
       "workspace-compare-outcomes-replay": "Verify the saved comparison against both original decisions, their observations and schedules.",
       "workspace-schedule-outcome": "Select a completed tick and a later saved return panel. For raw marks, carry applies editable annual funding and borrow stresses from the decision through each exit. Remove carry to exclude financing. Incomplete paths remain unscored.",
       "workspace-research-schedule-tick": "Run one due tick. Saved results resume after restart. An interrupted offline cycle with unconfirmed effects requires reconciliation.",
@@ -2180,6 +2180,16 @@
         entries.push(["Equal return within tested range", view.break_even_difference_bps == null ?
           "No unique crossing" : view.break_even_difference_bps.toFixed(3) + " bps per side"]);
       }
+      const review = view.regret_review;
+      if (review?.state === "AVAILABLE") {
+        const mix = review.weights;
+        entries.push(["Hindsight mix · left / right / flat", [mix.LEFT, mix.RIGHT, mix.FLAT].map(pct).join(" / ")],
+          ["Worst regret · mix / best single", pct(review.worst_regret) + " / " + pct(review.best_pure_worst_regret)]);
+        for (const edge of review.endpoints) {
+          entries.push([edge.one_way_bps + " bps · mixed / best in hindsight", pct(edge.mix_net) + " / " + pct(edge.best_net)]);
+        }
+        entries.push(["How to read regret", "Largest gap to the best alternative at the same linear cost. Flat earns zero. Joint capacity unknown. No allocation approval."]);
+      } else if (review) entries.push(["Hindsight mix", "Withheld · " + review.reason.replaceAll("_", " ")]);
       if (view.funding_and_borrow_modeled) {
         const policy = view.carry_assumptions;
         entries.push(["Annual stress · ACT/365F", policy.annual_long_funding_bps + " bps long · " +
