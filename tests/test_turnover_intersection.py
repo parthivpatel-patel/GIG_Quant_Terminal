@@ -123,3 +123,35 @@ def test_rebalanced_lots_preserve_parent_price_side_and_quantity(setup, monkeypa
         proposal = {**book, "rows": [{**first, **change}, *others]}
         monkeypatch.setattr(ws, "load_rebalance", lambda _, proposal=proposal: proposal)
         assert ws.size_from_rebalance(payload).to_dict()["state"] == "UNAVAILABLE"
+
+
+def test_exact_aggregate_ceiling_and_replay_ignore_external_decimal_context(setup, tmp_path):
+    from decimal import ROUND_UP, Inexact, localcontext
+
+    ws, decision, screen, params = setup
+    req = dict(screen_id=screen["screen_id"], now=decision.isoformat(), portfolio_notional="123456.789",
+               max_name_notional="10000.03", lot_size=1, max_age_seconds=params["max_age_seconds"],
+               max_gross_exposure=".01234567")
+    first = ws.size(req).to_dict()["data"]
+    gross = sum(Fraction(r["target_notional"]) for r in first["rows"])
+    assert gross == Fraction("123456.789") * Fraction("0.01234567")
+    cost = dict(size_id=first["size_id"], now=decision.isoformat(), adv_lookback_bars=5)
+    original = ws.estimate_cost(cost).to_dict()
+    assert original["state"] == "AVAILABLE"
+    with localcontext() as context:
+        context.prec = 6
+        context.rounding = ROUND_UP
+        context.traps[Inexact] = True
+        restarted = ResearchStrategyWorkspace(tmp_path)
+        assert restarted.size(req).to_dict()["data"] == first
+        assert restarted.estimate_cost(cost).to_dict() == original
+        assert context.prec == 6 and context.traps[Inexact]
+
+
+@pytest.mark.parametrize("value", ["NaN", "sNaN", "Infinity", "1e-999999", "1e999999", "2"*65, True])
+def test_unrepresentable_policy_fails_before_loading_evidence(tmp_path, value):
+    ws = ResearchStrategyWorkspace(tmp_path)
+    with pytest.raises(ValueError, match="portfolio_notional"):
+        ws.size(dict(screen_id="0"*64, now="2026-03-22T00:00:00Z", portfolio_notional=value,
+                     lot_size=1, max_name_notional="2000"))
+    assert not ws._path("sizes").exists()

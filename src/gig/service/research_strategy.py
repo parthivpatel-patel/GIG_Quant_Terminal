@@ -10,8 +10,9 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 from contextlib import closing
-from decimal import Decimal, InvalidOperation
+from decimal import Context, Decimal, InvalidOperation, localcontext
 from fractions import Fraction
+from functools import wraps
 from pathlib import Path
 from typing import Any
 
@@ -65,15 +66,28 @@ def _hash(value: Any) -> str:
     return hashlib.sha256(dumps(value).encode()).hexdigest()
 
 
-def _positive(value: Any, name: str) -> Decimal:
-    if isinstance(value, bool) or not isinstance(value, (int, float, str, Decimal)):
-        raise ValueError(f"{name} must be a positive decimal")
+def _research_context(function):
+    """Research divisions are rounded locally. The OMS keeps its own exact context."""
+    @wraps(function)
+    def invoke(*args, **kwargs):
+        with localcontext(Context(prec=80)):
+            return function(*args, **kwargs)
+    return invoke
+
+
+def _positive(value: Any, name: str, *, zero: bool = False) -> Decimal:
+    if (isinstance(value, bool) or not isinstance(value, (int, float, str, Decimal))
+            or (isinstance(value, str) and len(value) > 128)):
+        raise ValueError(f"{name} must be a bounded decimal")
     try:
         number = Decimal(str(value))
     except InvalidOperation as exc:
-        raise ValueError(f"{name} must be a positive decimal") from exc
-    if not number.is_finite() or number <= 0:
-        raise ValueError(f"{name} must be a positive decimal")
+        raise ValueError(f"{name} must be a bounded decimal") from exc
+    parts = number.as_tuple()
+    if (not number.is_finite() or not isinstance(parts.exponent, int)
+            or abs(parts.exponent) > 64 or len(parts.digits) > 64
+            or (number < 0 if zero else number <= 0)):
+        raise ValueError(f"{name} outside supported decimal range")
     return number
 
 
@@ -93,6 +107,12 @@ def _whole_lot(value: Any) -> int:
 
 def _sizing_controls(fields: dict, *, cycle: bool = False) -> None:
     """Validate before discovery, journal writes or schedule registration."""
+    for key in ("portfolio_notional", "max_name_notional", "max_gross_exposure", "vol_scale",
+                "target_volatility", "max_expected_shortfall", "max_size_turnover"):
+        if key in fields:
+            _positive(fields[key], key)
+    if "min_trade_notional" in fields:
+        _positive(fields["min_trade_notional"], "min_trade_notional", zero=True)
     if "lot_size" in fields:
         _whole_lot(fields["lot_size"])
     if "max_age_seconds" in fields:
@@ -2397,6 +2417,7 @@ class ResearchStrategyWorkspace:
             readiness="RESEARCH_ONLY",
         )
 
+    @_research_context
     def size(self, payload: dict[str, Any]) -> Contract:
         """Convert screen research weights into capped research lot sizes.
 
@@ -2674,13 +2695,13 @@ class ResearchStrategyWorkspace:
             gross_cap = _positive(fields["max_gross_exposure"], "max_gross_exposure")
             if gross_cap > Decimal("10"):
                 raise ValueError("max_gross_exposure exceeds the research bound")
-            gross = sum((Decimal(row["target_notional"]) for row in sized), Decimal(0))
-            exposure = gross / portfolio
-            if exposure > gross_cap:
-                factor = gross_cap / exposure
+            gross_exact = sum((Fraction(row["target_notional"]) for row in sized), Fraction())
+            ceiling = Fraction(gross_cap) * Fraction(portfolio)
+            if gross_exact > ceiling:
+                gross_ratio = ceiling / gross_exact
                 rescaled: list[dict[str, Any]] = []
                 for row in sized:
-                    notional = Decimal(row["target_notional"]) * factor
+                    notional = conservative_amount(Fraction(row["target_notional"]) * gross_ratio)
                     price = Decimal(row["reference_price"])
                     quantity = int(Fraction(notional) / Fraction(price) / Fraction(lot)) * lot
                     if quantity <= 0:
@@ -2877,6 +2898,7 @@ class ResearchStrategyWorkspace:
                               evidence="HASH_VERIFIED_RESEARCH_POSITION_SIZING",
                               identity_key="size_id")
 
+    @_research_context
     def size_from_rebalance(self, payload: dict[str, Any]) -> Contract:
         """Materialize a cost or factor rebalance proposal into a chained size book.
 
@@ -3069,6 +3091,7 @@ class ResearchStrategyWorkspace:
                               evidence="HASH_VERIFIED_RESEARCH_POSITION_SIZING",
                               identity_key="size_id")
 
+    @_research_context
     def estimate_cost(self, payload: dict[str, Any]) -> Contract:
         """Pre-trade TCA on research sizes using square-root impact against ADV.
 
@@ -3261,6 +3284,7 @@ class ResearchStrategyWorkspace:
                               evidence="HASH_VERIFIED_RESEARCH_PRETRADE_COST",
                               identity_key="cost_id")
 
+    @_research_context
     def cost_rebalance(self, payload: dict[str, Any]) -> Contract:
         """Propose a cost-aware research book from a sized target and TCA estimate.
 
@@ -3346,9 +3370,7 @@ class ResearchStrategyWorkspace:
             for row in previous["rows"]:
                 marks.setdefault(row["instrument_id"], row)
         cost_by_name = {row["instrument_id"]: row for row in cost["rows"]}
-        min_trade = Decimal(str(fields.get("min_trade_notional", "0")))
-        if min_trade < 0 or not min_trade.is_finite():
-            raise ValueError("min_trade_notional must be a non-negative decimal")
+        min_trade = _positive(fields.get("min_trade_notional", "0"), "min_trade_notional", zero=True)
         max_bps = None
         if "max_one_way_bps" in fields:
             max_bps = _positive(fields["max_one_way_bps"], "max_one_way_bps")
@@ -3571,6 +3593,7 @@ class ResearchStrategyWorkspace:
                               evidence="HASH_VERIFIED_RESEARCH_COST_REBALANCE",
                               identity_key="rebalance_id")
 
+    @_research_context
     def factor_exposure(self, payload: dict[str, Any]) -> Contract:
         """Attribute PCA factor risk for a saved size book from its dataset panel.
 
@@ -3752,6 +3775,7 @@ class ResearchStrategyWorkspace:
                               evidence="HASH_VERIFIED_RESEARCH_FACTOR_EXPOSURE",
                               identity_key="exposure_id")
 
+    @_research_context
     def factor_rebalance(self, payload: dict[str, Any]) -> Contract:
         """Propose a factor-risk shrink of a sized research book.
 
@@ -3957,6 +3981,7 @@ class ResearchStrategyWorkspace:
                               evidence="HASH_VERIFIED_RESEARCH_FACTOR_REBALANCE",
                               identity_key="factor_rebalance_id")
 
+    @_research_context
     def factor_attribution(self, payload: dict[str, Any]) -> Contract:
         """Ex-post PCA path attribution for a sized research book.
 
