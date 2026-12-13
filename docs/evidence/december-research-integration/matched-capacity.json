@@ -1,0 +1,616 @@
+{
+  "profile": "Authored synthetic five-name return panel",
+  "source_test": "tests/test_vote_overlap.py",
+  "run_ids": [
+    "25429459b25e598a9640d8af3796dea2d1946ed4e8a5a93eeed13e278924edb4",
+    "b94546a017a24df7c48fb59e6688762cc24cf884fdf34084eeac54c7f7c06ed0",
+    "d19cd21404b35b7edd97f0e6c77860e6acf52be9d984abcdc352a29f048843de"
+  ],
+  "signal_id": "c8f9e7d46d3de54bd63826434510dd165ef0780c296933f55edd7a8766a3238a",
+  "model_budget": {
+    "effective_model_count": null,
+    "eligible_model_names": [
+      "kalman",
+      "lightgbm",
+      "ridge"
+    ],
+    "eligible_models": 3,
+    "heldout": {
+      "embargo_date": "2026-03-13T20:00:00.000000123+00:00",
+      "entry_capacity": {
+        "binding_at": "2026-03-07T20:00:00.000000123+00:00",
+        "binding_book": "equal",
+        "max_matched_gross_usd": 2355,
+        "method": "MATCHED_PRIOR_DOLLAR_VOLUME_V1",
+        "policy": {
+          "gross_usd": 10000,
+          "participation_bps": 100,
+          "prior_bars": 10
+        },
+        "reason": "INSUFFICIENT_MATCHED_ENTRY_CAPACITY",
+        "scope": "Median raw close times volume on earlier panel bars only. Equal notional within each side. Whole gross USD proxy. No actual fills, exit capacity, borrow, spread or depth evidence.",
+        "state": "ABSTAIN",
+        "trading_approved": false,
+        "windows": [
+          {
+            "equal": {
+              "binding_instrument": "US:EEE",
+              "max_gross_usd": 4675,
+              "prior_bars_sha256": "da113919f5f2854ec5aebb19a5286db07c2396fe0d4cbcc5effca9e4ea0eabf0",
+              "side": "short"
+            },
+            "first_bar": "2026-02-23T20:00:00.000000123+00:00",
+            "frozen": {
+              "binding_instrument": "US:DDD",
+              "max_gross_usd": 2434,
+              "prior_bars_sha256": "0d5bab6e2cbe2b9d8895f8d80d3a8d396d8bd63e6ba688a4678f8412f907fc22",
+              "side": "short"
+            },
+            "last_bar": "2026-03-04T20:00:00.000000123+00:00",
+            "timestamp": "2026-03-05T20:00:00.000000123+00:00"
+          },
+          {
+            "equal": {
+              "binding_instrument": "US:BBB",
+              "max_gross_usd": 2679,
+              "prior_bars_sha256": "9fa23bebc02082585b1b1320b483ee35565a8a3f102f943702916f08a1f2237f",
+              "side": "long"
+            },
+            "first_bar": "2026-02-24T20:00:00.000000123+00:00",
+            "frozen": {
+              "binding_instrument": "US:CCC",
+              "max_gross_usd": 2545,
+              "prior_bars_sha256": "fdcb2da1866b08a4982fc5523074b5a0aa23a60bd1ca5059bc9ab5c82f012904",
+              "side": "short"
+            },
+            "last_bar": "2026-03-05T20:00:00.000000123+00:00",
+            "timestamp": "2026-03-06T20:00:00.000000123+00:00"
+          },
+          {
+            "equal": {
+              "binding_instrument": "US:EEE",
+              "max_gross_usd": 2355,
+              "prior_bars_sha256": "d7d20b682b76575ec7af8ffec038e448a46525d57738b2c6a44df2f92acdca6d",
+              "side": "short"
+            },
+            "first_bar": "2026-02-25T20:00:00.000000123+00:00",
+            "frozen": {
+              "binding_instrument": "US:EEE",
+              "max_gross_usd": 2355,
+              "prior_bars_sha256": "d7d20b682b76575ec7af8ffec038e448a46525d57738b2c6a44df2f92acdca6d",
+              "side": "short"
+            },
+            "last_bar": "2026-03-06T20:00:00.000000123+00:00",
+            "timestamp": "2026-03-07T20:00:00.000000123+00:00"
+          },
+          {
+            "equal": {
+              "binding_instrument": "US:EEE",
+              "max_gross_usd": 2358,
+              "prior_bars_sha256": "3a45234f923f46e8dc92c1f83afc838a6c8334077eeb905235cd228542bec5cd",
+              "side": "short"
+            },
+            "first_bar": "2026-02-26T20:00:00.000000123+00:00",
+            "frozen": {
+              "binding_instrument": "US:EEE",
+              "max_gross_usd": 2358,
+              "prior_bars_sha256": "3a45234f923f46e8dc92c1f83afc838a6c8334077eeb905235cd228542bec5cd",
+              "side": "short"
+            },
+            "last_bar": "2026-03-07T20:00:00.000000123+00:00",
+            "timestamp": "2026-03-08T20:00:00.000000123+00:00"
+          },
+          {
+            "equal": {
+              "binding_instrument": "US:EEE",
+              "max_gross_usd": 2365,
+              "prior_bars_sha256": "abe988fd58f0a96d90841314ad9172eac4dde8dbd5d440544fdd247c6cd9a864",
+              "side": "short"
+            },
+            "first_bar": "2026-02-27T20:00:00.000000123+00:00",
+            "frozen": {
+              "binding_instrument": "US:CCC",
+              "max_gross_usd": 2588,
+              "prior_bars_sha256": "291f2f9d50f42d26d09a36d233d979c887c09bd0ac754d6d241d52b1b8585fe9",
+              "side": "short"
+            },
+            "last_bar": "2026-03-08T20:00:00.000000123+00:00",
+            "timestamp": "2026-03-09T20:00:00.000000123+00:00"
+          },
+          {
+            "equal": {
+              "binding_instrument": "US:EEE",
+              "max_gross_usd": 2377,
+              "prior_bars_sha256": "cb6862795161e804cd3fc8d044b479e164022f16ade5f18b0361b0edb0e837c0",
+              "side": "short"
+            },
+            "first_bar": "2026-02-28T20:00:00.000000123+00:00",
+            "frozen": {
+              "binding_instrument": "US:CCC",
+              "max_gross_usd": 2602,
+              "prior_bars_sha256": "3622b8cf66984e2a341ae66b0b43d92aceecbdf52c75071ab5888306b024f047",
+              "side": "long"
+            },
+            "last_bar": "2026-03-09T20:00:00.000000123+00:00",
+            "timestamp": "2026-03-10T20:00:00.000000123+00:00"
+          },
+          {
+            "equal": {
+              "binding_instrument": "US:EEE",
+              "max_gross_usd": 2383,
+              "prior_bars_sha256": "940e6207798587338994b20fe0f99f8f2c94f945c03a72002ca4eb7d59442a7f",
+              "side": "short"
+            },
+            "first_bar": "2026-03-01T20:00:00.000000123+00:00",
+            "frozen": {
+              "binding_instrument": "US:EEE",
+              "max_gross_usd": 2383,
+              "prior_bars_sha256": "940e6207798587338994b20fe0f99f8f2c94f945c03a72002ca4eb7d59442a7f",
+              "side": "short"
+            },
+            "last_bar": "2026-03-10T20:00:00.000000123+00:00",
+            "timestamp": "2026-03-11T20:00:00.000000123+00:00"
+          },
+          {
+            "equal": {
+              "binding_instrument": "US:EEE",
+              "max_gross_usd": 2390,
+              "prior_bars_sha256": "caa94ef5d81ce4beb44b5e4a41a2ce19c021e4c2a965049f96658d6618102949",
+              "side": "short"
+            },
+            "first_bar": "2026-03-02T20:00:00.000000123+00:00",
+            "frozen": {
+              "binding_instrument": "US:EEE",
+              "max_gross_usd": 2390,
+              "prior_bars_sha256": "caa94ef5d81ce4beb44b5e4a41a2ce19c021e4c2a965049f96658d6618102949",
+              "side": "short"
+            },
+            "last_bar": "2026-03-11T20:00:00.000000123+00:00",
+            "timestamp": "2026-03-12T20:00:00.000000123+00:00"
+          }
+        ]
+      },
+      "equal_mean_ic": 0.1776074212631111,
+      "frozen_votes": [
+        {
+          "adaptive_weight": 0.27397260273972607,
+          "model": "kalman",
+          "run_id": "25429459b25e598a9640d8af3796dea2d1946ed4e8a5a93eeed13e278924edb4",
+          "selected_label_evidence_hash": "c6e310abda32d767cc50291f82dc30b28ed2c43b7a9078786685d3fd58d8e879"
+        },
+        {
+          "adaptive_weight": 0.15981735159817348,
+          "model": "ridge",
+          "run_id": "b94546a017a24df7c48fb59e6688762cc24cf884fdf34084eeac54c7f7c06ed0",
+          "selected_label_evidence_hash": "68d3d6f9de12858ee98a4ecfed26ddf9dbded04ae4dee9bbf30316191b5a087d"
+        },
+        {
+          "adaptive_weight": 0.5662100456621004,
+          "model": "lightgbm",
+          "run_id": "d19cd21404b35b7edd97f0e6c77860e6acf52be9d984abcdc352a29f048843de",
+          "selected_label_evidence_hash": "9cfe5df3670186e7658f118b2f0e05ca12912c1c2c6388543d8c1453d5c86750"
+        }
+      ],
+      "mean_difference": 0.38489257873688887,
+      "mean_ic": 0.5625,
+      "method": "FROZEN_OOS_RANK_VOTES_V1",
+      "nw_tstat": 4.726209073675675,
+      "reason": "NO_ROBUST_NET_EDGE_OVER_FLAT_AND_EQUAL",
+      "requested_dates": 8,
+      "round_trips": {
+        "economically_validated": false,
+        "positions": [
+          {
+            "end": "2026-03-06T20:00:00.000000123+00:00",
+            "equal": {
+              "gross": 0.0028275006372218414,
+              "long": [
+                "US:AAA",
+                "US:BBB"
+              ],
+              "short": [
+                "US:DDD",
+                "US:EEE"
+              ],
+              "turnover": 2.0003012894498577
+            },
+            "frozen": {
+              "gross": 0.0022332828387437997,
+              "long": [
+                "US:CCC"
+              ],
+              "short": [
+                "US:DDD"
+              ],
+              "turnover": 2.000693038565788
+            },
+            "timestamp": "2026-03-05T20:00:00.000000123+00:00"
+          },
+          {
+            "end": "2026-03-07T20:00:00.000000123+00:00",
+            "equal": {
+              "gross": -0.00033994578666590725,
+              "long": [
+                "US:BBB"
+              ],
+              "short": [
+                "US:CCC",
+                "US:DDD",
+                "US:EEE"
+              ],
+              "turnover": 1.9998068211392168
+            },
+            "frozen": {
+              "gross": 0.00030233321029865534,
+              "long": [
+                "US:BBB"
+              ],
+              "short": [
+                "US:CCC"
+              ],
+              "turnover": 1.9991645421422521
+            },
+            "timestamp": "2026-03-06T20:00:00.000000123+00:00"
+          },
+          {
+            "end": "2026-03-08T20:00:00.000000123+00:00",
+            "equal": {
+              "gross": -0.000807816099875569,
+              "long": [
+                "US:BBB"
+              ],
+              "short": [
+                "US:EEE"
+              ],
+              "turnover": 2.0008814107388915
+            },
+            "frozen": {
+              "gross": 0.0012066597514241995,
+              "long": [
+                "US:CCC"
+              ],
+              "short": [
+                "US:EEE"
+              ],
+              "turnover": 2.0028958865901916
+            },
+            "timestamp": "2026-03-07T20:00:00.000000123+00:00"
+          },
+          {
+            "end": "2026-03-09T20:00:00.000000123+00:00",
+            "equal": {
+              "gross": 0.0037024634974877624,
+              "long": [
+                "US:BBB"
+              ],
+              "short": [
+                "US:EEE"
+              ],
+              "turnover": 2.000463780414416
+            },
+            "frozen": {
+              "gross": 0.0037024634974877624,
+              "long": [
+                "US:BBB"
+              ],
+              "short": [
+                "US:EEE"
+              ],
+              "turnover": 2.000463780414416
+            },
+            "timestamp": "2026-03-08T20:00:00.000000123+00:00"
+          },
+          {
+            "end": "2026-03-10T20:00:00.000000123+00:00",
+            "equal": {
+              "gross": -0.001289330999177829,
+              "long": [
+                "US:BBB"
+              ],
+              "short": [
+                "US:EEE"
+              ],
+              "turnover": 2.000008162866318
+            },
+            "frozen": {
+              "gross": 9.45545944296966e-05,
+              "long": [
+                "US:BBB"
+              ],
+              "short": [
+                "US:CCC"
+              ],
+              "turnover": 1.9986242772727105
+            },
+            "timestamp": "2026-03-09T20:00:00.000000123+00:00"
+          },
+          {
+            "end": "2026-03-11T20:00:00.000000123+00:00",
+            "equal": {
+              "gross": -0.002455470791062897,
+              "long": [
+                "US:BBB"
+              ],
+              "short": [
+                "US:EEE"
+              ],
+              "turnover": 2.0001750427881455
+            },
+            "frozen": {
+              "gross": 0.0030137920356300696,
+              "long": [
+                "US:CCC"
+              ],
+              "short": [
+                "US:AAA"
+              ],
+              "turnover": 1.9997927424880422
+            },
+            "timestamp": "2026-03-10T20:00:00.000000123+00:00"
+          },
+          {
+            "end": "2026-03-12T20:00:00.000000123+00:00",
+            "equal": {
+              "gross": 0.002751723242384263,
+              "long": [
+                "US:BBB"
+              ],
+              "short": [
+                "US:EEE"
+              ],
+              "turnover": 1.9998438201727753
+            },
+            "frozen": {
+              "gross": 0.002751723242384263,
+              "long": [
+                "US:BBB"
+              ],
+              "short": [
+                "US:EEE"
+              ],
+              "turnover": 1.9998438201727753
+            },
+            "timestamp": "2026-03-11T20:00:00.000000123+00:00"
+          },
+          {
+            "end": "2026-03-13T20:00:00.000000123+00:00",
+            "equal": {
+              "gross": -0.0010817390690247564,
+              "long": [
+                "US:BBB"
+              ],
+              "short": [
+                "US:EEE"
+              ],
+              "turnover": 1.9993239333368416
+            },
+            "frozen": {
+              "gross": 0.0018654648528081408,
+              "long": [
+                "US:AAA"
+              ],
+              "short": [
+                "US:EEE"
+              ],
+              "turnover": 2.0022711372586746
+            },
+            "timestamp": "2026-03-12T20:00:00.000000123+00:00"
+          }
+        ],
+        "scenarios": [
+          {
+            "beats_flat_and_equal": true,
+            "difference": 0.0014828611739899598,
+            "equal_net": 0.0004134230789108635,
+            "frozen_net": 0.0018962842529008234,
+            "one_way_bps": 0
+          },
+          {
+            "beats_flat_and_equal": true,
+            "difference": 0.0014826771137400605,
+            "equal_net": -0.0005866271873957903,
+            "frozen_net": 0.0008960499263442703,
+            "one_way_bps": 5
+          },
+          {
+            "beats_flat_and_equal": false,
+            "difference": 0.0014819408727404636,
+            "equal_net": -0.004586828252622406,
+            "frozen_net": -0.003104887379881942,
+            "one_way_bps": 25
+          },
+          {
+            "beats_flat_and_equal": false,
+            "difference": 0.0014791799689919752,
+            "equal_net": -0.019587582247222214,
+            "frozen_net": -0.01810840227823024,
+            "one_way_bps": 100
+          }
+        ],
+        "scope": "Nonoverlapping adjusted-return labels. Half long and half short, fully closed each window. Fixed gross entry. No financing, borrow, execution evidence, or compounding.",
+        "state": "ABSTAIN",
+        "trading_approved": false
+      },
+      "rows": [
+        {
+          "difference": -0.1905694150420948,
+          "equal_ic": 0.7905694150420948,
+          "ic": 0.6,
+          "names": 5,
+          "target_sha256": "f06835b6f6746d8bfd17771ab0cb90ab0f08413fc13be62ac031492cdf9196ef",
+          "timestamp": "2026-03-05T20:00:00.000000123+00:00"
+        },
+        {
+          "difference": 0.7236067977499789,
+          "equal_ic": -0.22360679774997894,
+          "ic": 0.49999999999999994,
+          "names": 5,
+          "target_sha256": "0c7b770aa9c7d839ca97719c5b75306d45a82e4a3126b21d1458c78922966943",
+          "timestamp": "2026-03-06T20:00:00.000000123+00:00"
+        },
+        {
+          "difference": 0.6,
+          "equal_ic": -0.3,
+          "ic": 0.3,
+          "names": 5,
+          "target_sha256": "0cfd49f3a5cbbf6c1ad05ac714f15520371e3d2ec96780a3a39efb7e52483dc2",
+          "timestamp": "2026-03-07T20:00:00.000000123+00:00"
+        },
+        {
+          "difference": 0.0,
+          "equal_ic": 0.8999999999999998,
+          "ic": 0.8999999999999998,
+          "names": 5,
+          "target_sha256": "80d9a30b95257345ca39477d39007a6637b746d1236a66645ccd5662eb32f311",
+          "timestamp": "2026-03-08T20:00:00.000000123+00:00"
+        },
+        {
+          "difference": 0.9668859288553502,
+          "equal_ic": -0.6668859288553501,
+          "ic": 0.3,
+          "names": 5,
+          "target_sha256": "a522eaa2e37b9a661f74d7fafa56788bad9c5c12cbd7f28172747e7159ad86b0",
+          "timestamp": "2026-03-09T20:00:00.000000123+00:00"
+        },
+        {
+          "difference": 0.7,
+          "equal_ic": 0.09999999999999999,
+          "ic": 0.7999999999999999,
+          "names": 5,
+          "target_sha256": "c1d5cad99d28d184a5b168659e40e73e420c43fd75e2889fe73fdfd3e47e8525",
+          "timestamp": "2026-03-10T20:00:00.000000123+00:00"
+        },
+        {
+          "difference": -0.12078268166812334,
+          "equal_ic": 0.8207826816681233,
+          "ic": 0.7,
+          "names": 5,
+          "target_sha256": "421e72922230a642b7a1ba8c8a7b3743868980a917db25571de78b66c98afffe",
+          "timestamp": "2026-03-11T20:00:00.000000123+00:00"
+        },
+        {
+          "difference": 0.39999999999999997,
+          "equal_ic": 0.0,
+          "ic": 0.39999999999999997,
+          "names": 5,
+          "target_sha256": "b81f3257e5e5e6cec2acc59ad03e985104dccc9da856bf8d4a69aaae009d566a",
+          "timestamp": "2026-03-12T20:00:00.000000123+00:00"
+        }
+      ],
+      "scope": "Retrospective weight-policy diagnostic. OOS estimators may refit. No economic or selection-bias validation.",
+      "stability": {
+        "failed_windows": 7,
+        "method": "DELETE_MATCHED_DATES_V1",
+        "omit_dates": 2,
+        "retained_dates": 6,
+        "scope": "Omit each contiguous block once, retaining frozen votes. Require positive rank IC, improvement over equal votes and a net gain over both baselines at every cost. Overlapping deletions are sensitivity checks, not independent trials.",
+        "state": "ABSTAIN",
+        "windows": [
+          {
+            "mean_ic": 0.5666666666666667,
+            "mean_ic_gain": 0.42435054119787113,
+            "omit_from": "2026-03-05T20:00:00.000000123+00:00",
+            "omit_through": "2026-03-06T20:00:00.000000123+00:00",
+            "passes": false,
+            "weakest_cost": {
+              "beats_flat_and_equal": false,
+              "difference": 0.0019638122091064896,
+              "equal_net": -0.019864521953740482,
+              "frozen_net": -0.017900709744633994,
+              "one_way_bps": 100
+            }
+          },
+          {
+            "mean_ic": 0.6166666666666666,
+            "mean_ic_gain": 0.2925889720241886,
+            "omit_from": "2026-03-06T20:00:00.000000123+00:00",
+            "omit_through": "2026-03-07T20:00:00.000000123+00:00",
+            "passes": false,
+            "weakest_cost": {
+              "beats_flat_and_equal": false,
+              "difference": 0.0015317344787024703,
+              "equal_net": -0.01925766896207586,
+              "frozen_net": -0.01772593448337339,
+              "one_way_bps": 100
+            }
+          },
+          {
+            "mean_ic": 0.5499999999999999,
+            "mean_ic_gain": 0.4131901049825184,
+            "omit_from": "2026-03-07T20:00:00.000000123+00:00",
+            "omit_through": "2026-03-08T20:00:00.000000123+00:00",
+            "passes": false,
+            "weakest_cost": {
+              "beats_flat_and_equal": false,
+              "difference": 0.001639851443191505,
+              "equal_net": -0.019930308910642805,
+              "frozen_net": -0.0182904574674513,
+              "one_way_bps": 100
+            }
+          },
+          {
+            "mean_ic": 0.5499999999999999,
+            "mean_ic_gain": 0.35204245017329344,
+            "omit_from": "2026-03-08T20:00:00.000000123+00:00",
+            "omit_through": "2026-03-09T20:00:00.000000123+00:00",
+            "passes": false,
+            "weakest_cost": {
+              "beats_flat_and_equal": false,
+              "difference": 0.0017392858837320334,
+              "equal_net": -0.019851511840546718,
+              "frozen_net": -0.018112225956814686,
+              "one_way_bps": 100
+            }
+          },
+          {
+            "mean_ic": 0.5666666666666667,
+            "mean_ic_gain": 0.2353757835066268,
+            "omit_from": "2026-03-09T20:00:00.000000123+00:00",
+            "omit_through": "2026-03-10T20:00:00.000000123+00:00",
+            "passes": false,
+            "weakest_cost": {
+              "beats_flat_and_equal": false,
+              "difference": 0.0008271049121163672,
+              "equal_net": -0.018825670688498726,
+              "frozen_net": -0.01799856577638236,
+              "one_way_bps": 100
+            }
+          },
+          {
+            "mean_ic": 0.49999999999999994,
+            "mean_ic_gain": 0.41665388526053904,
+            "omit_from": "2026-03-10T20:00:00.000000123+00:00",
+            "omit_through": "2026-03-11T20:00:00.000000123+00:00",
+            "passes": false,
+            "weakest_cost": {
+              "beats_flat_and_equal": false,
+              "difference": 0.0010600589870403006,
+              "equal_net": -0.01949945363324831,
+              "frozen_net": -0.018439394646208012,
+              "one_way_bps": 100
+            }
+          },
+          {
+            "mean_ic": 0.5666666666666665,
+            "mean_ic_gain": 0.4666538852605391,
+            "omit_from": "2026-03-11T20:00:00.000000123+00:00",
+            "omit_through": "2026-03-12T20:00:00.000000123+00:00",
+            "passes": false,
+            "weakest_cost": {
+              "beats_flat_and_equal": false,
+              "difference": 0.001485951311553539,
+              "equal_net": -0.019729827436006844,
+              "frozen_net": -0.018243876124453304,
+              "one_way_bps": 100
+            }
+          }
+        ]
+      },
+      "state": "ABSTAIN",
+      "weight_cutoff": "2026-03-05T20:00:00.000000123+00:00"
+    },
+    "reason": "NO_ROBUST_NET_EDGE_OVER_FLAT_AND_EQUAL",
+    "state": "UNKNOWN"
+  },
+  "trading_approved": false
+}

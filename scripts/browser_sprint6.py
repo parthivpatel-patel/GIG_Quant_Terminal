@@ -280,6 +280,13 @@ def main():
                     check("period attribution separates currency effect and USD profit",
                           Decimal(translated["usd_change_at_closing_rate"]["display"]) == Decimal("1132.08048")
                           and "Currency effect (GBP)" in page.locator("#analysis-summary").inner_text())
+                    bridge = translated["closing_rate_bridge"]
+                    net, = bridge["earnings_by_underlying"]
+                    check("option settlement ties to both translated balance and earnings movements",
+                          net["net_pnl_change"] == translated["usd_change_at_closing_rate"]
+                          and net["underlying_id"] == "SYN101" and net["instruments"] == group["instruments"]
+                          and "SYN101 net P&L (GBP)" in page.locator("#analysis-summary").inner_text()
+                          and "Receivable movement (GBP)" in page.locator("#analysis-summary").inner_text())
                     page.locator("#analysis-summary").screenshot(path=str(output / "fx-period.png"))
                     replay = action("funded-replay", "funded-account", change={"now": "2026-12-02T15:49:00Z"})
                     check("funded immutable replay preserves complete lifecycle snapshot", settled == replay)

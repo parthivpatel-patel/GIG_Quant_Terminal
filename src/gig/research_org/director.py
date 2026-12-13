@@ -264,9 +264,14 @@ def _verified_report(template: ResearchTemplate, dataset: dict[str, Any], digest
         separators = None if template.runner == "treasury_reversal" else (",", ":")
         body = {k: v for k, v in report.items() if k != "result_hash"}
         wire = json.dumps(body, sort_keys=True, separators=separators, allow_nan=False)
-        return (digest == config_hash(config)
+        valid = (digest == config_hash(config)
                 and hashlib.sha256(wire.encode()).hexdigest() == report.get("result_hash")
                 and json.dumps(role.get("output"), sort_keys=True) == json.dumps(skeptic, sort_keys=True))
+        if valid and template.runner == "cross_positioning":
+            from gig.research_org.cross_positioning import verify_result
+
+            return verify_result(digest, report)
+        return valid
     except (TypeError, ValueError, OverflowError, RecursionError):
         return False
 
@@ -275,7 +280,19 @@ def admit_result(ledger: ResearchLedger, job_id: str, report: dict[str, Any], *,
     """A completed run must still match the approved source and safe output scope."""
     template = next((row for row in investigations() if row.job_id == job_id), None)
     if template is None:
-        return True  # The scheduler separately allowlists the three original seed jobs.
+        from gig.research_org.backlog import APPROVED
+
+        seed = next((job for job in APPROVED if job["job_id"] == job_id), None)
+        # Seed records predate Director approval. Keep their narrower scope.
+        return bool(seed is not None and isinstance(report, dict)
+                    and report.get("hypothesis_id") == seed["hypothesis_id"]
+                    and report.get("classification") == ("HISTORICAL" if seed["runner"] == "treasury_yield" else "SYNTHETIC")
+                    and report.get("economic_claim") == "NONE"
+                    and all(type(report.get(k, 0)) is int and report.get(k, 0) == 0
+                            for k in ("models_promoted", "orders_submitted"))
+                    and all(report.get(k, False) is False for k in (
+                        "trading_approved", "trading_authorized", "broker_connected",
+                        "point_in_time_backtest_eligible", "funded_allocation_eligible")))
     if digest is None:
         # Existing inspection callers pass only the saved report. Derive the
         # key and require the actual stored record rather than trusting input.

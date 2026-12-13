@@ -63,3 +63,25 @@ def test_decimal_wire_precision(tmp_path):
         return Fraction(int(amount["numerator"]), int(amount["denominator"]))
     assert exact("opening_translated") == 1000 / Fraction("1.000000000000000001")
     assert exact("change_translated") == exact("closing_translated") - exact("opening_translated")
+
+
+def test_closing_bridge_refuses_unreconciled_periods(tmp_path):
+    from gig.portfolio.translation import _bridge
+
+    request = setup_period(tmp_path)
+    book = FundedWorkspace(tmp_path)
+    assert "closing_rate_bridge" not in book.run(request).to_dict()["data"]
+    with pytest.raises(ValueError, match="unsupported translation grouping"):
+        book.run({**request, "group_by": "PORTFOLIO"})
+    period = book.run({**request, "group_by": "UNDERLYING"}).to_dict()["data"]
+    assert period["closing_rate_bridge"]["earnings_by_underlying"] == []
+    row = {"underlying_id": "A", "instruments": ["A"], "net_pnl_change": "4", "dividend_event_ids": [],
+           "realized_gross_change": "1", "unrealized_change": "2", "dividend_income_change": "2", "fees_incurred": "1"}
+    raw = {"cash_change": "2", "market_value_change": "2", "dividend_receivable_change": "0",
+           "underlying_contributions": [row], "dividend_income_change": "2"}
+    bridge = _bridge(raw, Fraction(1, 3), Fraction(4, 3))
+    assert bridge["earnings_by_underlying"][0]["net_pnl_change"]["numerator"] == "4"
+    for change in ({"cash_change": "3"}, {"dividend_income_change": "3"},
+                   {"underlying_contributions": [row, row]}, {"underlying_contributions": [{**row, "fees_incurred": "2"}]}):
+        with pytest.raises(ValueError):
+            _bridge({**raw, **change}, Fraction(1, 3), Fraction(4, 3))

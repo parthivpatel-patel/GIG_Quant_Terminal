@@ -26,7 +26,7 @@ from gig.research.matched_costs import compare_paths
 from gig.research.model_pipeline import sha256
 from gig.research.path_costs import cost_grid, path_costs
 from gig.risk.analytics import portfolio_risk
-from gig.risk.partial_fills import fill_policy
+from gig.risk.partial_fills import fill_policy, inherit_fill_policy
 from gig.service.allocation_workspace import ResearchAllocationWorkspace
 from gig.service.contracts import Contract, State
 from gig.service.dataset_workspace import PersistedDatasetWorkspace
@@ -110,6 +110,7 @@ class _ScheduledRequest(dict[str, Any]):
         super().__init__(plan["request"], now=started["as_of"])
         if "previous_size_id" not in self and plan.get("last_size_id"):
             self["previous_size_id"] = plan["last_size_id"]
+        self.exposure_id: str | None = None
         self.attempt = dict(started)
         self.plan = plan
         self.stop: dict[str, Any] | None = None
@@ -193,6 +194,7 @@ class ResearchStrategyWorkspace:
                                   classification=allocated["provenance"]["classification"],
                                   as_of=allocated["provenance"].get("as_of"),
                                   scope="workspace.research-strategy",
+                                  evidence_state=allocated["provenance"]["evidence_state"],
                                   error=allocated.get("error"),
                                   readiness="RESEARCH_ONLY")
         plan = allocated["data"]
@@ -313,8 +315,14 @@ class ResearchStrategyWorkspace:
                 reason = "FACTOR_RISK_UNKNOWN"
             elif exposure["breaches"]:
                 reason, policy = exposure["breaches"][0], "FACTOR_BREACH"
+        request.exposure_id = exposure_id
         if reason is None:
             return None
+        return self._stop_preparation(request, screen, book, reason, policy)
+
+    def _stop_preparation(self, request: _ScheduledRequest, screen: dict, book: dict,
+                          reason: str, policy: str | None) -> Contract:
+        plan = request.plan
         invalidation = None
         action = "alpha_decay_action" if policy == "ALPHA_DECAY" else "factor_breach_action"
         if policy and plan.get(action) == "invalidate":
@@ -322,7 +330,7 @@ class ResearchStrategyWorkspace:
                                             "now": request["now"]}).to_dict()["data"]["invalidation_id"]
         request.stop = {"schedule_id": plan["schedule_id"], "sequence": request.attempt["sequence"],
                         "as_of": request["now"], "screen_id": screen["screen_id"], "size_id": book["size_id"],
-                        "reason": reason, "exposure_id": exposure_id, "invalidation_id": invalidation,
+                        "reason": reason, "exposure_id": request.exposure_id, "invalidation_id": invalidation,
                         "prepared_orders": 0, "trading_approved": False, "broker_connected": False}
         return self._uncertain_tick(plan["schedule_id"], aware_timestamp(request["now"]), reason)
 
@@ -541,14 +549,22 @@ class ResearchStrategyWorkspace:
             simulate_payload["rebalance_id"] = rebalance_data["rebalance_id"]
         if factor_reb_data is not None:
             simulate_payload["factor_rebalance_id"] = factor_reb_data["factor_rebalance_id"]
+        if isinstance(payload, _ScheduledRequest):
+            factor = payload.plan.get("factor_exposure_request") or {}
+            if "max_ex_ante_vol" in factor:
+                simulate_payload["fill_risk"] = inherit_fill_policy(factor, fields.get("fill_risk"))
         simulated = self.run(simulate_payload).to_dict()
+        denial = simulated["provenance"]["evidence_state"]
+        if isinstance(payload, _ScheduledRequest) and denial in {"FILL_VOL_BREACH", "FILL_RISK_UNKNOWN"}:
+            policy = "FACTOR_BREACH" if denial == "FILL_VOL_BREACH" else None
+            return self._stop_preparation(payload, screen, sized["data"], denial, policy)
         if simulated["state"] != State.AVAILABLE.value or not isinstance(simulated.get("data"), dict):
             return Contract.admit(simulated["state"], simulated.get("data"),
                                   source="persisted-research-strategy",
                                   classification=simulated["provenance"]["classification"],
                                   as_of=simulated["provenance"].get("as_of"),
                                   scope="workspace.research-strategy",
-                                  error=simulated.get("error"),
+                                  evidence_state=denial, error=simulated.get("error"),
                                   readiness="RESEARCH_ONLY")
         strategy = simulated["data"]
         body = {
@@ -1223,6 +1239,10 @@ class ResearchStrategyWorkspace:
                 raise ValueError("max_ex_ante_vol exceeds the research bound")
             if "max_systematic_share" in fields and _positive(fields["max_systematic_share"], "max_systematic_share") > 1:
                 raise ValueError("max_systematic_share exceeds one")
+            if factor_request and "max_ex_ante_vol" in factor_request:
+                inherited = inherit_fill_policy(factor_request, request.get("fill_risk"))
+                if request.get("factor_rebalance"):
+                    inherit_fill_policy(request, inherited)
         factor_breach_action = fields.get("factor_breach_action", "soft_skip")
         if factor_breach_action not in {"soft_skip", "invalidate"}:
             raise ValueError("factor_breach_action must be soft_skip or invalidate")

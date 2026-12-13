@@ -109,6 +109,25 @@ def main():
                           option["data"]["metrics"]["valid_models"] == 12 and option["data"]["input_classification"] == "SYNTHETIC")
                     check("Greek exposure uses explicit simulated positions", option["data"]["portfolio_exposure"]["state"] == "AVAILABLE")
                     check("CSM remains unavailable without authoritative definition", option["data"]["csm"]["state"] == "UNAVAILABLE")
+                    # Evaluate first on an empty account, before the independent overlay fixture.
+                    page.locator("#analytics-kind").select_option("workspace-research-schedule")
+                    schedule_template = json.loads(page.locator("#analytics-input").input_value())
+                    rounded = action("research-schedule", "research-strategy", change={
+                        "now": dataset["data"]["as_of"], "min_ic_ir": None, "min_ic_half_life_steps": None, "max_ticks": 1,
+                        "min_obs": 20, "max_ex_ante_vol": .0001, "cost_rebalance": False,
+                        "factor_rebalance": False, "materialize_rebalance": False,
+                        "request": {**schedule_template["request"], "portfolio_notional": "1000000000",
+                                    "max_name_notional": "8000", "buy_threshold": 0., "sell_threshold": -.000001,
+                                    "price_tick": "0.01", "estimate_cost": False}})["data"]
+                    denied = action("research-schedule-tick", "research-strategy", expect="UNKNOWN", change={
+                        "now": dataset["data"]["as_of"], "schedule_id": rounded["schedule_id"]})
+                    halt = action("schedule-recovery", "research-strategy", change={"schedule_id": rounded["schedule_id"]})["data"]
+                    check("schedule applies the saved volatility budget to rounded lots at simulated NAV",
+                          denied["provenance"]["evidence_state"] == "FILL_VOL_BREACH"
+                          and halt["preparation_stop"]["exposure_id"]
+                          and halt["preparation_stop"]["prepared_orders"] == halt["committed_ticks"] == 0
+                          and "FILL VOL BREACH" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "rounded-stop.png"))
                     # A separate explicit single-stock simulated account matches the
                     # authored options spot and observation clock exactly. The
                     # hypothetical options positions remain unfinanced.
@@ -158,6 +177,10 @@ def main():
                           basket["basis_structures_id"] == spreads["data"]["structures_id"] and
                           basket["basket"]["selection"] == "ABSTAIN" and basket["basket"]["grid_size"] == 5 and
                           "Worst sampled P&L" in page.locator("#analysis-summary").inner_text())
+                    stress = basket["basket"]["expiry_stress"]
+                    check("all-price expiry floor remains zero for a flat allocation",
+                          float(stress["minimum_pnl_usd"]) == 0 and stress["loss_limit_usd"] == "250"
+                          and "All-price expiry floor" in page.locator("#analysis-summary").inner_text())
                     check("comparison retains the rejected one-unit loss", "Worst sampled P&L per unit" in
                           page.locator("#analysis-summary").inner_text() and
                           float(basket["basket"]["allocation"][0]["one_unit_worst_sampled_pnl_usd"]) < 0)
@@ -266,6 +289,13 @@ def main():
                     check("round-trip stress has no fabricated returns when held-out breadth is missing",
                           comparison["round_trips"]["state"] == "UNKNOWN" and not comparison["round_trips"]["scenarios"]
                           and "Round-trip stress" in page.locator("#analysis-summary").inner_text())
+                    check("missing matched entries cannot support a capacity claim",
+                          comparison["entry_capacity"]["state"] == "UNKNOWN"
+                          and comparison["entry_capacity"]["max_matched_gross_usd"] is None
+                          and "Matched entry capacity" in page.locator("#analysis-summary").inner_text())
+                    check("missing breadth leaves omission sensitivity unknown",
+                          comparison["stability"]["state"] == "UNKNOWN" and not comparison["stability"]["windows"]
+                          and "Window sensitivity" in page.locator("#analysis-summary").inner_text())
                     page.locator("#analysis-summary").screenshot(path=str(output / "heldout-votes.png"))
                     check("saved challenge replays exactly", action("signals-replay")["data"] == challenge)
                     pinned = action("ensemble-schedule", "research-strategy")["data"]

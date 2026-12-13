@@ -908,7 +908,9 @@
 <g:Revenue contextRef="c" unitRef="USD" decimals="2">1234.50</g:Revenue>
 <g:Income contextRef="c" unitRef="USD" decimals="2">-10.05</g:Income>
 <g:Missing contextRef="c" unitRef="USD" xsi:nil="true"/></x:xbrl>` };
-  examples["workspace-financial-xbrl-period"] = {operation: "xbrl-period-change", base_record_id: "0".repeat(64),
+  examples["workspace-financial-xbrl-period"] = {operation: "xbrl-period-change",
+    ratio: { numerator: "urn:gig:authored:taxonomy}Income", denominator: "urn:gig:authored:taxonomy}Revenue",
+      unit: "{http://www.xbrl.org/2003/iso4217}USD" }, base_record_id: "0".repeat(64),
     comparison_record_id: "0".repeat(64), base_context_id: "", comparison_context_id: "", as_of: ""};
   examples["workspace-financial-xbrl-compare"] = { operation: "xbrl-compare", base_record_id: "0".repeat(64), comparison_record_id: "0".repeat(64) };
   examples["workspace-financial-xbrl"] = { operation: "xbrl-instance", document_id: "0".repeat(64) };
@@ -975,7 +977,8 @@
   examples["workspace-model-budget"] = { run_ids: [], now: pipelineStamp(79), lookback: 20, min_ic_observations: 5,
     model_budget: { max_model_weight_bps: 6000, min_active_models: 2 } };
   examples["workspace-model-holdout"] = { ...examples["workspace-model-budget"], lookback: 40,
-    model_budget: { ...examples["workspace-model-budget"].model_budget, validation_dates: 8, one_way_cost_bps: [0, 5, 25, 100] } };
+    model_budget: { ...examples["workspace-model-budget"].model_budget, validation_dates: 8, omit_dates: 2,
+      entry_capacity: {gross_usd: 10000, prior_bars: 10, participation_bps: 100}, one_way_cost_bps: [0, 5, 25, 100] } };
   examples["workspace-model-overlap"] = { ...examples["workspace-model-budget"],
     model_budget: { ...examples["workspace-model-budget"].model_budget, overlap: { min_dates: 10, max_mean_absolute_rank_bps: 8000 } } };
   examples["workspace-model-trials"] = { ...examples["workspace-model-budget"], lookback: 60,
@@ -990,7 +993,7 @@
   workspaceActions["workspace-research-options-basket"] = "research-screen";
   examples["workspace-research-options-basket"] = { operation: "options-basket", structures_id: "0".repeat(64),
     basket_policy: { ranks: [1], max_units_each: 4, max_debit_usd: "3000", entry_fee_per_contract_usd: "0.65",
-      max_abs_vega_usd: "100", spot_shocks_bps: [-2000, 0, 2000] } };
+      max_abs_vega_usd: "100", max_expiry_loss_usd: "250", spot_shocks_bps: [-2000, 0, 2000] } };
   examples["workspace-research-options-structures"] = { operation: "options-structures", screen_id: "0".repeat(64), options_run_ids: ["0".repeat(64)], width_strikes: 1 };
   examples["workspace-research-monitor"] = { operation: "monitor", signal_ids: ["0".repeat(64), "1".repeat(64)], buy_threshold: .25, sell_threshold: -.25 };
   examples["workspace-research-enrich"] = { operation: "enrich-mentions", screen_id: "0".repeat(64), document_id: "0".repeat(64), nlp_profile: "v2" };
@@ -1029,7 +1032,7 @@
   examples["workspace-feedback-replay"] = { operation: "feedback-replay", feedback_id: "0".repeat(64) };
   examples["workspace-research-invalidate"] = { operation: "invalidate", screen_id: "0".repeat(64), reason: "MANUAL", now: "2026-03-22T20:00:00+00:00" };
   examples["workspace-invalidate-replay"] = { operation: "invalidate-replay", invalidation_id: "0".repeat(64) };
-  examples["workspace-research-schedule"] = { operation: "schedule", action: "cycle", cadence_seconds: 3600, max_ticks: 8, now: pipelineStamp(79), request: { dataset_id: "0".repeat(64), mode: "market_neutral_momentum", momentum_lookback: 20, reversion_lookback: 5, buy_threshold: .25, sell_threshold: -.25, portfolio_notional: "100000", max_name_notional: "25000", lot_size: 1, vol_scale: "1", estimate_cost: true, spread_bps: "4", impact_eta: "0.10", adv_lookback_bars: 20, initial_cash: "100000", n_long: 2, n_short: 2, gross_leverage: "1", max_name_weight: "0.5", max_age_seconds: 86400, annualization: 252, metadata: pipelineMetadata, limits: pipelineLimits, fill: false }, exit_eval: true, stop_loss_pct: "0.05", take_profit_pct: "0.10", horizon_bars: 5, feedback_every_n_ticks: 2, min_ic_ir: 0.0, min_ic_half_life_steps: 1.0, alpha_decay_action: "soft_skip", cost_rebalance: true, rebalance_mode: "SKIP_BELOW_COST", min_trade_notional: "100", factor_exposure: true, n_factors: 3, min_obs: 40, lookback: 40, max_ex_ante_vol: "0.35", factor_breach_action: "soft_skip", factor_rebalance: true, factor_rebalance_mode: "SHRINK_TO_VOL", materialize_rebalance: true, factor_attribution: true, attribution_horizon_bars: 5 };
+  examples["workspace-research-schedule"] = { operation: "schedule", action: "cycle", cadence_seconds: 3600, max_ticks: 8, now: pipelineStamp(79), request: { dataset_id: "0".repeat(64), mode: "market_neutral_momentum", momentum_lookback: 20, reversion_lookback: 5, buy_threshold: .25, sell_threshold: -.25, portfolio_notional: "100000", max_name_notional: "25000", lot_size: 1, vol_scale: "1", estimate_cost: true, spread_bps: "4", impact_eta: "0.10", adv_lookback_bars: 20, initial_cash: "100000", n_long: 1, n_short: 1, gross_leverage: 0.2, max_name_weight: 0.1, max_age_seconds: 86400, annualization: 252, metadata: pipelineMetadata, limits: pipelineLimits, fill: false }, exit_eval: true, stop_loss_pct: "0.05", take_profit_pct: "0.10", horizon_bars: 5, feedback_every_n_ticks: 2, min_ic_ir: 0.0, min_ic_half_life_steps: 1.0, alpha_decay_action: "soft_skip", cost_rebalance: true, rebalance_mode: "SKIP_BELOW_COST", min_trade_notional: "100", factor_exposure: true, n_factors: 3, min_obs: 40, lookback: 40, max_ex_ante_vol: "0.35", factor_breach_action: "soft_skip", factor_rebalance: true, factor_rebalance_mode: "SHRINK_TO_VOL", materialize_rebalance: true, factor_attribution: true, attribution_horizon_bars: 5 };
   examples["workspace-schedule-recovery"] = {operation: "schedule-recovery", schedule_id: "0".repeat(64)};
   examples["workspace-compare-outcomes"] = { operation: "compare-outcomes", left_outcome_id: null, right_outcome_id: null };
   examples["workspace-compare-outcomes-replay"] = { operation: "compare-outcomes-replay", comparison_id: null };
@@ -1072,7 +1075,7 @@
   examples["workspace-funded-fx-rates"] = { operation: "admit", provider: "ECB_REFERENCE_FX", currencies: ["USD", "GBP"],
     start: "2026-11-02", end: "2026-12-02", acquired_at: "2026-12-02T18:00:00Z",
     csv_text: "Date,USD,GBP\n2026-11-02,1.25,0.70\n2026-12-02,1.00,0.80\n" };
-  examples["workspace-funded-translation"] = { operation: "period-translation", now: "2026-12-02T18:00:00Z", currency: "GBP",
+  examples["workspace-funded-translation"] = { operation: "period-translation", group_by: "UNDERLYING", now: "2026-12-02T18:00:00Z", currency: "GBP",
     reference_id: "0".repeat(64), opening_snapshot_id: "0".repeat(64), closing_snapshot_id: "0".repeat(64) };
   examples["workspace-funded-period"] = { operation: "period-attribution", group_by: "UNDERLYING", now: fundedNow, opening_snapshot_id: "0".repeat(64), closing_snapshot_id: "0".repeat(64) };
   examples["workspace-funded-replay"] = { operation: "replay", now: fundedNow, snapshot_id: "0".repeat(64) };
@@ -1949,6 +1952,32 @@
             number(100 * scenario.frozen_net) + "% frozen · " + number(100 * scenario.equal_net) +
             "% equal · " + (scenario.beats_flat_and_equal ? "Above both" : "Abstain")]);
         }
+        const capacity = held.entry_capacity;
+        if (capacity) {
+          const policy = capacity.policy;
+          entries.push(["Matched entry capacity", capacity.state + " · " + policy.participation_bps + " bps of median turnover over " + policy.prior_bars + " prior bars"],
+            ["Gross USD · requested / ceiling", policy.gross_usd + " / " + (capacity.max_matched_gross_usd ?? "Unknown")],
+            ["Capacity scope", capacity.scope]);
+          if (capacity.reason) entries.push(["Capacity constraint", capacity.reason.replaceAll("_", " ")]);
+          if (capacity.binding_at) {
+            const row = capacity.windows.find(w => w.timestamp === capacity.binding_at)[capacity.binding_book];
+            entries.push(["Binding entry", row.binding_instrument + " · " + row.side + " · " + capacity.binding_book + " · " + capacity.binding_at],
+              ["Prior bars SHA-256", row.prior_bars_sha256]);
+          }
+        }
+        const stability = held.stability;
+        if (stability) {
+          entries.push(["Window sensitivity", stability.state + " · omit " + stability.omit_dates + " consecutive dates"],
+            ["Failed windows", stability.windows.length ? stability.failed_windows + " of " + stability.windows.length : "Unknown"],
+            ["Test rule", stability.scope || held.reason]);
+          for (const row of stability.windows) {
+            const worst = row.weakest_cost;
+            entries.push(["Omit " + row.omit_from + " – " + row.omit_through,
+              (row.passes ? "Pass" : "Abstain") + " · IC gain " + number(row.mean_ic_gain) +
+              " · weakest margin " + number(100 * Math.min(worst.frozen_net, worst.difference)) +
+              "% at " + worst.one_way_bps + " bps"]);
+          }
+        }
         for (const vote of held.frozen_votes ?? []) entries.push([vote.model + " · frozen", number(100 * vote.adaptive_weight) + "%"]);
         for (const date of held.rows) entries.push([date.timestamp, number(date.ic) + " / " + number(date.equal_ic) + " · " + date.names + " names"]);
       }
@@ -2058,6 +2087,20 @@
         ["Change" + unit, data.change_translated.display], ["USD P&L at closing rate" + unit, data.usd_change_at_closing_rate.display],
         ["Currency effect" + unit, data.currency_effect_on_opening.display], ["Reference vintage", data.reference_classification + " · " + data.reference_acquired_at],
         ["Reference source", data.attribution], ["Reporting limits", data.scope]);
+      const bridge = data.closing_rate_bridge;
+      if (bridge) {
+        const moves = bridge.balance_movements;
+        entries.push(["Closing-rate reconciliation", bridge.basis], ["Cash movement" + unit, moves.cash_change.display],
+          ["Market value movement" + unit, moves.market_value_change.display],
+          ["Receivable movement" + unit, moves.dividend_receivable_change.display]);
+        for (const g of bridge.earnings_by_underlying.slice(0, 64)) {
+          entries.push([g.underlying_id + " net P&L" + unit, g.net_pnl_change.display],
+            [g.underlying_id + " at close", "Realized " + g.realized_gross_change.display +
+              " · unrealized " + g.unrealized_change.display + " · dividends " + g.dividend_income_change.display +
+              " · fees " + g.fees_incurred.display]);
+        }
+        if (bridge.earnings_by_underlying.length > 64) entries.push(["Coverage", "First 64 underlyings shown. All rows in JSON."]);
+      }
     }
     if (data.period_id && Array.isArray(data.rows)) {
       entries.push(["Opening NAV (USD)", data.opening_nav], ["Closing NAV (USD)", data.closing_nav],
@@ -2081,6 +2124,14 @@
         entries.push(["Expiry allocation", b.selection + " · " + b.feasible_combinations + " of " + b.grid_size + " feasible"],
           ["Debit with entry fees", showUSD(b.debit_including_fees_usd)], ["Worst sampled P&L", showUSD(b.worst_sampled_pnl_usd)],
           ["Parallel vega", vega + " USD per point"]);
+        if (b.expiry_stress) {
+          const stress = b.expiry_stress;
+          entries.push(["All-price expiry floor", showUSD(stress.minimum_pnl_usd)],
+            ["Loss budget", showUSD(stress.loss_limit_usd) + " · " + stress.additional_rejections + " additional exclusions"],
+            ["Sample gap", showUSD(stress.sample_optimism_usd)], ["Payoff limits", stress.scope]);
+          if (b.selection !== "ABSTAIN") for (const point of stress.witness)
+            entries.push([point.underlying_id + " adverse expiry", "Spot " + showUSD(point.spot_usd) + " · P&L " + showUSD(point.pnl_usd)]);
+        }
         for (const row of b.allocation) entries.push(["Spread rank " + row.structure_rank, row.units + " units · One unit costs " +
           showUSD(row.one_unit_debit_usd) + " · Worst sampled P&L per unit " + showUSD(row.one_unit_worst_sampled_pnl_usd)]);
         for (const row of b.scenarios) entries.push([row.shock_bps / 100 + "% expiry move", showUSD(row.expiry_pnl_usd)]);
@@ -2120,6 +2171,24 @@
           ["Declared entity", data.contexts[0].declaration.declared_entity], ["Comparable facts", data.comparable_count]);
         for (const row of data.rows.slice(0, 24)) entries.push([row.concept.split("}").pop(), (row.delta ?? row.delta_state)
           + " · " + row.unit + " · relative change " + (row.relative_change ? row.relative_change.numerator + "/" + row.relative_change.denominator : row.relative_change_state)]);
+        if (data.ratio_change) {
+          const ratio = data.ratio_change, pick = data.ratio;
+          const format = (v, scale = 1) => (scale * Number(v.numerator) / Number(v.denominator)).toPrecision(6);
+          entries.push(["Selected ratio", pick.numerator + " / " + pick.denominator + " · " + pick.unit],
+            ["Rounding sensitivity", ratio.reason || ratio.direction], ["Ratio scope", ratio.scope]);
+          if (ratio.state === "AVAILABLE") {
+            const change = ratio.change_bps;
+            entries.push(["Declared ratio", format(ratio.base.literal, 100) + "% → " + format(ratio.comparison.literal, 100) + "%"],
+              ["Change in basis points", format(change.literal) + " · range " + format(change.low) + " to " + format(change.high)]);
+            for (const key of ["numerator", "denominator"]) {
+              const operand = data.rows[ratio.operand_rows[key]];
+              for (const period of ["base", "comparison"]) {
+                const ref = operand[period][0].citation;
+                entries.push([key + " · " + period, ref.source_excerpt + " · bytes [" + ref.source_start + ", " + ref.source_end + ") · " + ref.raw_sha256]);
+              }
+            }
+          }
+        }
         entries.push(["Evidence", "Declared values from original XML. Filing time and economic significance are unknown."]);
       }
       if (data.operation === "xbrl-compare") {

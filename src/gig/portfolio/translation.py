@@ -20,6 +20,37 @@ def _amount(value: Fraction):
             "display": ("-" if minor < 0 else "") + f"{abs(minor)//1000000}.{abs(minor)%1000000:06d}"}
 
 
+def _bridge(period, end: Fraction, local: Fraction):
+    """Independent balance and earnings views of USD change, each at one closing rate."""
+    balances = {key: Fraction(period[key]) * end for key in
+                ("cash_change", "market_value_change", "dividend_receivable_change")}
+    groups = []
+    net = dividends = Fraction(0)
+    seen = set()
+    for row in period["underlying_contributions"]:
+        key = row["underlying_id"]
+        if key in seen:
+            raise ValueError("duplicate underlying attribution")
+        seen.add(key)
+        components = {field: Fraction(row[field]) * end for field in
+                      ("realized_gross_change", "unrealized_change", "dividend_income_change", "fees_incurred")}
+        subtotal = (components["realized_gross_change"] + components["unrealized_change"]
+                    + components["dividend_income_change"] - components["fees_incurred"])
+        if subtotal != Fraction(row["net_pnl_change"]) * end:
+            raise ValueError("translated underlying does not reconcile")
+        net += subtotal
+        dividends += components["dividend_income_change"]
+        groups.append({"underlying_id": key, "instruments": row["instruments"],
+                       "dividend_event_ids": row["dividend_event_ids"], "net_pnl_change": _amount(subtotal),
+                       **{name: _amount(value) for name, value in components.items()}})
+    if net != local or sum(balances.values()) != local or dividends != Fraction(period["dividend_income_change"]) * end:
+        raise ValueError("translated balances and earnings do not reconcile")
+    return {"balance_movements": {key: _amount(value) for key, value in balances.items()},
+            "earnings_by_underlying": groups,
+            "basis": "Two views of the same USD change at the closing rate. Fees are deductions. "
+                     "FX on opening NAV is separate. Display rounding can differ from exact totals."}
+
+
 def translate_period(period, reference, raw, currency, cutoff):
     if not isinstance(currency, str) or currency not in (CURRENCIES - {"USD"}) | {"EUR"}:
         raise ValueError("supported non-USD reporting currency required")
@@ -70,7 +101,10 @@ def translate_period(period, reference, raw, currency, cutoff):
     translation = opening * (end - start)
     if local + translation != change:
         raise ValueError("translation does not reconcile to the saved period")
-    return {"version": "usd-period-translation-v1", "currency": currency, "period_id": period["period_id"],
+    bridge = {}
+    if period.get("group_by") == "UNDERLYING":
+        bridge = {"closing_rate_bridge": _bridge(period, end, local)}
+    return {**bridge, "version": "usd-period-translation-v1", "currency": currency, "period_id": period["period_id"],
             "opening_snapshot_id": period["opening_snapshot_id"], "closing_snapshot_id": period["closing_snapshot_id"],
             "reference_id": reference["snapshot_id"], "reference_classification": reference["classification"],
             "attribution": reference["attribution"] if historical else "Authored synthetic reference fixture",

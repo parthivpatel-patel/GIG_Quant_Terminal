@@ -23,7 +23,7 @@ from gig.execution.scheduler import DurableTWAPScheduler
 from gig.portfolio.construct import dollar_neutral_quantiles
 from gig.research.model_pipeline import integer, sha256
 from gig.risk.analytics import portfolio_risk
-from gig.risk.partial_fills import fill_policy, partial_fill_risk
+from gig.risk.partial_fills import fill_policy, inherit_fill_policy, partial_fill_risk
 from gig.service.contracts import Contract, State
 from gig.service.execution_workspace import _stamp
 from gig.service.serialization import dumps, loads, public_error
@@ -64,12 +64,12 @@ class ResearchAllocationWorkspace:
         return self.workspace._path(f"allocations/{name}")
 
     @staticmethod
-    def _contract(data, at, *, state=State.AVAILABLE, identity=None):
+    def _contract(data, at, *, state=State.AVAILABLE, identity=None, evidence="SIMULATED_NOT_BROKER_OBSERVED"):
         return Contract.admit(state, data if state in (State.AVAILABLE, State.STALE) else None,
                               source="persisted-research-offline-allocation",
                               classification="MODEL_ESTIMATE", as_of=at,
                               scope="workspace.research-allocation", source_identity=identity,
-                              evidence_state="SIMULATED_NOT_BROKER_OBSERVED",
+                              evidence_state=evidence,
                               error=public_error("DATA_UNAVAILABLE") if state == State.UNAVAILABLE
                               else public_error("INVALID_REQUEST") if state == State.ERROR else None)
 
@@ -214,13 +214,7 @@ class ResearchAllocationWorkspace:
                     saved = proposal["request"]
                     if saved["annualization"] != annualization:
                         raise ValueError("allocation and factor clocks must agree")
-                    inherited = fill_policy({"max_annual_vol": float(saved["max_ex_ante_vol"]),
-                        **{field: saved[field] for field in ("n_factors", "min_obs", "shrinkage")}})
-                    if fill_limits is not None:
-                        if any(fill_limits[field] != inherited[field] for field in ("n_factors", "min_obs", "shrinkage")):
-                            raise ValueError("conflicting partial-fill model settings")
-                        inherited["max_annual_vol"] = min(inherited["max_annual_vol"], fill_limits["max_annual_vol"])
-                    fill_limits = inherited
+                    fill_limits = inherit_fill_policy(saved, fill_limits)
                 limits_by_name = {r["instrument_id"]: r for r in proposal["rows"]}
                 for symbol, cap in size_caps.items():
                     row = limits_by_name.get(symbol)
@@ -385,9 +379,9 @@ class ResearchAllocationWorkspace:
         if fill_limits is not None:
             bounds = partial_fill_risk(panel, prior_weights, target_weights, annualization, fill_limits)
             if bounds is None:
-                return self._contract(None, at.isoformat(), state=State.UNAVAILABLE)
+                return self._contract(None, at.isoformat(), state=State.UNAVAILABLE, evidence="FILL_RISK_UNKNOWN")
             if not bounds["within_limit"]:
-                return self._contract(None, at.isoformat(), state=State.ERROR)
+                return self._contract(None, at.isoformat(), state=State.ERROR, evidence="FILL_VOL_BREACH")
             risk["partial_fills"] = bounds
         body = {"schema_version": "1", "as_of": at.isoformat(), "run_id": source_id if source_key == "run_id" else None,
                 "source_kind": source_key, "research_source_identity": source_id, "dataset_id": run["dataset_id"],

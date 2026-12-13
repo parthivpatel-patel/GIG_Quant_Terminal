@@ -321,8 +321,58 @@ def _calendar_span(context):
     return start, end, 12 * (end.year - start.year) + end.month - start.month + 1
 
 
+def _ratio_change(rows: list[dict[str, Any]], selection: dict[str, str]) -> dict[str, Any]:
+    """Signed numerator, strictly positive denominator, fully qualified identities."""
+    names = ("numerator", "denominator")
+    if (not isinstance(selection, dict) or set(selection) != {*names, "unit"}
+            or any(not isinstance(v, str) or not 1 <= len(v) <= 512 or v.strip() != v for v in selection.values())
+            or selection["numerator"] == selection["denominator"]):
+        raise ValueError("select distinct XBRL ratio concepts and one common unit")
+    result: dict[str, Any] = {
+        "method": "declared-ratio-bounds-v1", "state": "UNAVAILABLE", "direction": "UNKNOWN",
+        "operand_rows": {}, "change_bps": None,
+        "scope": "Analyst-selected declarations. Closed half-unit rounding bounds assume nearest rounding. "
+                 "No taxonomy validation, financial truth or statistical confidence implied."}
+    for key in names:
+        matches = [i for i, row in enumerate(rows)
+                   if row["concept"] == selection[key] and row["unit"] == selection["unit"]]
+        if len(matches) != 1:
+            return {**result, "reason": "NO_MATCHING_CONCEPT_AND_UNIT"}
+        result["operand_rows"][key] = matches[0]
+        operand = rows[matches[0]]
+        if operand["delta_state"] != "AVAILABLE":
+            return {**result, "reason": operand["delta_state"]}
+
+    def wire(value: Fraction) -> dict[str, str]:
+        return {"numerator": str(value.numerator), "denominator": str(value.denominator)}
+
+    ranges = []
+    for period in ("base", "comparison"):
+        bounds = []
+        for key in names:
+            fact = rows[result["operand_rows"][key]][period][0]
+            accuracy = fact["declared_decimals"]
+            if accuracy is None:
+                return {**result, "reason": "UNKNOWN_DECLARED_DECIMALS"}
+            center = Fraction(fact["decimal_value"])
+            half = Fraction(0) if accuracy == "INF" else Fraction(10) ** (-int(accuracy)) / 2
+            bounds.append((center - half, center, center + half))
+        num, den = bounds
+        if den[0] <= 0:
+            return {**result, "reason": "DENOMINATOR_NOT_STRICTLY_POSITIVE"}
+        corners = [n/d for n in (num[0], num[2]) for d in (den[0], den[2])]
+        ranges.append((min(corners), num[1]/den[1], max(corners)))
+    base, comparison = ranges
+    delta = tuple((comparison[i] - base[2-i])*10000 for i in range(3))
+    direction = ("INCREASE" if delta[0] > 0 else "DECREASE" if delta[2] < 0 else
+                 "UNCHANGED" if delta[0] == delta[2] == 0 else "INDETERMINATE")
+    for label, interval in zip(("base", "comparison", "change_bps"), (base, comparison, delta), strict=True):
+        result[label] = {key: wire(value) for key, value in zip(("low", "literal", "high"), interval, strict=True)}
+    return {**result, "state": "AVAILABLE", "direction": direction}
+
+
 def compare_periods(corpus: FinancialCorpus, base_record_id: str, comparison_record_id: str,
-                    base_context_id: str, comparison_context_id: str, as_of: str) -> dict[str, Any]:
+                    base_context_id: str, comparison_context_id: str, as_of: str, *, ratio: dict[str, str] | None = None) -> dict[str, Any]:
     """Compare consecutive declared durations known by the caller's cutoff."""
     cutoff = aware_timestamp(as_of)
     before = _saved_instance(corpus, base_record_id)
@@ -381,4 +431,6 @@ def compare_periods(corpus: FinancialCorpus, base_record_id: str, comparison_rec
             "issuer_identity_state": "UNKNOWN", "financial_truth_state": "UNKNOWN", "filed_at": None,
             "economic_significance_state": "UNKNOWN", "trading_approved": False, "certified": False,
             "limitations": ["Calendar duration and literal changes use submitted declarations. Fiscal comparability, source accuracy, filing time and issuer authenticity remain unverified."]}
+    if ratio is not None:
+        body.update(ratio=ratio, ratio_change=_ratio_change(rows, ratio))
     return {**body, "record_id": digest(body)}

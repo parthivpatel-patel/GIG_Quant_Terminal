@@ -55,3 +55,48 @@ class VerticalBudgetTests(TestCase):
         self.rows[0]["expiry"] = "other"
         with self.assertRaisesRegex(ValueError, "expiry"):
             self.evaluate()
+
+    def test_independent_terminal_prices_expose_parallel_overstatement(self):
+        original = self.evaluate()
+        self.assertNotIn("expiry_stress", original)
+        stress = self.evaluate(max_expiry_loss_usd="804")["expiry_stress"]
+        self.assertEqual(Decimal(stress["minimum_pnl_usd"]), -804)
+        self.assertEqual(Decimal(stress["sample_optimism_usd"]), 2000)
+        self.assertEqual([Decimal(row["pnl_usd"]) for row in stress["witness"]], [-402, -402])
+        self.assertEqual([Decimal(row["spot_usd"]) for row in stress["witness"]], [0, 100])
+        one = self.evaluate(max_expiry_loss_usd="402")
+        self.assertEqual(one["expiry_stress"]["additional_rejections"], 1)
+        self.assertEqual([row["units"] for row in one["allocation"]], [1, 1])
+        flat = self.evaluate(max_expiry_loss_usd="401.999999999999")
+        self.assertEqual(flat["selection"], "ABSTAIN")
+        self.assertEqual(flat["expiry_stress"]["additional_rejections"], 2)
+        self.assertEqual(Decimal(flat["expiry_stress"]["minimum_pnl_usd"]), 0)
+        self.assertFalse(flat["trading_approved"])
+
+    def test_same_underlying_shares_one_terminal_price_and_has_an_interior_minimum(self):
+        self.rows[1].update(underlying_id="A", options_run_id="A")
+        put = self.runs.pop()["rows"]
+        put[0]["strike"], put[1]["strike"] = 102.5, 92.5
+        self.runs[0]["rows"].extend(put)
+        result = self.evaluate(max_expiry_loss_usd="304")
+        stress = result["expiry_stress"]
+        self.assertEqual([r["units"] for r in result["allocation"]], [2, 2])
+        self.assertEqual(len(stress["witness"]), 1)
+        self.assertEqual(stress["witness"][0]["knots_checked"], 5)
+        # Separate half-dollar grid oracle. Both tails pay $1,000 per pair
+        # and the region between the two inside strikes pays only $250.
+        def payoff(s):
+            return 200 * (min(10, max(0, s-100)) + min(10, max(0, 102.5-s))) - 804
+        floor = min(payoff(i/2) for i in range(501))
+        self.assertEqual(Decimal(stress["minimum_pnl_usd"]), floor)
+        self.assertEqual(Decimal(stress["witness"][0]["spot_usd"]), 100)
+        tighter = self.evaluate(max_expiry_loss_usd="303.999999999999")
+        self.assertEqual([r["units"] for r in tighter["allocation"]], [1, 1])
+
+    def test_expiry_limit_requires_exact_nonnegative_budget_and_debit_order(self):
+        for bad in (-1, "NaN", True, 4., "-0.00001"):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                self.evaluate(max_expiry_loss_usd=bad)
+        self.runs[0]["rows"][0]["strike"] = 111
+        with self.assertRaisesRegex(ValueError, "ordering"):
+            self.evaluate(max_expiry_loss_usd="1")

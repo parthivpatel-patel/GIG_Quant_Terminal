@@ -326,8 +326,11 @@ class FundedWorkspace:
             from gig.service.observed_workspace import ObservedWorkspace
 
             keys = {"operation", "now", "opening_snapshot_id", "closing_snapshot_id", "reference_id", "currency"}
-            _fields(request, keys, keys)
-            period = self.period_attribution(request["opening_snapshot_id"], request["closing_snapshot_id"], at)
+            _fields(request, keys | {"group_by"}, keys)
+            if "group_by" in request and request["group_by"] != "UNDERLYING":
+                raise ValueError("unsupported translation grouping")
+            period = self.period_attribution(request["opening_snapshot_id"], request["closing_snapshot_id"], at,
+                                             by_underlying="group_by" in request)
             if period.to_dict()["state"] != "AVAILABLE":
                 return period
             source = ObservedWorkspace(self.base_dir)

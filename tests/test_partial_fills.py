@@ -68,3 +68,68 @@ def test_rounded_book_gate_precedes_oms_and_replays(tmp_path):
     reopened = ResearchStrategyWorkspace(tmp_path)
     assert reopened.load_cycle(saved["cycle_id"])["partial_fills"] == risk
     assert reopened.allocations.load(saved["allocation_id"])["risk"]["partial_fills"] == risk
+
+
+def scheduled_book(tmp_path):
+    seed = seed_flow(tmp_path)
+    data = PersistedDatasetWorkspace(tmp_path).build(seed).to_dict()["data"]
+    request = allocation_request("", seed["as_of"])
+    del request["run_id"], request["now"]
+    request.update(dataset_id=data["dataset_id"], mode="market_neutral_momentum", buy_threshold=0.,
+                   sell_threshold=-0.01, portfolio_notional="1000000", max_name_notional="8000", fill=True)
+    return {"action": "cycle", "request": request, "now": seed["as_of"], "max_ticks": 1,
+            "cadence_seconds": 60, "factor_exposure": True, "max_ex_ante_vol": .01}
+
+
+@pytest.mark.parametrize(("outer", "inner"), [(.001, None), (.01, 1.), (1., .01)])
+def test_schedule_limits_survive_different_nav_and_partial_fills(tmp_path, outer, inner):
+    from unittest.mock import patch
+
+    payload = scheduled_book(tmp_path)
+    payload.update(max_ex_ante_vol=outer, factor_breach_action="invalidate")
+    if inner:
+        payload["request"]["fill_risk"] = {"max_annual_vol": inner}
+    ws = ResearchStrategyWorkspace(tmp_path)
+    identity = ws.schedule(payload).to_dict()["data"]["schedule_id"]
+    tick = {"schedule_id": identity, "now": payload["now"]}
+    with patch.object(ws.allocations, "prepare", side_effect=AssertionError("must not prepare")):
+        first = ws.tick_schedule(tick).to_dict()
+    assert first["state"] == "UNKNOWN" and first["provenance"]["evidence_state"] == "FILL_VOL_BREACH"
+    restarted = ResearchStrategyWorkspace(tmp_path)
+    stop = restarted.schedule_recovery({"schedule_id": identity}).to_dict()["data"]["preparation_stop"]
+    assert stop["invalidation_id"] and not stop["prepared_orders"]
+    assert restarted.load_factor_exposure(stop["exposure_id"])["report"]["ex_ante_vol"] < outer
+    with patch.object(restarted, "cycle", side_effect=AssertionError("must not retry")):
+        assert restarted.tick_schedule(tick).to_dict() == first
+    assert not (tmp_path / "execution-engine/oms.sqlite").exists()
+
+
+def test_schedule_keeps_stricter_cap_and_rejects_incompatible_models(tmp_path):
+    payload = scheduled_book(tmp_path)
+    payload["max_ex_ante_vol"] = .02
+    ws = ResearchStrategyWorkspace(tmp_path)
+    payload["request"]["fill_risk"] = {"max_annual_vol": .015, "shrinkage": 0}
+    with pytest.raises(ValueError, match="conflicting partial-fill"):
+        ws.schedule(payload)
+    assert not ws._path("schedules").exists()
+    del payload["request"]["fill_risk"]["shrinkage"]
+    identity = ws.schedule(payload).to_dict()["data"]["schedule_id"]
+    tick = ws.tick_schedule({"schedule_id": identity, "now": payload["now"]}).to_dict()["data"]
+    result = ResearchStrategyWorkspace(tmp_path).load_cycle(tick["cycle_id"])
+    assert len(result["fills"]) == 2
+    risk = result["partial_fills"]
+    assert risk["target_vol"] < .01 < risk["vol_upper_bound"] < risk["max_annual_vol"] == .015
+
+
+def test_unestimable_fill_stop_is_distinct_from_reconciliation(tmp_path):
+    payload = scheduled_book(tmp_path)
+    del payload["max_ex_ante_vol"]
+    payload["request"]["fill_risk"] = {"max_annual_vol": 1, "min_obs": 252}
+    ws = ResearchStrategyWorkspace(tmp_path)
+    identity = ws.schedule(payload).to_dict()["data"]["schedule_id"]
+    result = ws.tick_schedule({"schedule_id": identity, "now": payload["now"]}).to_dict()
+    assert result["provenance"]["evidence_state"] == "FILL_RISK_UNKNOWN"
+    recovery = ResearchStrategyWorkspace(tmp_path).schedule_recovery({"schedule_id": identity}).to_dict()["data"]
+    assert recovery["schedule_state"] == "STOPPED_BY_RISK_POLICY"
+    assert not recovery["preparation_stop"]["invalidation_id"]
+    assert not (tmp_path / "execution-engine/oms.sqlite").exists()

@@ -45,7 +45,29 @@ def _score_round_trips(trials, grid):
             "economically_validated": False, "trading_approved": False}
 
 
-def heldout_votes(runs, labels, cutoff, dates, weights_at, *, round_trip_bps=None):
+def _block_stability(rows, trips, grid, width):
+    """Delete contiguous matched dates without changing any predictions or weights."""
+    cases = []
+    count = len(rows) - width
+    for offset in range(count + 1):
+        keep = rows[:offset] + rows[offset+width:]
+        subset = trips[:offset] + trips[offset+width:]
+        ic = float(np.mean([r["ic"] for r in keep]))
+        gain = float(np.mean([r["difference"] for r in keep]))
+        net = _score_round_trips(subset, grid)["scenarios"]
+        worst = min(net, key=lambda r: min(r["frozen_net"], r["difference"]))
+        cases.append({"omit_from": rows[offset]["timestamp"], "omit_through": rows[offset+width-1]["timestamp"],
+                      "mean_ic": ic, "mean_ic_gain": gain, "weakest_cost": worst,
+                      "passes": ic > 0 and gain > 1e-12 and all(r["beats_flat_and_equal"] for r in net)})
+    failures = [i for i, case in enumerate(cases) if not case["passes"]]
+    return {"state": "ABSTAIN" if failures else "PASS", "method": "DELETE_MATCHED_DATES_V1",
+            "omit_dates": width, "retained_dates": count, "failed_windows": len(failures), "windows": cases,
+            "scope": "Omit each contiguous block once, retaining frozen votes. Require positive rank IC, "
+                     "improvement over equal votes and a net gain over both baselines at every cost. "
+                     "Overlapping deletions are sensitivity checks, not independent trials."}
+
+
+def heldout_votes(runs, labels, cutoff, dates, weights_at, *, round_trip_bps=None, omit_dates=None):
     """Leave one prediction date out for target maturity. Never move a missing date."""
     panel = {}
     for index, run in enumerate(runs):
@@ -65,6 +87,10 @@ def heldout_votes(runs, labels, cutoff, dates, weights_at, *, round_trip_bps=Non
               "mean_ic": None, "equal_mean_ic": None, "mean_difference": None, "nw_tstat": None,
               "scope": "Retrospective weight-policy diagnostic. OOS estimators may refit. No economic or selection-bias validation."}
 
+    if omit_dates is not None:
+        if (type(omit_dates) is not int or not 1 <= omit_dates <= dates // 4 or not round_trip_bps):
+            raise ValueError("a bounded omission and explicit trading costs are required")
+        report["stability"] = {"state": "UNKNOWN", "omit_dates": omit_dates, "windows": []}
     trips = []
     if round_trip_bps is not None:
         report["round_trips"] = {"state": "UNKNOWN", "scenarios": [], "one_way_bps": round_trip_bps}
@@ -141,6 +167,11 @@ def heldout_votes(runs, labels, cutoff, dates, weights_at, *, round_trip_bps=Non
         if passed and report["round_trips"]["state"] != "PASS":
             passed = False
             reason = "NO_ROBUST_NET_EDGE_OVER_FLAT_AND_EQUAL"
+    if omit_dates is not None:
+        report["stability"] = _block_stability(report["rows"], trips, round_trip_bps, omit_dates)
+        if passed and report["stability"]["state"] != "PASS":
+            passed = False
+            reason = "SENSITIVE_TO_HELDOUT_WINDOW"
     return {**report, "state": "PASS" if passed else "ABSTAIN", "mean_ic": mean, "mean_difference": gain,
             "equal_mean_ic": float(np.mean([r["equal_ic"] for r in report["rows"]])),
             "nw_tstat": float(tstat) if np.isfinite(tstat) else None,

@@ -11,7 +11,22 @@ import numpy as np
 from gig.checks import integer, number
 from gig.risk.factor_model import RiskModel, fit_statistical_risk_model
 
+try:
+    from gig._speed import fill_vertices as _cpp_vertices
+except ImportError:
+    _cpp_vertices = None
+
 EXACT_LEGS = 12
+
+
+def _vertices(initial, target, moving):
+    if _cpp_vertices is not None:
+        return _cpp_vertices(initial, target)
+    tested = 1 << len(moving)
+    flags = ((np.arange(tested)[:, None] >> np.arange(len(moving))) & 1).astype(bool)
+    rows = np.broadcast_to(initial, (tested, len(initial))).copy()
+    rows[:, moving] = np.where(flags, target[moving], initial[moving])
+    return rows
 
 
 def fill_policy(value):
@@ -24,6 +39,18 @@ def fill_policy(value):
         "n_factors": integer(value.get("n_factors", 3), "n_factors", 1, 8),
         "shrinkage": number(value.get("shrinkage", 0.15), "shrinkage", low=0, high=1),
     }
+
+
+def inherit_fill_policy(factor, explicit=None):
+    """A saved PCA budget follows the book through lot rounding and partial fills."""
+    inherited = fill_policy({"max_annual_vol": float(factor["max_ex_ante_vol"]),
+        **{k: factor[k] for k in ("n_factors", "min_obs", "shrinkage") if k in factor}})
+    if explicit is not None:
+        nested = fill_policy(explicit)
+        if any(nested[k] != inherited[k] for k in ("n_factors", "min_obs", "shrinkage")):
+            raise ValueError("conflicting partial-fill model settings")
+        inherited["max_annual_vol"] = min(inherited["max_annual_vol"], nested["max_annual_vol"])
+    return inherited
 
 
 def envelope(model: RiskModel, before, after, annualization: int) -> dict:
@@ -46,13 +73,11 @@ def envelope(model: RiskModel, before, after, annualization: int) -> dict:
     if len(moving) <= EXACT_LEGS:
         method = "EXACT_BOX_VERTICES"
         tested = 1 << len(moving)
-        flags = ((np.arange(tested)[:, None] >> np.arange(len(moving))) & 1).astype(bool)
-        rows = np.broadcast_to(initial, (tested, len(names))).copy()
-        rows[:, moving] = np.where(flags, target[moving], initial[moving])
+        rows = _vertices(initial, target, moving)
         risks = variance(rows)
         peak = int(risks.argmax())
         bound = float(np.sqrt(risks[peak]))
-        witness = [names[idx] for idx in moving[flags[peak]]]
+        witness = [names[idx] for bit, idx in enumerate(moving) if peak & (1 << bit)]
     else:
         method = "FACTOR_INTERVAL_UPPER_BOUND"
         left, right = initial[:, None] * factors, target[:, None] * factors

@@ -211,11 +211,15 @@ def main():
         check("cited calendar-period differences preserve negative and missing bases", status == 200
               and period_change["comparable_count"] == 2 and "25.00" in summary
               and "UNAVAILABLE_NONPOSITIVE_BASE" in summary and period_change["trading_approved"] is False)
+        ratio = period_change["ratio_change"]
+        check("signed ratio and original byte ranges survive both declarations",
+              ratio["direction"] == "INCREASE" and "Change in basis points" in summary
+              and "numerator · comparison" in summary and "denominator · base" in summary)
         page.locator("#analysis-summary").screenshot(path=str(args.evidence_dir / "xbrl-period-change.png"))
         status, again, _ = run("record-replay")
         check("period evidence reproduces against its original knowledge cutoff",
               status == 200 and again["data"]["record_id"] == period_change["record_id"]
-              and again["data"]["rows"] == period_change["rows"])
+              and again["data"]["rows"] == period_change["rows"] and again["data"]["ratio_change"] == ratio)
         conflict_table = "<table><tr><th>Item</th><th>FY2024</th></tr><tr><td>Revenue</td><td>14</td></tr><tr><td>Gross profit</td><td>7</td></tr><tr><td>Revenue</td><td>15</td></tr></table>"
         status, _, _ = run("html", {"source_id": "conflicting-cited-rows", "html": conflict_table})
         status, disputed, summary = run("statements")

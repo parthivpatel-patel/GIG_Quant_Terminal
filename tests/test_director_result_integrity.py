@@ -74,3 +74,64 @@ def test_conflicting_results_never_replace_an_earlier_negative_finding(tmp_path)
         with pytest.raises(ResultConflict):
             ledger.record_cycle(key, {**report, **change})
     assert ResearchLedger(tmp_path).status() == snapshot
+
+
+def test_regenerated_hash_does_not_attest_false_scores_or_forged_configuration():
+    template = next(t for t in investigations() if t.objective_id == OBJECTIVE)
+    source = director.dataset_readiness(template.dataset_id)
+    _, original = run_cross_positioning()
+    for path, value in [
+            (("metrics", "model_mean_score"), 0.), (("configuration", "purge_weeks"), 0),
+            (("metrics", "bootstrap_interval_95"), [0., 0.]),
+            (("metrics", "prediction_rows", 0, "matches"), True),
+            (("metrics", "prediction_rows", 0, "outcome_rise"), 2),
+            (("metrics", "prediction_rows", 0, "probability"), None),
+            (("metrics", "prediction_rows", 0, "brier"), 0.),
+            (("dataset", "sources", 0, "attribution"), "unverified")]:
+        report = deepcopy(original)
+        del report["result_hash"]
+        target = report
+        for part in path[:-1]:
+            target = target[part]
+        target[path[-1]] = value
+        report["result_hash"] = hashlib.sha256(json.dumps(report, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        assert not director._verified_report(template, source, config_hash(report["configuration"]), report), path
+
+
+def test_claim_is_bound_before_runner_and_again_inside_the_commit(tmp_path):
+    import sqlite3
+
+    import pytest
+
+    from gig.research_org.backlog import SEED
+    from gig.research_org.ledger import ResultConflict
+
+    first, other = SEED
+    ledger = ResearchLedger(tmp_path)
+    ledger.ensure_job({**first, "hypothesis_id": other["hypothesis_id"]})
+    with patch.dict(scheduler.RUNNERS, {"lagged_sign": lambda: pytest.fail("misbound claim ran")}):
+        assert scheduler.tick(ledger)["tick"]["action"] == "failed"
+    assert not ledger.count()
+    fresh = ResearchLedger(tmp_path/"second")
+    assert fresh.acquire_lease("reader", 30)
+    claim = fresh.recover_and_claim(SEED, lease_owner="reader")
+    key, report = scheduler.RUNNERS["lagged_sign"]()
+    with sqlite3.connect(fresh.path) as db:
+        db.execute("UPDATE jobs SET hypothesis_id=? WHERE job_id=?", (other["hypothesis_id"], first["job_id"]))
+    with pytest.raises(ResultConflict, match="hypothesis"):
+        fresh.finish_claim(claim["job_id"], key, report, actor=first["runner"],
+                           lease_owner="reader", attempt=claim["attempts"])
+    assert fresh.count() == 0 and fresh.jobs()[0]["status"] == "RUNNING"
+
+
+def test_seed_scope_never_accepts_trade_authority_or_relabeling(tmp_path):
+    from gig.research_org.backlog import APPROVED
+
+    ledger = ResearchLedger(tmp_path)
+    for job in APPROVED:
+        digest, report = scheduler.RUNNERS[job["runner"]]()
+        assert director.admit_result(ledger, job["job_id"], report, digest=digest)
+        for change in ({"orders_submitted": True}, {"models_promoted": 1}, {"trading_authorized": True},
+                       {"classification": "REAL"}, {"hypothesis_id": "wrong"}, {"economic_claim": "PROFIT"}):
+            assert not director.admit_result(ledger, job["job_id"], {**report, **change}, digest=digest)
+        assert not director.admit_result(ledger, "unregistered", report, digest=digest)
