@@ -244,6 +244,10 @@ def main():
                               screen["nav_history"]["state"] == "UNAVAILABLE"
                               and screen["nav_history"]["target_hits"] is None
                               and "NEED 21 CURRENT" in summary.inner_text())
+                        check("loss screen separates rounded USD amounts and target decisions",
+                              "Target reached · held / working" in summary.inner_text()
+                              and ("(hit)" in summary.inner_text() or "(below)" in summary.inner_text()))
+                        summary.screenshot(path=str(output / "loss-targets.png"))
                         bridge = screen["attribution"]
                         check("option book scenario contributions reconcile to the saved working loss",
                               len(bridge["instruments"]) == len(bridge["underlyings"]) == 1

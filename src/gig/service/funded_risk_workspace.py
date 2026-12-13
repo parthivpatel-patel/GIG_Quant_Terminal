@@ -19,7 +19,7 @@ from gig.options import black_scholes
 from gig.risk.analytics import historical_loss_risk
 from gig.risk.delta_offset import assess_offset, stress_offset
 from gig.risk.nav_windows import compare_nav_windows
-from gig.risk.scenario_attribution import attribute_scenario, order_reserves
+from gig.risk.scenario_attribution import attribute_scenario, exact_scenarios, order_reserves
 from gig.service.contracts import Contract, State
 from gig.service.execution_workspace import _stamp
 from gig.service.funded_publications import latest_publications, record_publication
@@ -491,17 +491,28 @@ class FundedRiskWorkspace:
             # Conservative per-leg absolute budgets prevent asynchronous fills or
             # cross-underlying cancellation from hiding exposure.
             measures[metric] = sum(worst_quantity[s]*abs(units[s][field]) for s in required)
-        scenarios = []
-        entry_cost = 0.
-        for _, _, concession, fees in order_reserves(snapshot, orders, units):
-            entry_cost += concession
-            entry_cost += fees
-        for scenario in request["scenarios"]:
-            name = scenario["name"]
-            current = sum(quantities.get(s, 0.)*units[s]["scenario_pnl"][name] for s in required)
-            worst = current+sum(min(0., change*units[s]["scenario_pnl"][name]) for s in required for change in changes.get(s, []))-entry_cost
-            scenarios.append({"name": name, "current_model_pnl": current, "worst_async_model_pnl": worst})
-        measures["max_scenario_loss"] = max((max(0., -r["worst_async_model_pnl"]) for r in scenarios), default=0.)
+        if oms is not None:
+            snapshot["scenario_comparison"] = "FRACTIONAL_CASH_FLOWS_V1"
+        if snapshot.get("scenario_comparison") not in (None, "FRACTIONAL_CASH_FLOWS_V1"):
+            raise RiskUnavailable("unknown scenario comparison")
+        scenario_loss = None
+        if snapshot.get("scenario_comparison") is not None or candidate is not None:
+            scenarios = [summary for summary, _ in exact_scenarios(snapshot, orders, units, request, required)]
+            scenario_loss = max([Fraction()] + [-Fraction(r["working_fraction"]) for r in scenarios])
+            measures["max_scenario_loss"] = float(scenario_loss)
+        else:
+            # Pre-upgrade reports retain their original arithmetic and hashes.
+            scenarios = []
+            entry_cost = 0.
+            for _, _, concession, fees in order_reserves(snapshot, orders, units):
+                entry_cost += concession
+                entry_cost += fees
+            for scenario in request["scenarios"]:
+                name = scenario["name"]
+                current = sum(quantities.get(s, 0.)*units[s]["scenario_pnl"][name] for s in required)
+                worst = current+sum(min(0., change*units[s]["scenario_pnl"][name]) for s in required for change in changes.get(s, []))-entry_cost
+                scenarios.append({"name": name, "current_model_pnl": current, "worst_async_model_pnl": worst})
+            measures["max_scenario_loss"] = max((max(0., -r["worst_async_model_pnl"]) for r in scenarios), default=0.)
         # Old immutable reports replay their original calculations. Every new
         # decision, including an offset against a saved report, uses exact marks.
         if oms is not None:
@@ -514,8 +525,11 @@ class FundedRiskWorkspace:
             notional, deltas, gross = _notional_bounds(snapshot, request, units, bounds, required)
             by_underlying = {k: float(v) for k, v in gross.items()}
             measures.update({k: float(v) for k, v in notional.items()})
+        exact_limits = dict(notional)
+        if scenario_loss is not None:
+            exact_limits["max_scenario_loss"] = scenario_loss
         violations = [key for key, value in measures.items()
-                      if (notional[key] > Fraction(str(request["limits"][key])) if key in notional
+                      if (exact_limits[key] > Fraction(str(request["limits"][key])) if key in exact_limits
                           else value > request["limits"][key])]
         available = Decimal(account["available_cash"])
         if candidate is not None and candidate["client_id"] not in existing_clients:
@@ -676,18 +690,26 @@ class FundedRiskWorkspace:
         scenarios = []
         for index in range(steps + 1):
             weight = index / steps
+            shocks = {k: v*weight for k, v in base["spot_shocks"].items()}
+            if "scenario_comparison" in report["account_snapshot"]:
+                # Internal grid only. Keep fractional steps until the final modeled valuation.
+                shocks = {k: Fraction(str(v))*index/steps for k, v in base["spot_shocks"].items()}
             scenarios.append({"name": str(index), "elapsed_days": base["elapsed_days"]*weight,
-                              "spot_shocks": {k: v*weight for k, v in base["spot_shocks"].items()},
+                              "spot_shocks": shocks,
                               "vol_shocks": {k: v*weight for k, v in base["vol_shocks"].items()}})
         request = {**report["request"], "scenarios": scenarios}
         values = self._evaluate(None, request, snapshot_override=report["account_snapshot"])["scenarios"]
         points = [{"fraction": i / steps, "current_loss_usd": max(0., -v["current_model_pnl"]),
                    "working_loss_usd": max(0., -v["worst_async_model_pnl"])} for i, v in enumerate(values)]
+        def first_hit(key, field):
+            return next((point["fraction"] for point, row in zip(points, values, strict=True)
+                         if (-Fraction(row[key]) >= Fraction(str(target)) if key in row else point[field] >= target)), None)
+
         # Nonlinear option losses need not increase along a joint spot/volatility path.
         # Scan every point so a recovery at the endpoint cannot hide an earlier hit.
         return {"scenario": base["name"], "intervals": steps, "points": points,
-                "first_held_fraction": next((p["fraction"] for p in points if p["current_loss_usd"] >= target), None),
-                "first_working_fraction": next((p["fraction"] for p in points if p["working_loss_usd"] >= target), None),
+                "first_held_fraction": first_hit("held_fraction", "current_loss_usd"),
+                "first_working_fraction": first_hit("working_fraction", "working_loss_usd"),
                 "method": "FULL_REPRICING_PROPORTIONAL_SPOT_VOL_TIME_GRID",
                 "between_grid_points": "UNKNOWN", "breach_probability": None}
 
@@ -715,9 +737,14 @@ class FundedRiskWorkspace:
         for scenario in report["scenarios"]:
             current = max(0., -scenario["current_model_pnl"])
             working = max(0., -scenario["worst_async_model_pnl"])
+            held_hit = current >= target
+            working_hit = working >= target
+            if "working_fraction" in scenario:
+                held_hit = -Fraction(scenario["held_fraction"]) >= Fraction(str(target))
+                working_hit = -Fraction(scenario["working_fraction"]) >= Fraction(str(target))
             rows.append({**assumptions[scenario["name"]], "current_loss_usd": current,
-                         "worst_working_loss_usd": working, "current_reaches_target": current >= target,
-                         "worst_working_reaches_target": working >= target})
+                         "worst_working_loss_usd": working, "current_reaches_target": held_hit,
+                         "worst_working_reaches_target": working_hit})
         rows.sort(key=lambda row: (-row["worst_working_loss_usd"], row["name"]))
         data = {"title": "Funded scenario loss screen", "report_id": report["report_id"],
                 "as_of": report["as_of"], "source_risk_state": report["state"], "loss_target_usd": target,

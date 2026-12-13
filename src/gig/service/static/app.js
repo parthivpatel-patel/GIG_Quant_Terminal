@@ -1957,9 +1957,10 @@
       const dollars = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" });
       entries.push(["Loss target", dollars.format(data.loss_target_usd)], ["Saved scenarios", data.evaluated_scenarios],
         ["Held positions reaching target", data.current_matches], ["Including working orders", data.working_matches],
-        ["Source risk state", data.source_risk_state]);
+        ["Source risk state", data.source_risk_state],
+        ["Target reached · held / working", data.current_matches + " / " + data.working_matches + " scenarios"]);
       for (const row of data.scenarios) {
-        entries.push([row.name, `Held loss ${dollars.format(row.current_loss_usd)} · With working orders ${dollars.format(row.worst_working_loss_usd)}`]);
+        entries.push([row.name, `Held loss ${dollars.format(row.current_loss_usd)} (${row.current_reaches_target ? "hit" : "below"}) · With working orders ${dollars.format(row.worst_working_loss_usd)} (${row.worst_working_reaches_target ? "hit" : "below"})`]);
       }
       if (isObject(data.nav_history)) {
         const h = data.nav_history;
