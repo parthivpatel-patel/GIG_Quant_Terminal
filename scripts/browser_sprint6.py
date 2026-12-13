@@ -65,6 +65,21 @@ def check_daily_tail(browser, output, check, errors):
         check("worst simulated period and evidence limitation visible", "2026-01-20 → 2026-01-21" in summary.inner_text()
               and "worst observed daily return" in summary.inner_text())
         summary.screenshot(path=str(output / "funded-historical-tail.png"))
+        page.locator("#analytics-kind").select_option("workspace-funded-loss-screen")
+        request = json.loads(page.locator("#analytics-input").input_value())
+        check("daily loss screen bound to selected report", request["report_id"] == data["report_id"])
+        request["loss_target_usd"] = 20
+        page.locator("#analytics-input").fill(json.dumps(request))
+        with page.expect_response(lambda r: r.url.endswith("/api/v1/workspace/funded-loss-screen")) as reply:
+            page.locator("#run-analysis").click()
+        windows = reply.value.json()["data"]["nav_history"]
+        summary.get_by_text("Worst endpoint loss", exact=True).wait_for()
+        check("five day loss windows remain distinct from scenario matches",
+              windows["target_hits"] == 1 and windows["window_count"] == 16
+              and windows["worst_loss_usd"] == 20 and windows["breach_probability"] is None
+              and "1 of 16 windows" in summary.inner_text() and "Windows overlap" in summary.inner_text()
+              and "Recovery unobserved by cutoff" in summary.inner_text())
+        summary.screenshot(path=str(output / "horizon-loss.png"))
         context.close()
 
 
@@ -225,6 +240,10 @@ def main():
                         check("rendered loss screen includes both scenarios and the held-position loss target",
                               summary.is_visible() and "Loss target" in summary.inner_text()
                               and all(row["name"] in summary.inner_text() for row in screen["scenarios"]))
+                        check("scenario analysis stays available without a simulated NAV series",
+                              screen["nav_history"]["state"] == "UNAVAILABLE"
+                              and screen["nav_history"]["target_hits"] is None
+                              and "NEED 21 CURRENT" in summary.inner_text())
                         bridge = screen["attribution"]
                         check("option book scenario contributions reconcile to the saved working loss",
                               len(bridge["instruments"]) == len(bridge["underlyings"]) == 1

@@ -18,6 +18,7 @@ from gig.execution.oms import TERMINAL, OfflineOMS, _decimal
 from gig.options import black_scholes
 from gig.risk.analytics import historical_loss_risk
 from gig.risk.delta_offset import assess_offset, stress_offset
+from gig.risk.nav_windows import compare_nav_windows
 from gig.risk.scenario_attribution import attribute_scenario, order_reserves
 from gig.service.contracts import Contract, State
 from gig.service.execution_workspace import _stamp
@@ -693,7 +694,11 @@ class FundedRiskWorkspace:
     def screen_losses(self, payload):
         """Find authored scenarios reaching a USD loss target in a verified saved report."""
         keys = {"report_id", "loss_target_usd"}
-        _fields(payload, keys | {"reverse_stress", "attribute_scenario"}, keys)
+        _fields(payload, keys | {"reverse_stress", "attribute_scenario", "nav_horizon_days"}, keys)
+        if "nav_horizon_days" in payload:
+            days = payload["nav_horizon_days"]
+            if type(days) is not int or not 1 <= days <= 20:
+                raise ValueError("NAV horizon must be one to twenty full days")
         target = _number(payload["loss_target_usd"], positive=True)
         if target > 1e15:
             raise ValueError("loss target exceeds the supported USD range")
@@ -727,6 +732,9 @@ class FundedRiskWorkspace:
         if "attribute_scenario" in payload:
             data["attribution"] = attribute_scenario(report, payload["attribute_scenario"])
             version = "funded-loss-screen-v3"
+        if "nav_horizon_days" in payload:
+            data["nav_history"] = compare_nav_windows(report, payload["nav_horizon_days"], target)
+            version = "funded-loss-screen-v4"
         return Contract.admit(State.AVAILABLE, data, classification="MODEL_ESTIMATE", as_of=report["as_of"],
                               source_identity=report["report_id"], model_version=version,
                               model_identity=_hash(data), evidence_state="REPLAYED_SIMULATED_ACCOUNT_SCENARIOS",

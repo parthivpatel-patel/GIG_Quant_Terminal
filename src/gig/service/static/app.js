@@ -1141,7 +1141,7 @@
   workspaceActions["workspace-funded-delta-lots"] = "funded-delta-bands";
   examples["workspace-funded-delta-lots"] = { stress_offset: true, report_id: "0".repeat(64), offset: { underlying_id: "SYN101", lot_size: 5, max_shares: 20, fee_per_share_usd: "0.01" } };
   examples["workspace-funded-delta-bands"] = { report_id: "0".repeat(64) };
-  examples["workspace-funded-loss-screen"] = { report_id: "0".repeat(64), loss_target_usd: 100, reverse_stress: {scenario: "authored-spot-down", steps: 10} };
+  examples["workspace-funded-loss-screen"] = { report_id: "0".repeat(64), loss_target_usd: 100, nav_horizon_days: 5, reverse_stress: {scenario: "authored-spot-down", steps: 10} };
   examples["workspace-funded-risk-replay"] = { report_id: "0".repeat(64) };
   examples["workspace-funded-factor-risk"] = { ...JSON.parse(JSON.stringify(examples["workspace-funded-risk"])), metadata: { SYN101: { sector: "Authored synthetic sector", factors: { market: 1 } } }, metadata_source_identity: "AUTHORED_NOT_OBSERVED_FACTOR_METADATA", metadata_available_at: fundedNow };
   Object.assign(examples["workspace-funded-factor-risk"].limits, { max_sector_gross_notional: 100000, max_abs_factor_exposure: { market: 100000 } });
@@ -1407,7 +1407,7 @@
       "workspace-funded-risk": "Evaluate the actual SIMULATED cash-account positions and outstanding reservations using saved option models, fresh exact marks and explicit risk budgets. Hypothetical positions in research runs are ignored. Missing executed-print liquidity remains UNKNOWN; declared model assumptions do not certify economic value.",
       "workspace-funded-delta-lots": "Compare one equity offset at the saved spot. Enable stress_offset to apply the saved portfolio limits across working fills. All quantities are hypothetical.",
       "workspace-funded-delta-bands": "Inspect signed share-equivalent exposure as working orders fill. The theoretical offset minimizes the worst absolute delta at the saved spot and Greeks.",
-      "workspace-funded-loss-screen": "Select a saved scenario by name and 2 to 24 steps. Reprice held and working exposures along its joint spot, volatility and time shocks. Omit reverse_stress for saved scenarios alone.",
+      "workspace-funded-loss-screen": "Select a saved scenario by name and 2 to 24 steps. Reprice held and working exposures along its joint spot, volatility and time shocks. Set nav_horizon_days from 1 to 20 to compare the target against 21 saved daily simulated NAVs. Omit that field to exclude history. Omit reverse_stress to exclude the grid.",
       "workspace-funded-risk-replay": "Replay a saved actual-account risk report by identity. Historical risk evidence does not reapprove a changed account, reset a kill switch or manufacture missing exposures.",
       "workspace-engine-book-comparison": "Save two book exports from the same run, session, instrument and depth. Compare exact metric movements as the journal advances. Missing sides have no numeric change. The saved calculation can be replayed.",
       "engine-book-metrics": "Inspect a version 1.0 book metric export from its original wire_json text. An optional expected_sha256 binds the bytes. This example is authored. Market origin, observation time and executable liquidity remain unknown.",
@@ -1934,6 +1934,21 @@
         ["Source risk state", data.source_risk_state]);
       for (const row of data.scenarios) {
         entries.push([row.name, `Held loss ${dollars.format(row.current_loss_usd)} · With working orders ${dollars.format(row.worst_working_loss_usd)}`]);
+      }
+      if (isObject(data.nav_history)) {
+        const h = data.nav_history;
+        entries.push(["Simulated NAV · " + h.horizon_days + " days", h.state === "AVAILABLE"
+          ? h.target_hits + " of " + h.window_count + " windows reached the target"
+          : "Unavailable · " + h.reason.replaceAll("_", " ")]);
+        if (h.state === "AVAILABLE") {
+          entries.push(["Worst endpoint loss", dollars.format(h.worst_loss_usd)],
+            ["Historical scope", (h.overlap_possible ? "Windows overlap. " : "") + h.interpretation]);
+          for (const row of h.worst_periods) {
+            entries.push([row.from_as_of.slice(0, 10) + " → " + row.to_as_of.slice(0, 10),
+              row.recovery_state === "RECOVERED" ? "Recovered after " + row.days_after_end_to_recovery + " days"
+                : "Recovery unobserved by cutoff"]);
+          }
+        }
       }
       if (data.attribution) {
         const breakdown = data.attribution;
