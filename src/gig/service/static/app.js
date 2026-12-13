@@ -1055,7 +1055,7 @@
   examples["workspace-compare-outcomes"] = { operation: "compare-outcomes", left_outcome_id: null, right_outcome_id: null };
   examples["workspace-compare-outcomes-replay"] = { operation: "compare-outcomes-replay", comparison_id: null };
   examples["workspace-schedule-outcome-replay"] = { operation: "schedule-outcome-replay", outcome_id: "0".repeat(64) };
-  examples["workspace-schedule-outcome"] = { operation: "schedule-outcome", one_way_cost_bps: [0, 5, 10, 25], schedule_id: "0".repeat(64), tick_id: "0".repeat(64), outcome_dataset_id: "0".repeat(64), now: pipelineStamp(79) };
+  examples["workspace-schedule-outcome"] = { operation: "schedule-outcome", carry: { annual_long_funding_bps: 500, annual_short_borrow_bps: 1500 }, one_way_cost_bps: [0, 5, 10, 25], schedule_id: "0".repeat(64), tick_id: "0".repeat(64), outcome_dataset_id: "0".repeat(64), now: pipelineStamp(79) };
   examples["workspace-research-schedule-tick"] = { operation: "schedule-tick", schedule_id: "0".repeat(64), now: pipelineStamp(79) };
   examples["workspace-research-due-schedules"] = { operation: "due-schedules", now: "2026-03-22T21:00:00+00:00", limit: 32 };
   examples["workspace-research-tick-due"] = { operation: "tick-due", now: "2026-03-22T21:00:00+00:00", limit: 8 };
@@ -1451,7 +1451,7 @@
       "workspace-schedule-recovery": "Read the committed schedule position and pending result evidence. Inspection does not run a worker, release a fence or reconcile OMS effects.",
       "workspace-compare-outcomes": "Compare the last two distinct saved outcomes. Both need raw marks, common panels, horizons, clocks and cost grids. Partial paths withhold the comparison.",
       "workspace-compare-outcomes-replay": "Verify the saved comparison against both original decisions, their observations and schedules.",
-      "workspace-schedule-outcome": "Select a completed tick and a later saved return panel. The report uses the original book and pre-registered exit levels. Incomplete paths remain unscored.",
+      "workspace-schedule-outcome": "Select a completed tick and a later saved return panel. For raw marks, carry applies editable annual funding and borrow stresses from the decision through each exit. Remove carry to exclude financing. Incomplete paths remain unscored.",
       "workspace-research-schedule-tick": "Run one due tick. Saved results resume after restart. An interrupted offline cycle with unconfirmed effects requires reconciliation.",
       "workspace-research-due-schedules": "Inventory schedules due at an explicit clock for agent orchestration. Does not execute ticks.",
       "workspace-research-tick-due": "Execute one schedule-tick for each due plan under a shared agent clock. Bounded batch; broker stays off.",
@@ -2093,7 +2093,15 @@
         entries.push(["Equal return within tested range", view.break_even_difference_bps == null ?
           "No unique crossing" : view.break_even_difference_bps.toFixed(3) + " bps per side"]);
       }
-      entries.push(["Evidence limits", "One historical decision. No funding, borrow, actual fills or trading approval."]);
+      if (view.funding_and_borrow_modeled) {
+        const policy = view.carry_assumptions;
+        entries.push(["Annual stress · ACT/365F", policy.annual_long_funding_bps + " bps long · " +
+          policy.annual_short_borrow_bps + " bps short"], ["Holding costs · left / right",
+          view.books.map(b => b.holding_cost == null ? "Unknown" : Number(b.holding_cost).toFixed(4)).join(" / ")]);
+      }
+      entries.push(["Evidence limits", view.funding_and_borrow_modeled ?
+        "One decision. Funding and borrow modeled on covered entries. Borrow availability and fills unknown." :
+        "One historical decision. No funding, borrow, actual fills or trading approval."]);
     }
     if (data.outcome_id && data.barriers && Array.isArray(data.rows)) {
       entries.push(["Decision clock", data.decision_as_of], ["Outcome cutoff", data.as_of],
@@ -2111,7 +2119,14 @@
           entries.push([scenario.one_way_bps + " bps per side", net == null ? "Unavailable" :
             (Number(net) * 100).toFixed(4) + "% net on covered entry value"]);
         }
-        entries.push(["Cost assumptions", "Constant rates on entry and implied exit values. Funding, borrow and actual fills are unknown."]);
+        if (costs.carry) {
+          const financing = costs.carry;
+          const amount = n => n == null ? "Unknown" : Number(n).toFixed(4);
+          entries.push(["Holding costs · ACT/365F", "Decision to exit · completed paths only"],
+            ["Long funding · " + financing.assumptions.annual_long_funding_bps + " bps annual", amount(financing.long_funding)],
+            ["Short borrow · " + financing.assumptions.annual_short_borrow_bps + " bps annual", amount(financing.short_borrow)],
+            ["Cost assumptions", "Modeled on entry value without reinvesting proceeds. Borrow availability and actual rates unknown."]);
+        } else entries.push(["Cost assumptions", "Constant rates on entry and implied exit values. Funding, borrow and actual fills are unknown."]);
       }
       for (const row of data.rows.slice(0, 16)) entries.push([row.instrument_id,
         row.outcome + " · " + row.bars_observed + " bars" + (row.path_return == null ? "" :

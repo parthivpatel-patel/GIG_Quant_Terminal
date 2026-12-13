@@ -51,7 +51,8 @@ def test_missing_outcomes_have_no_winner_and_mismatches_reject():
         compare_paths(a, incomplete)
 
 
-def test_rebuild_from_two_committed_schedules_without_reissuing_or_rewriting(tmp_path):
+@pytest.mark.parametrize("params", [{}, {"carry": {"annual_long_funding_bps": 500, "annual_short_borrow_bps": 1500}}])
+def test_rebuild_from_two_committed_schedules_without_reissuing_or_rewriting(tmp_path, params):
     data = seed_flow(tmp_path)
     runner = ResearchStrategyWorkspace(tmp_path)
     datasets = PersistedDatasetWorkspace(tmp_path)
@@ -72,10 +73,22 @@ def test_rebuild_from_two_committed_schedules_without_reissuing_or_rewriting(tmp
                                 "stop_loss_pct": threshold, "take_profit_pct": threshold}).to_dict()["data"]
         tick = runner.tick_schedule({"schedule_id": plan["schedule_id"], "now": decision}).to_dict()["data"]
         outcome = runner.schedule_outcome({"schedule_id": plan["schedule_id"], "tick_id": tick["tick_id"],
-                  "now": end, "outcome_dataset_id": later["dataset_id"], "one_way_cost_bps": [0, 25]}).to_dict()["data"]
+                  "now": end, "outcome_dataset_id": later["dataset_id"], "one_way_cost_bps": [0, 25], **params}).to_dict()["data"]
         outcomes.append(outcome["outcome_id"])
     report = runner.compare_outcomes({"left_outcome_id": outcomes[0], "right_outcome_id": outcomes[1]}).to_dict()
     assert report["data"]["comparison"]["state"] == "AVAILABLE" and not report["data"]["trading_approved"]
+    if params:
+        summary = report["data"]["comparison"]
+        assert summary["carry_assumptions"] == params["carry"]
+        assert summary["funding_and_borrow_modeled"]
+        left, right = [runner.replay_schedule_outcome({"outcome_id": item}).to_dict()["data"] for item in outcomes]
+        assert summary["scenarios"][1]["left_net"] == float(left["cost_sensitivity"]["scenarios"][1]["net_return_on_covered_entry"])
+        right["cost_sensitivity"]["carry"]["assumptions"]["annual_long_funding_bps"] += 1
+        with pytest.raises(ValueError, match="matching funding"):
+            compare_paths(left, right)
+        del right["cost_sensitivity"]["carry"]
+        with pytest.raises(ValueError, match="matching funding"):
+            compare_paths(left, right)
     replay = {"comparison_id": report["data"]["comparison_id"]}
     reopened = ResearchStrategyWorkspace(tmp_path)
     with (patch("gig.service.research_strategy.write_immutable", side_effect=AssertionError("unexpected write")),

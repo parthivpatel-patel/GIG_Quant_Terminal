@@ -395,6 +395,9 @@ def main():
                           and float(costs["scenarios"][-1]["net_change"]) < float(costs["gross_change"])
                           and f'{costs["covered_entry"]} of {costs["total_entry"]}' in page.locator("#analysis-summary").inner_text()
                           and "25 bps per side" in page.locator("#analysis-summary").inner_text())
+                    check("modeled holding costs survive replay", costs["funding_and_borrow_modeled"]
+                          and float(costs["carry"]["total"]) > 0 and costs["carry"]["borrow_availability"] == "UNKNOWN"
+                          and "Holding costs · ACT/365F" in page.locator("#analysis-summary").inner_text())
                     page.locator("#analysis-summary").screenshot(path=str(output / "scheduled-outcomes.png"))
                     factors = action("research-factor-attribution", "research-strategy", change={
                         "size_id": outcome["size_id"], "horizon_bars": 3, "n_factors": 1,
@@ -433,6 +436,9 @@ def main():
                           matched["request"] == {"left_outcome_id": outcome["outcome_id"], "right_outcome_id": second["outcome_id"]}
                           and len(matched["comparison"]["scenarios"]) == 4 and not matched["trading_approved"]
                           and "Modeled net per entry dollar" in page.locator("#analysis-summary").inner_text())
+                    check("comparison shares annual assumptions with both decisions",
+                          matched["comparison"]["carry_assumptions"] == costs["carry"]["assumptions"]
+                          and "Holding costs · left / right" in page.locator("#analysis-summary").inner_text())
                     page.locator("#analysis-summary").screenshot(path=str(output / "matched-decisions.png"))
                     check("matched decisions rebuild identically", action("compare-outcomes-replay", "research-strategy")["data"] == matched)
                     # A factor-only screen cannot meet a fitted-model IC requirement.

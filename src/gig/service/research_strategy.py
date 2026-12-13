@@ -24,6 +24,7 @@ from gig.checks import integer, number
 from gig.data.validated import PointInTimeStore
 from gig.portfolio.turnover import POLICY as TURNOVER_POLICY
 from gig.portfolio.turnover import REBALANCE_POLICY, allocation_eligible, constrain_targets
+from gig.research.ensemble_validation import carry_policy
 from gig.research.entry_capacity import VolumeWindow, conservative_amount
 from gig.research.exit_paths import close_path
 from gig.research.matched_costs import compare_paths
@@ -2063,7 +2064,10 @@ class ResearchStrategyWorkspace:
     def schedule_outcome(self, payload: dict[str, Any], *, _saved: dict | None = None) -> Contract:
         """Score the committed decision using the original schedule's fixed barriers."""
         keys = {"schedule_id", "tick_id", "outcome_dataset_id", "now"}
-        fields = _fields(payload, keys | {"one_way_cost_bps"}, keys)
+        fields = _fields(payload, keys | {"one_way_cost_bps", "carry"}, keys)
+        carry = carry_policy(fields["carry"]) if "carry" in fields else None
+        if carry is not None and "one_way_cost_bps" not in fields:
+            raise ValueError("holding cost sensitivity requires a transaction cost grid")
         grid = cost_grid(fields["one_way_cost_bps"]) if "one_way_cost_bps" in fields else None
         try:
             plan = self.load_schedule_state(fields["schedule_id"])
@@ -2114,7 +2118,7 @@ class ResearchStrategyWorkspace:
                   "mark_method": saved["mark_method"],
                   "broker_connected": False, "trading_approved": False, "economically_validated": False}
         if grid is not None:
-            report["cost_sensitivity"] = path_costs(self.load_size(size), saved, grid)
+            report["cost_sensitivity"] = path_costs(self.load_size(size), saved, grid, carry=carry)
         identity = _hash(report)
         report["outcome_id"] = identity
         if _saved is not None:
@@ -2141,6 +2145,8 @@ class ResearchStrategyWorkspace:
         request["now"] = report["as_of"]
         if "cost_sensitivity" in report:
             request["one_way_cost_bps"] = [r["one_way_bps"] for r in report["cost_sensitivity"]["scenarios"]]
+            if "carry" in report["cost_sensitivity"]:
+                request["carry"] = report["cost_sensitivity"]["carry"]["assumptions"]
         return self.schedule_outcome(request, _saved=report)
 
     def compare_outcomes(self, payload: dict[str, Any], *, _verify_id: str | None = None) -> Contract:
