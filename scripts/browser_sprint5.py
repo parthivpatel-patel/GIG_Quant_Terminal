@@ -344,6 +344,11 @@ def main():
                     check("missing breadth leaves omission sensitivity unknown",
                           comparison["stability"]["state"] == "UNKNOWN" and not comparison["stability"]["windows"]
                           and "Window sensitivity" in page.locator("#analysis-summary").inner_text())
+                    check("proposed vote change cannot erase missing held-out evidence",
+                          comparison["vote_rotation"]["max_rotation_bps"] == 1000
+                          and "Model weight rotation" in page.locator("#analysis-summary").inner_text()
+                          and not challenge["usable_for_portfolio"])
+                    page.locator("#analysis-summary").screenshot(path=str(output / "vote-rotation.png"))
                     page.locator("#analysis-summary").screenshot(path=str(output / "heldout-votes.png"))
                     check("saved challenge replays exactly", action("signals-replay")["data"] == challenge)
                     pinned = action("ensemble-schedule", "research-strategy")["data"]

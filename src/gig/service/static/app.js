@@ -1015,7 +1015,7 @@
   examples["workspace-model-budget"] = { run_ids: [], now: pipelineStamp(79), lookback: 20, min_ic_observations: 5,
     model_budget: { max_model_weight_bps: 6000, min_active_models: 2 } };
   examples["workspace-model-holdout"] = { ...examples["workspace-model-budget"], lookback: 40,
-    model_budget: { ...examples["workspace-model-budget"].model_budget, validation_dates: 8, omit_dates: 2, paired_blocks_bps: 9000,
+    model_budget: { ...examples["workspace-model-budget"].model_budget, validation_dates: 8, omit_dates: 2, paired_blocks_bps: 9000, max_vote_rotation_bps: 1000,
       carry: {annual_long_funding_bps: 500, annual_short_borrow_bps: 1500},
       entry_capacity: {gross_usd: 10000, prior_bars: 10, participation_bps: 100}, one_way_cost_bps: [0, 5, 25, 100] } };
   examples["workspace-model-overlap"] = { ...examples["workspace-model-budget"],
@@ -2077,6 +2077,16 @@
           ["Mean rank IC · frozen / equal", number(held.mean_ic) + " / " + number(held.equal_mean_ic)],
           ["Paired difference", number(held.mean_difference)], ["Newey–West t-statistic", number(held.nw_tstat)],
           ["Scope", held.scope]);
+        if (held.vote_rotation) {
+          const rotation = held.vote_rotation;
+          const weight = value => (100 * value).toFixed(4) + "%";
+          entries.push(["Model weight rotation", rotation.state + " · " +
+            (rotation.rotation == null ? "Unknown" : weight(rotation.rotation)) +
+            " against " + rotation.max_rotation_bps / 100 + "% limit"]);
+          for (const row of rotation.changes) entries.push(["Run " + row.run_id.slice(0, 12),
+            "Frozen " + weight(row.frozen) + " → proposed " + weight(row.proposed)]);
+          entries.push(["Weight scope", rotation.scope]);
+        }
         if (held.paired_blocks) {
           const paired = held.paired_blocks;
           entries.push(["Paired block stress", paired.state + " · require " + paired.minimum_passing_bps / 100 + "% passing"],

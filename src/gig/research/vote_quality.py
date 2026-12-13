@@ -47,3 +47,29 @@ def vote_quality(signal: dict[str, Any], policy: dict[str, Any]) -> dict[str, An
             "qualified_share": float(share) if share is not None else None,
             "qualified_fraction": str(share) if share is not None else None, "active": rows,
             "method": "JOINT_PER_ACTIVE_RUN_NORMALIZED_WEIGHT_V1", "trading_approved": False}
+
+
+def vote_rotation(frozen, diagnostics, weights, cap):
+    """Total variation from the held-out allocation to today's proposed vote."""
+    report = {"method": "NORMALIZED_RUN_WEIGHT_TV_V1", "max_rotation_bps": cap,
+              "state": "UNKNOWN", "rotation": None, "rotation_fraction": None, "changes": [],
+              "scope": "Estimator weight change only. No portfolio turnover or economic validation."}
+    if not frozen or not any(weights):
+        return report
+    past = {d["run_id"]: d["adaptive_weight"] for d in frozen}
+    current = {d["run_id"]: w for d, w in zip(diagnostics, weights, strict=True)}
+    if set(past) != set(current) or len(past) != len(frozen) or len(current) != len(diagnostics):
+        raise ValueError("distinct matched model runs required")
+    for vector in (past, current):
+        if any(type(w) not in (float, int) or not math.isfinite(w) or not 0 <= w <= 1 for w in vector.values()):
+            raise ValueError("invalid model weight")
+        total = sum((Fraction(str(w)) for w in vector.values()), Fraction())
+        if not math.isclose(float(total), 1., abs_tol=1e-12, rel_tol=0):
+            raise ValueError("incomplete vote vector")
+        for key in vector:
+            vector[key] = Fraction(str(vector[key])) / total
+    distance = sum((abs(past[k]-current[k]) for k in past), Fraction())/2
+    return {**report, "state": "PASS" if distance*10000 <= cap else "ABSTAIN",
+            "rotation": float(distance), "rotation_fraction": str(distance),
+            "changes": [{"run_id": k, "frozen": float(past[k]), "proposed": float(current[k]),
+                         "change": float(current[k]-past[k])} for k in sorted(past)]}
