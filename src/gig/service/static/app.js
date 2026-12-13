@@ -124,6 +124,7 @@
   workspaceActions["workspace-funded-factor-risk"] = "funded-risk";
   for (const operation of ["fetch", "admit", "replay"]) workspaceActions["workspace-equity-" + operation] = "equity-reference";
   workspaceActions["workspace-compare-outcomes"] = "research-strategy";
+  workspaceActions["workspace-exit-capacity"] = "research-strategy";
   workspaceActions["workspace-compare-outcomes-replay"] = "research-strategy";
   workspaceActions["workspace-schedule-outcome-replay"] = "research-strategy";
   workspaceActions["workspace-schedule-recovery"] = "research-strategy";
@@ -1053,6 +1054,8 @@
   examples["workspace-research-schedule"] = { operation: "schedule", action: "cycle", cadence_seconds: 3600, max_ticks: 8, now: pipelineStamp(79), request: { dataset_id: "0".repeat(64), mode: "market_neutral_momentum", momentum_lookback: 20, reversion_lookback: 5, buy_threshold: .25, sell_threshold: -.25, portfolio_notional: "100000", max_name_notional: "25000", lot_size: 1, vol_scale: "1", estimate_cost: true, spread_bps: "4", impact_eta: "0.10", adv_lookback_bars: 20, initial_cash: "100000", n_long: 1, n_short: 1, gross_leverage: 0.2, max_name_weight: 0.1, max_age_seconds: 86400, annualization: 252, metadata: pipelineMetadata, limits: pipelineLimits, fill: false }, exit_eval: true, stop_loss_pct: "0.05", take_profit_pct: "0.10", horizon_bars: 5, feedback_every_n_ticks: 2, min_ic_ir: 0.0, min_ic_half_life_steps: 1.0, alpha_decay_action: "soft_skip", cost_rebalance: true, rebalance_mode: "SKIP_BELOW_COST", min_trade_notional: "100", factor_exposure: true, n_factors: 3, min_obs: 40, lookback: 40, max_ex_ante_vol: "0.35", factor_breach_action: "soft_skip", factor_rebalance: true, factor_rebalance_mode: "SHRINK_TO_VOL", materialize_rebalance: true, factor_attribution: true, attribution_horizon_bars: 5 };
   examples["workspace-schedule-recovery"] = {operation: "schedule-recovery", schedule_id: "0".repeat(64)};
   examples["workspace-compare-outcomes"] = { operation: "compare-outcomes", left_outcome_id: null, right_outcome_id: null };
+  examples["workspace-exit-capacity"] = { ...examples["workspace-compare-outcomes"],
+    exit_capacity: {bars: 3, participation_bps: 100, volume_retained_bps: 5000} };
   examples["workspace-compare-outcomes-replay"] = { operation: "compare-outcomes-replay", comparison_id: null };
   examples["workspace-schedule-outcome-replay"] = { operation: "schedule-outcome-replay", outcome_id: "0".repeat(64) };
   examples["workspace-schedule-outcome"] = { operation: "schedule-outcome", carry: { annual_long_funding_bps: 500, annual_short_borrow_bps: 1500 }, one_way_cost_bps: [0, 5, 10, 25], schedule_id: "0".repeat(64), tick_id: "0".repeat(64), outcome_dataset_id: "0".repeat(64), now: pipelineStamp(79) };
@@ -1285,7 +1288,7 @@
     if (kind === "workspace-invalidate-replay" && workflowReferences.invalidation_id) example.invalidation_id = workflowReferences.invalidation_id;
     if (kind === "workspace-research-schedule" && workflowReferences.dataset_id) example.request.dataset_id = workflowReferences.dataset_id;
     if (kind === "workspace-schedule-recovery" && workflowReferences.schedule_id) example.schedule_id = workflowReferences.schedule_id;
-    if (kind === "workspace-compare-outcomes") {
+    if (kind === "workspace-compare-outcomes" || kind === "workspace-exit-capacity") {
       example.left_outcome_id = workflowReferences.prior_outcome_id;
       example.right_outcome_id = workflowReferences.outcome_id;
     }
@@ -1449,6 +1452,7 @@
       "workspace-research-invalidate": "Record a permanent research invalidation for a screen or size lineage. Blocks later size and simulate.",
       "workspace-research-schedule": "Persist a bounded research scan schedule (cycle or watch). Optional exit_eval/feedback, cost_rebalance, factor_rebalance/materialize_rebalance, factor_exposure (with factor_breach_action), factor_attribution, and min_ic_ir / min_ic_half_life_steps soft-stop on ticks. Cadence is advisory; ticks are explicit. Broker stays off.",
       "workspace-schedule-recovery": "Read the committed schedule position and pending result evidence. Inspection does not run a worker, release a fence or reconcile OMS effects.",
+      "workspace-exit-capacity": "Stress the last two decisions using only bars after each exit trigger. Set the number of bars, participation rate and retained volume. Missing or insufficient capacity withholds the comparison.",
       "workspace-compare-outcomes": "Compare the last two distinct saved outcomes. Both need raw marks, common panels, horizons, clocks and cost grids. Partial paths withhold the comparison.",
       "workspace-compare-outcomes-replay": "Verify the saved comparison against both original decisions, their observations and schedules.",
       "workspace-schedule-outcome": "Select a completed tick and a later saved return panel. For raw marks, carry applies editable annual funding and borrow stresses from the decision through each exit. Remove carry to exclude financing. Incomplete paths remain unscored.",
@@ -2085,7 +2089,21 @@
       view.books.forEach((book, i) => entries.push([i ? "Right book" : "Left book",
         book.outcome_id.slice(0, 12) + " · " + book.covered + " of " + book.entry + " covered"],
         ["Stop / target", pct(book.barriers.stop_loss_pct) + " / " + pct(book.barriers.take_profit_pct)]));
-      if (view.state !== "AVAILABLE") entries.push(["Comparison unavailable", "Incomplete exit paths"] );
+      if (Array.isArray(view.exit_capacity)) {
+        const terms = view.exit_capacity[0].policy;
+        entries.push(["Post-trigger volume stress", terms.bars + " later bars · " + terms.participation_bps +
+          " bps participation · " + pct(terms.volume_retained_bps / 10000) + " volume retained"]);
+        view.exit_capacity.forEach((review, i) => {
+          entries.push([i ? "Right exit capacity" : "Left exit capacity", review.state + " · lot " + review.lot_size]);
+          for (const row of review.rows.slice(0, 12)) entries.push([row.instrument_id + " · " + row.units + " units",
+            row.supported_units == null ? "Unknown · " + row.reason :
+              row.supported_units + " modeled capacity · " + row.state +
+              (row.first_sufficient_bar == null ? "" : " by bar " + row.first_sufficient_bar)]);
+        });
+        entries.push(["Liquidity limitation", "Later volume cannot verify an exit price or fill."]);
+      }
+      if (view.state !== "AVAILABLE") entries.push(["Comparison unavailable",
+        view.reason === "EXIT_CAPACITY_NOT_ESTABLISHED" ? "Exit capacity unverified or insufficient" : "Incomplete exit paths"]);
       else {
         entries.push(["Modeled net per entry dollar", "Left / right · difference · higher result including flat"]);
         for (const row of view.scenarios) entries.push([row.one_way_bps + " bps per side",

@@ -441,6 +441,13 @@ def main():
                           and "Holding costs · left / right" in page.locator("#analysis-summary").inner_text())
                     page.locator("#analysis-summary").screenshot(path=str(output / "matched-decisions.png"))
                     check("matched decisions rebuild identically", action("compare-outcomes-replay", "research-strategy")["data"] == matched)
+                    stress = action("exit-capacity", "research-strategy")["data"]
+                    check("post-trigger volume can withhold a cost-only ranking",
+                          stress["comparison"]["scenarios"] == [] and
+                          stress["comparison"]["reason"] == "EXIT_CAPACITY_NOT_ESTABLISHED" and
+                          "Post-trigger volume stress" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "exit-capacity.png"))
+                    check("volume review replays", action("compare-outcomes-replay", "research-strategy")["data"] == stress)
                     # A factor-only screen cannot meet a fitted-model IC requirement.
                     gated = action("research-schedule", "research-strategy", change={
                         "now": decision, "min_ic_ir": 0., "max_ticks": 1})["data"]
