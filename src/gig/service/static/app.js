@@ -1872,6 +1872,16 @@
         } else entries.push(["Spread attribution", spread.reason.replaceAll("_", " ")]);
       }
     }
+    if (isObject(data.notional_fractions_usd)) {
+      const exact = data.notional_fractions_usd;
+      const usd = new Intl.NumberFormat("en-US", { maximumFractionDigits: 6 });
+      const amount = v => scalarTag(v) ?? (Number.isFinite(v) ? usd.format(v) : "Unknown");
+      for (const [key, label] of [["max_gross_notional", "Gross"], ["max_name_notional", "Largest underlying"],
+                                 ["max_abs_delta_notional", "Absolute delta"]]) {
+        entries.push([label + " · USD", amount(data.metrics[key]) + " / " + amount(data.request.limits[key]) + " limit"]);
+      }
+      entries.push(["Gross comparison", exact.max_gross_notional + " USD"], ["Budget basis", data.notional_basis]);
+    }
     if (isObject(data.historical_var_es)) {
       const tail = data.historical_var_es;
       if (tail.state === "AVAILABLE") {

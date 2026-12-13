@@ -205,6 +205,15 @@ def main():
                     if not args.skip_funded_risk:
                         risk = action("funded-risk")
                         check("funded risk replays exact saved actual-position evidence", risk == action("funded-risk-replay"))
+                        summary = page.locator("#analysis-summary")
+                        check("two option premiums reconcile exactly through multiplier and saved replay",
+                              risk["data"]["notional_fractions_usd"]["max_gross_notional"] == "2924497/5000"
+                              and "2924497/5000 USD" in summary.inner_text()
+                              and "584.8994 / 100,000 limit" in summary.inner_text()
+                              and "584.8994 / 50,000 limit" in summary.inner_text()
+                              and "10,480.042903 / 100,000 limit" in summary.inner_text()
+                              and "Option delta uses the declared model estimate" in summary.inner_text())
+                        summary.screenshot(path=str(output / "notional-budgets.png"))
                         check("missing daily NAV evidence is visible with its reason",
                               "Historical VaR / ES" in page.locator("#analysis-summary").inner_text()
                               and risk["data"]["historical_var_es"]["reason"].replace("_", " ") in page.locator("#analysis-summary").inner_text())
