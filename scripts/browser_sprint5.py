@@ -568,7 +568,14 @@ def main():
                           [leg["quantity"] for leg in reversal] == ["1", "90"]
                           and all(leg["side"] == "sell" and leg["submit_state"] == "READY" for leg in reversal)
                           and len(gap["rows"]) == 3)
+                    bounds = gap["remaining_exposure"]
+                    check("independent legs expose net and factor ranges with buy-only cash reservation",
+                          bounds["within_limits"] and bounds["remaining_buys_usd"] == 9903.57
+                          and bounds["cash_floor_usd"] < float(gap["cash_after_usd"]) - 9903.57
+                          and {row["metric"] for row in bounds["rows"]} == {"GROSS", "NAME", "NET", "FACTOR", "SECTOR"}
+                          and "FACTOR · market" in summary.inner_text() and "Inside saved limits" in summary.inner_text())
                     summary.screenshot(path=str(output / "cycle-commitments.png"))
+                    summary.screenshot(path=str(output / "remaining-risk.png"))
                     check("no JavaScript exceptions", not errors, errors)
                     browser.close()
             except Exception as exc:

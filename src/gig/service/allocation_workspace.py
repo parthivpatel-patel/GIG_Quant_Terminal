@@ -27,6 +27,7 @@ from gig.portfolio.turnover import allocation_eligible
 from gig.research.model_pipeline import integer, sha256
 from gig.risk.analytics import portfolio_risk
 from gig.risk.partial_fills import fill_policy, inherit_fill_policy, partial_fill_risk
+from gig.risk.remaining_exposure import remaining_exposure, signed_bounds
 from gig.risk.trade_capacity import assess_changes, capacity_limits
 from gig.service.contracts import Contract, State
 from gig.service.execution_workspace import _stamp
@@ -53,9 +54,7 @@ def _screen_allowed(root: Path, screen: dict[str, Any], decision: Any, size_id: 
 
 
 def _worst_signed(initial: Fraction, changes: Iterable[Fraction]) -> Fraction:
-    values = list(changes)
-    positive = initial + sum((v for v in values if v > 0), Fraction(0))
-    negative = initial + sum((v for v in values if v < 0), Fraction(0))
+    negative, positive = signed_bounds(initial, changes)
     return max(abs(positive), abs(negative))
 
 
@@ -576,13 +575,14 @@ class ResearchAllocationWorkspace:
                     raise ValueError("missing kill switch state")
                 orders = []
                 for key in clients:
-                    submit = db.execute("SELECT state FROM transport_outbox WHERE client_id=? AND kind='SUBMIT'",
+                    submit = db.execute("SELECT state,attempts FROM transport_outbox WHERE client_id=? AND kind='SUBMIT'",
                                         (key,)).fetchone()
-                    if submit is None:
+                    if submit is None or type(submit[1]) is not int or submit[1] < 0:
                         raise ValueError("missing submission evidence")
-                    orders.append({**reader.order(key), "submit_state": submit[0]})
+                    orders.append({**reader.order(key), "submit_state": submit[0], "attempts": submit[1]})
                 gaps = execution_gaps(orders, cash_before=plan["metrics"]["cash"], kill_switch=control[0] == "true")
-                return {**source, **gaps}
+                exposure = remaining_exposure(plan, orders, gaps["cash_after_usd"])
+                return {**source, **gaps, "remaining_exposure": exposure}
         except (sqlite3.Error, OSError, DecimalException, ValueError, TypeError, KeyError, IndexError):
             return {**source, "state": "UNKNOWN", "reason": "ACCOUNT_OR_PREPARATION_UNVERIFIED"}
 

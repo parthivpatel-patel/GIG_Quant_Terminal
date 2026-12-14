@@ -2044,6 +2044,24 @@
             ["Cash change", money(gap.cash_change_usd)], ["Simulated cash after fills", money(gap.cash_after_usd)],
             ["Local kill switch", gap.kill_switch ? "Engaged" : "Disengaged"],
             ["Scope", "Current ledger · original marks · zero fees · last cycle only"]);
+          const bounds = gap.remaining_exposure;
+          if (isObject(bounds)) {
+            const usd = new Intl.NumberFormat("en-US", {style: "currency", currency: "USD", maximumFractionDigits: 4});
+            const pct = new Intl.NumberFormat("en-US", {style: "percent", maximumFractionDigits: 3});
+            entries.push(["Remaining fill risk", bounds.within_limits ? "Inside saved limits" : "Saved limit exceeded"],
+              ["Buys still reserved", usd.format(bounds.remaining_buys_usd)],
+              ["Late-fill allowance", usd.format(bounds.late_fill_allowance_usd)],
+              ["Cash floor · full modeled cost", usd.format(bounds.cash_floor_usd) + " vs " +
+                usd.format(bounds.min_cash_usd) + " minimum · " + usd.format(bounds.full_cost_reserve_usd) + " costs"],
+              ["Scenario assumptions", "Independent fills at original marks. No pending sale proceeds. Includes possible late fills on sent cancellations."]);
+            for (const band of bounds.rows) {
+              const range = band.min_nav == null ? "peak " + pct.format(band.peak_abs_nav) :
+                pct.format(band.min_nav) + " to " + pct.format(band.max_nav);
+              const label = ["FACTOR", "SECTOR"].includes(band.metric) ? band.metric + " · " + band.label : band.label;
+              entries.push([label + " · NAV", pct.format(band.current_nav) + " now · " + range +
+                " · limit " + pct.format(band.cap_nav) + (band.within_limit ? " · Within" : " · Breach")]);
+            }
+          }
           for (const leg of gap.rows) entries.push([leg.instrument_id + " · " + leg.side,
             leg.filled + " of " + leg.quantity + " filled · " + leg.state + " / " + leg.submit_state +
             " · " + money(leg.gap_usd) + " unfilled"]);
