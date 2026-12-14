@@ -78,3 +78,43 @@ def test_joint_rejection_no_oms_and_rehashed_receipt_fails(tmp_path, ensemble):
         db.execute("UPDATE preparation_stop SET evidence=?", (dumps(record).encode(),))
     with pytest.raises(ValueError, match="vote evidence"):
         reopened.load_schedule_state(identity)
+
+
+def test_restart_will_not_accept_a_rehashed_tick_without_dispatch_and_vote_binding(tmp_path, ensemble):
+    _, payload = ensemble
+    ws = ResearchStrategyWorkspace(tmp_path)
+    plan = ws.schedule(dict(payload, min_ic_ir=0., min_qualified_weight_bps=9000)).to_dict()["data"]
+    identity = plan["schedule_id"]
+    tick = ws.tick_schedule(dict(schedule_id=identity, now=payload["now"])).to_dict()["data"]
+    restarted = ResearchStrategyWorkspace(tmp_path)
+    for change in ({"cycle_id": "0"*64}, {"strategy_id": "0"*64}, {"next_due": tick["as_of"]},
+                   {"trading_approved": True}, {"vote_quality": None}):
+        body = {**tick, **change}
+        del body["tick_id"]
+        if body["vote_quality"] is None:
+            del body["vote_quality"]
+        forged = _hash(body)
+        ws._path("schedule-ticks/"+forged+".json").write_text(dumps(dict(body, tick_id=forged)))
+        with sqlite3.connect(ws._path("schedules/"+identity+".sqlite")) as db:
+            pointer = loads(db.execute("SELECT pointer FROM progress").fetchone()[0])["pointer"]
+            pointer.update(last_tick_id=forged, next_due=body["next_due"])
+            db.execute("UPDATE progress SET pointer=?", (dumps(dict(pointer=pointer, sha256=_hash(pointer))).encode(),))
+            db.execute("UPDATE completed_ticks SET tick_id=?", (forged,))
+        with pytest.raises(ValueError, match="schedule receipt|tick vote"):
+            restarted.load_schedule_state(identity)
+
+
+def test_pinned_dispatch_chain_survives_two_restarts(tmp_path, ensemble):
+    from datetime import datetime, timedelta
+
+    _, payload = ensemble
+    ws = ResearchStrategyWorkspace(tmp_path)
+    plan = ws.schedule(dict(payload, request=dict(payload["request"], fill=True), max_ticks=2, min_ic_ir=0., min_qualified_weight_bps=1)).to_dict()["data"]
+    at = datetime.fromisoformat(payload["now"])
+    identity = plan["schedule_id"]
+    first = ws.tick_schedule(dict(schedule_id=identity, now=at.isoformat())).to_dict()["data"]
+    later = ResearchStrategyWorkspace(tmp_path)
+    response = later.tick_schedule(dict(schedule_id=identity, now=(at+timedelta(seconds=60)).isoformat())).to_dict()
+    assert response["state"] == "AVAILABLE", response
+    assert response["data"]["previous_size_id"] == first["size_id"]
+    assert ResearchStrategyWorkspace(tmp_path).load_schedule_state(identity)["ticks_completed"] == 2

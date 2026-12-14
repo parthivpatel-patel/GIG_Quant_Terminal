@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 from contextlib import closing
+from datetime import timedelta
 from decimal import Context, Decimal, InvalidOperation, localcontext
 from fractions import Fraction
 from functools import wraps
@@ -1720,7 +1721,6 @@ class ResearchStrategyWorkspace:
                               model_version=TICK, evidence_state=reason, readiness="RESEARCH_ONLY")
 
     def _tick_locked(self, plan: dict[str, Any], clock: pd.Timestamp, connection: sqlite3.Connection) -> Contract:
-        from datetime import timedelta
 
         due = aware_timestamp(plan["next_due"])
         if int(plan["ticks_completed"]) >= int(plan["max_ticks"]):
@@ -2081,14 +2081,50 @@ class ResearchStrategyWorkspace:
                               evidence="HASH_VERIFIED_RESEARCH_STRATEGY_SCHEDULE_TICK",
                               identity_key="tick_id")
 
+    def _verify_ensemble_tick(self, plan: dict, tick: dict) -> None:
+        """Rebind a recovered ensemble decision to its pre-commit dispatch artifacts."""
+        index = tick["tick_index"]
+        if type(index) is not int or not 1 <= index <= plan["max_ticks"]:
+            raise ValueError("schedule receipt sequence mismatch")
+        stem = "schedule-attempts/" + plan["schedule_id"] + "/" + str(index)
+        attempt = self._read_attempt(self._path(stem + ".intent.json"), plan["schedule_id"],
+                                     index, plan["as_of"])
+        if attempt.get("version") != "bound-attempt-v3":
+            raise ValueError("schedule receipt requires a bound ensemble dispatch")
+        dispatched = dict(plan, last_size_id=tick.get("previous_size_id"))
+        identity, result = self._read_receipt(self._path(stem + ".result.json"), dispatched, attempt)
+        due = aware_timestamp(attempt["as_of"]) + timedelta(seconds=plan["cadence_seconds"])
+        if (tick["cycle_id"] != identity or tick["action"] != plan["action"]
+                or tick["as_of"] != attempt["as_of"] or tick["next_due"] != due.isoformat()
+                or tick.get("trading_approved") is not False or tick.get("broker_connected") is not False
+                or any(tick[k] != result[k] for k in ("dataset_id", "strategy_id", "screen_id", "cost_id"))
+                or (tick.get("source_size_id") or tick["size_id"]) != result["size_id"]):
+            raise ValueError("schedule receipt differs from committed decision")
+        material = tick.get("materialization") or {}
+        if material.get("state") == State.AVAILABLE.value or tick.get("source_size_id") is not None:
+            target = self.load_size(tick["size_id"])
+            proposal = tick.get("factor_rebalance_id") or tick.get("rebalance_id")
+            if (not plan.get("materialize_rebalance") or not proposal
+                    or material.get("state") != State.AVAILABLE.value
+                    or material.get("proposal_id") != proposal
+                    or tick["source_size_id"] != target["previous_size_id"]
+                    or material.get("source_size_id") != result["size_id"]
+                    or target["screen_id"] != result["screen_id"]
+                    or (target.get("factor_rebalance_id") or target.get("rebalance_id")) != proposal):
+                raise ValueError("schedule receipt differs from materialized decision")
+
     def _schedule_tick_document(self, tick_id: str) -> dict[str, Any]:
         identity = sha256(tick_id)
         document = loads(self._path("schedule-ticks/" + identity + ".json").read_bytes())
         body = {key: value for key, value in document.items() if key != "tick_id"}
         if document.get("tick_id") != identity or _hash(body) != identity or body.get("schema_version") != TICK:
             raise ValueError("schedule tick integrity mismatch")
-        if "vote_quality" in document:
-            plan = self.load_schedule(document["schedule_id"])
+        plan = self.load_schedule(document["schedule_id"])
+        if "ensemble_sha256" in plan:
+            self._verify_ensemble_tick(plan, document)
+        if ("vote_quality" in document) != ("min_qualified_weight_bps" in plan):
+            raise ValueError("tick vote evidence differs from schedule policy")
+        if "min_qualified_weight_bps" in plan:
             proof = self._qualified_votes(plan, self.screens.load(document["screen_id"]))
             if proof["state"] != "PASS" or dumps(document["vote_quality"]) != dumps(proof):
                 raise ValueError("tick vote evidence differs from replay")
