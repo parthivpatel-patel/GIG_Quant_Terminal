@@ -8,7 +8,8 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 from collections.abc import Iterable
-from decimal import Decimal
+from contextlib import closing
+from decimal import Decimal, DecimalException
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -17,7 +18,8 @@ import pandas as pd
 
 from gig.artifacts import write_immutable
 from gig.data.validated import PointInTimeStore
-from gig.execution.oms import TERMINAL, OfflineOMS, _decimal, _exact
+from gig.execution.commitments import execution_gaps
+from gig.execution.oms import TERMINAL, OfflineOMS, OrderReader, _decimal, _exact
 from gig.execution.outbox import ExecutionOutbox
 from gig.execution.scheduler import DurableTWAPScheduler
 from gig.portfolio.construct import dollar_neutral_quantiles
@@ -55,6 +57,35 @@ def _worst_signed(initial: Fraction, changes: Iterable[Fraction]) -> Fraction:
     positive = initial + sum((v for v in values if v > 0), Fraction(0))
     negative = initial + sum((v for v in values if v < 0), Fraction(0))
     return max(abs(positive), abs(negative))
+
+
+@_exact
+def _execution_legs(document: dict) -> list[dict]:
+    """Decompose reversals only after aggregate sizing, turnover and capacity checks.
+
+    Both legs move in the same direction. Any partial-fill ordering stays
+    on the segment between the original and final quantities. The OMS
+    still reserves each leg against the original position cap.
+    """
+    legs = []
+    for row in document["rows"]:
+        quantity = _decimal(row["quantity"])
+        cap = _decimal(row["max_position_quantity"])
+        if quantity <= cap:
+            legs.append(row)
+            continue
+        symbol = row["instrument_id"]
+        start = Decimal(document["prior_positions"].get(symbol, "0"))
+        end = Decimal(row["target_quantity"])
+        if (start != Decimal(row["prior_quantity"]) or start*end >= 0
+                or max(abs(start), abs(end)) > cap or abs(start-end) != quantity
+                or row["side"] != ("buy" if end > 0 else "sell")):
+            raise ValueError("order exceeds the admitted reversal bound")
+        legs.extend([{**row, "quantity": str(abs(start)), "target_quantity": "0", "weight": 0.,
+                      "reversal_leg": "TO_FLAT"},
+                     {**row, "quantity": str(abs(end)), "prior_quantity": "0",
+                      "reversal_leg": "FROM_FLAT"}])
+    return legs
 
 
 class ResearchAllocationWorkspace:
@@ -446,7 +477,7 @@ class ResearchAllocationWorkspace:
         from gig.service.portfolio_workspace import execution_evidence
 
         fills = execution_evidence(oms.connection)
-        planned = dict(zip(clients, document["rows"], strict=True)) if clients else {}
+        planned = dict(zip(clients, _execution_legs(document), strict=True)) if clients else {}
         history = [row for row in fills if row["client_id"] not in planned]
         pinned = document.get("prior_executions_sha256")
         if pinned is not None and _hash(history) != pinned:
@@ -486,6 +517,10 @@ class ResearchAllocationWorkspace:
         document = self.load(identity)
         if not self._eligible(document, at):
             raise ValueError("prepared allocation is no longer eligible")
+        return self._verified_clients(oms, document, at)
+
+    def _verified_clients(self, oms: OrderReader, document: dict, at) -> list[str]:
+        identity = document["allocation_id"]
         if not oms.connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='allocation_preparations'"
         ).fetchone():
@@ -497,13 +532,14 @@ class ResearchAllocationWorkspace:
             raise ValueError("allocation preparation receipt required")
         saved = Contract(bytes(receipt[0])).to_dict()
         data = saved.get("data") or {}
-        expected = [f"allocation:{identity}:{i}" for i in range(len(document["rows"]))]
+        legs = _execution_legs(document)
+        expected = [f"allocation:{identity}:{i}" for i in range(len(legs))]
         if (saved["state"] != "AVAILABLE" or data.get("allocation_id") != identity
-                or data.get("prepared_client_ids") != expected or data.get("rows") != document["rows"]
+                or data.get("prepared_client_ids") != expected or data.get("rows") != legs
                 or data.get("broker_connected") is not False or data.get("trading_approved") is not False
                 or aware_timestamp(saved["provenance"]["as_of"]) > aware_timestamp(at)):
             raise ValueError("allocation preparation receipt mismatch")
-        for client, row in zip(expected, document["rows"], strict=True):
+        for client, row in zip(expected, legs, strict=True):
             order = oms.order(client)
             if (order["symbol"] != row["instrument_id"] or order["side"] != row["side"]
                     or order["limit_price"] is not None or Decimal(order["quantity"]) != Decimal(row["quantity"])
@@ -513,6 +549,42 @@ class ResearchAllocationWorkspace:
                 raise ValueError("prepared order differs from the saved allocation")
         self._check_account(oms, document, expected)
         return expected
+
+    def inspect_commitments(self, cycle: dict) -> dict:
+        """Read the last cycle's local exposure. Never grant dispatch or change OMS state."""
+        identity = cycle["allocation_id"]
+        source = {"cycle_id": cycle["cycle_id"], "allocation_id": identity,
+                  "classification": "SIMULATED_FIXED_MARK", "trading_approved": False,
+                  "broker_connected": False}
+        path = self.workspace._path("execution-engine/oms.sqlite")
+        if not path.is_file():
+            return {**source, "state": "UNAVAILABLE", "reason": "OFFLINE_LEDGER_MISSING"}
+        try:
+            plan = self.load(identity)
+            if (plan.get("research_source_identity") != cycle["screen_id"]
+                    or plan["dataset_id"] != cycle["dataset_id"]):
+                raise ValueError("cycle differs from allocation")
+            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+                db.row_factory = sqlite3.Row
+                db.execute("BEGIN")
+                reader = OrderReader(db)
+                clients = self._verified_clients(reader, plan, cycle["as_of"])
+                if clients != cycle["prepared_client_ids"]:
+                    raise ValueError("cycle differs from preparation")
+                control = db.execute("SELECT value FROM controls WHERE name='kill_switch'").fetchone()
+                if control is None or control[0] not in ("true", "false"):
+                    raise ValueError("missing kill switch state")
+                orders = []
+                for key in clients:
+                    submit = db.execute("SELECT state FROM transport_outbox WHERE client_id=? AND kind='SUBMIT'",
+                                        (key,)).fetchone()
+                    if submit is None:
+                        raise ValueError("missing submission evidence")
+                    orders.append({**reader.order(key), "submit_state": submit[0]})
+                gaps = execution_gaps(orders, cash_before=plan["metrics"]["cash"], kill_switch=control[0] == "true")
+                return {**source, **gaps}
+        except (sqlite3.Error, OSError, DecimalException, ValueError, TypeError, KeyError, IndexError):
+            return {**source, "state": "UNKNOWN", "reason": "ACCOUNT_OR_PREPARATION_UNVERIFIED"}
 
     @_exact
     def prepare(self, payload: dict[str, Any]) -> Contract:
@@ -541,10 +613,11 @@ class ResearchAllocationWorkspace:
                     raise ValueError("account state changed; construct a new allocation")
                 self._check_account(oms, document)
                 count = oms.connection.execute("SELECT COUNT(*) FROM orders").fetchone()[0]
-                if count + len(document["rows"]) > 100:
+                legs = _execution_legs(document)
+                if count + len(legs) > 100:
                     raise ValueError("offline retained-order bound exceeded")
                 clients = []
-                for i, row in enumerate(document["rows"]):
+                for i, row in enumerate(legs):
                     client = "allocation:" + document["allocation_id"] + ":" + str(i)
                     px, qty = Decimal(row["reference_price"]), Decimal(row["quantity"])
                     outbox.admit_order(client, row["instrument_id"], row["side"], row["quantity"],
@@ -552,7 +625,7 @@ class ResearchAllocationWorkspace:
                         max_notional=str(px * qty), max_position_quantity=row["max_position_quantity"], now=at)
                     clients.append(client)
                 contract = self._contract({"title": "Prepared durable offline allocation", "allocation_id": document["allocation_id"],
-                    "prepared_client_ids": clients, "rows": document["rows"], "broker_connected": False,
+                    "prepared_client_ids": clients, "rows": legs, "broker_connected": False,
                     "trading_approved": False, "classification": "SIMULATED_INTENT"}, at.isoformat(), identity=document["allocation_id"])
                 oms.connection.execute("INSERT INTO allocation_preparations VALUES(?,?)", (document["allocation_id"], contract.wire))
                 return contract

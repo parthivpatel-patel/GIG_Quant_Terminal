@@ -2033,6 +2033,22 @@
         ["Pending attempt clock", data.attempt_clock || "None"], ["Worker liveness", data.writer_liveness],
         ["Verified result", data.result_id || "None"],
         ["OMS reconciliation", "Unconfirmed · inspection cannot release the execution fence"]);
+      const gap = data.last_cycle_commitments;
+      if (isObject(gap)) {
+        entries.push(["Last cycle · local OMS snapshot", gap.state], ["Simulated allocation", gap.allocation_id]);
+        if (gap.state === "AVAILABLE") {
+          const money = value => value + " USD";
+          entries.push(["Order value at fixed marks", money(gap.ordered_usd)],
+            ["Simulated fills", money(gap.filled_usd)], ["Queued or working", money(gap.pending_usd)],
+            ["Transport unresolved", money(gap.ambiguous_usd)], ["Closed unfilled", money(gap.closed_unfilled_usd)],
+            ["Cash change", money(gap.cash_change_usd)], ["Simulated cash after fills", money(gap.cash_after_usd)],
+            ["Local kill switch", gap.kill_switch ? "Engaged" : "Disengaged"],
+            ["Scope", "Current ledger · original marks · zero fees · last cycle only"]);
+          for (const leg of gap.rows) entries.push([leg.instrument_id + " · " + leg.side,
+            leg.filled + " of " + leg.quantity + " filled · " + leg.state + " / " + leg.submit_state +
+            " · " + money(leg.gap_usd) + " unfilled"]);
+        } else entries.push(["Ledger evidence", gap.reason.replaceAll("_", " ")]);
+      }
       if (data.preparation_stop) {
         const halt = data.preparation_stop;
         entries.push(["Stopped before preparation", halt.reason.replaceAll("_", " ")],

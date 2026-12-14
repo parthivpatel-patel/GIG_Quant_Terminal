@@ -1641,6 +1641,10 @@ class ResearchStrategyWorkspace:
             if intent.is_file():
                 return self._inspection_changed(identity)
             raise ValueError("schedule result receipt lacks its start marker")
+        commitments = None
+        if plan.get("ensemble_sha256") and plan.get("last_tick_id"):
+            tick = self._schedule_tick_document(plan["last_tick_id"])
+            commitments = self.allocations.inspect_commitments(self.load_cycle(tick["cycle_id"]))
         latest = self.load_schedule_state(identity)
         if (latest.get("last_tick_id") != plan.get("last_tick_id") or
                 latest.get("preparation_stop") != plan.get("preparation_stop") or
@@ -1667,6 +1671,8 @@ class ResearchStrategyWorkspace:
                 "receipt_integrity": receipt_integrity, "local_candidate": candidate,
                 "alpha_decay_stop": plan.get("alpha_decayed", False), "factor_breach_stop": plan.get("factor_breached", False),
                 "writer_liveness": "UNKNOWN", "oms_effects_reconciled": False, "trading_approved": False}
+        if commitments is not None:
+            data["last_cycle_commitments"] = commitments
         return Contract.admit(State.AVAILABLE, data, source="persisted-research-strategy", classification="SNAPSHOT",
                               scope="workspace.research-strategy", model_identity=identity,
                               evidence_state="READ_ONLY_SCHEDULE_INSPECTION", readiness="RESEARCH_ONLY")
