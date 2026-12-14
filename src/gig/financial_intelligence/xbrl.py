@@ -657,3 +657,65 @@ def trailing_flow(corpus: FinancialCorpus, instance_id: str, annual_id: str, pri
             "scope": "Annual minus prior partial period plus current partial period. Assumes an additive flow and "
                      "nearest rounding. Taxonomy, accounting consistency, publication time and financial truth unverified."}
     return {**body, "record_id": digest(body)}
+
+
+def _margin_change(numer: dict, denom: dict) -> dict:
+    """Compare TTM and annual margins without counting the annual term twice."""
+    from itertools import product
+
+    unknown = {"state": "UNKNOWN", "direction": "UNKNOWN", "annual_fraction": None,
+               "trailing_fraction": None, "change_bps": None, "change_bounds_bps": None}
+    if any(flow["flow_state"] != "AVAILABLE" for flow in (numer, denom)):
+        return {**unknown, "state": "UNAVAILABLE", "reason": "INCOMPLETE_OR_AMBIGUOUS_FLOW"}
+    if any(flow["rounding_interval"] is None for flow in (numer, denom)):
+        return {**unknown, "reason": "MISSING_DECLARED_PRECISION"}
+
+    def terms(flow):
+        facts = [row["declarations"][0] for row in flow["rows"]]
+        values = [Fraction(f["decimal_value"]) for f in facts]
+        radii = [Fraction(0) if f["declared_decimals"] == "INF" else
+                 Fraction(10)**-int(f["declared_decimals"])/2 for f in facts]
+        annual, prior, current = values
+        replacement = current-prior
+        width = radii[1]+radii[2]
+        return (annual, (annual-radii[0], annual+radii[0]), (replacement-width, replacement+width))
+
+    a, ai, ni = terms(numer)
+    b, bi, di = terms(denom)
+    if min(bi[0], bi[0]+di[0]) <= 0:
+        return {**unknown, "state": "UNAVAILABLE", "reason": "DENOMINATOR_NOT_STRICTLY_POSITIVE"}
+    baseline, trailing = a/b, Fraction(numer["amount"])/Fraction(denom["amount"])
+    # (a+n)/(b+d) - a/b = (n*b-a*d)/(b*(b+d)). The numerator is
+    # multi-affine, so its exact extrema occur at interval vertices.
+    cross = [n*y-x*d for x, y, n, d in product(ai, bi, ni, di)]
+    low, high = min(cross), max(cross)
+    direction = ("INCREASE" if low > 0 else "DECREASE" if high < 0 else
+                 "UNCHANGED" if low == high == 0 else "INDETERMINATE")
+    products = [bi[i]*(bi[i]+di[i]) for i in (0, 1)]
+    enclosure = [10000*z/p for z, p in product((low, high), products)]
+    return {"state": "AVAILABLE", "direction": direction, "annual_fraction": str(baseline),
+            "trailing_fraction": str(trailing), "change_bps": str(10000*(trailing-baseline)),
+            "change_bounds_bps": [str(min(enclosure)), str(max(enclosure))]}
+
+
+def trailing_ratio(corpus: FinancialCorpus, instance_id: str, annual_id: str, prior_id: str, current_id: str,
+                   numerator: str, denominator: str, unit: str, as_of: str) -> dict[str, Any]:
+    """Analyst-selected monetary ratio change in a single original-byte XML vintage."""
+    if numerator == denominator:
+        raise ValueError("trailing ratio requires distinct concepts")
+    top, bottom = [trailing_flow(corpus, instance_id, annual_id, prior_id, current_id, name, unit, as_of)
+                   for name in (numerator, denominator)]
+    shared = ("instance_id", "annual_id", "prior_id", "current_id", "unit", "classification", "as_of",
+              "known_at", "start_date", "end_date", "issuer_identity_state", "content_truth_state",
+              "source_authenticity_state", "trading_approved")
+    if any(top[k] != bottom[k] for k in shared):
+        raise ValueError("trailing ratio source mismatch")
+    body = {**{k: top[k] for k in shared}, "operation": "xbrl-trailing-ratio", "implementation": IMPLEMENTATION,
+            "profile": "annual-to-trailing-margin-v1", "numerator": numerator, "denominator": denominator,
+            "comparison": _margin_change(top, bottom),
+            "rows": [{**row, "concept": flow["concept"]} for flow in (top, bottom) for row in flow["rows"]],
+            "contexts": {**top["contexts"], **bottom["contexts"]}, "units": {**top["units"], **bottom["units"]},
+            "scope": "Two selected additive monetary flows. Annual and trailing periods overlap. Direction accounts "
+                     "for shared declarations. Bounds conservatively propagate nearest rounding. Taxonomy, "
+                     "issuer identity, additivity, authenticity and financial truth remain unverified."}
+    return {**body, "record_id": digest(body)}

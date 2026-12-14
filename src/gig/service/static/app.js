@@ -25,7 +25,7 @@
   Object.assign(workspaceActions, { "workspace-pipeline-bars": "bars", "workspace-pipeline-universe": "universe", "workspace-research-dataset": "research-dataset", "workspace-research-model": "research-model", "workspace-research-gpr": "research-model", "workspace-research-rf": "research-model", "workspace-research-xt": "research-model", "workspace-research-svr": "research-model", "workspace-research-knn": "research-model", "workspace-research-bayes": "research-model", "workspace-research-gam": "research-model", "workspace-research-glm": "research-model", "workspace-research-predict": "research-predict", "workspace-research-allocate": "research-allocate", "workspace-research-prepare": "research-prepare", "workspace-portfolio-accounting": "portfolio-accounting", "workspace-offline-dispatch": "execution-engine", "workspace-offline-fill": "execution-engine", "workspace-schedule-twap": "execution-engine", "workspace-advance-clock": "execution-engine" });
   Object.assign(workspaceActions, { "workspace-pairs-research": "pairs-research", "workspace-pairs-replay": "pairs-replay", "workspace-options-admit": "options-admit", "workspace-options-research": "options-research", "workspace-options-replay": "options-replay", "workspace-research-signals": "research-signals", "workspace-research-signals-pairs": "research-signals", "workspace-signals-replay": "signals-replay", "workspace-research-screen": "research-screen", "workspace-research-discover": "research-screen", "workspace-research-factor": "research-screen", "workspace-research-pairs": "research-screen", "workspace-research-options": "research-screen", "workspace-research-options-scan": "research-screen", "workspace-research-options-structures": "research-screen", "workspace-research-monitor": "research-screen", "workspace-research-enrich": "research-screen", "workspace-research-fi-findings": "research-screen", "workspace-fi-findings-replay": "research-screen", "workspace-monitor-replay": "research-screen", "workspace-enrich-replay": "research-screen", "workspace-options-scan-replay": "research-screen", "workspace-options-structures-replay": "research-screen", "workspace-options-link-replay": "research-screen", "workspace-screen-replay": "screen-replay", "workspace-allocate-signals": "research-allocate", "workspace-allocate-screen": "research-allocate", "workspace-allocate-pairs": "research-allocate", "workspace-research-strategy": "research-strategy", "workspace-research-size": "research-strategy", "workspace-size-from-rebalance": "research-strategy", "workspace-research-cycle": "research-strategy", "workspace-research-watch": "research-strategy", "workspace-research-exit-eval": "research-strategy", "workspace-research-feedback": "research-strategy", "workspace-research-invalidate": "research-strategy", "workspace-research-schedule": "research-strategy", "workspace-research-schedule-tick": "research-strategy", "workspace-research-due-schedules": "research-strategy", "workspace-research-tick-due": "research-strategy", "workspace-research-estimate-cost": "research-strategy", "workspace-research-cost-rebalance": "research-strategy", "workspace-cost-rebalance-replay": "research-strategy", "workspace-research-factor-exposure": "research-strategy", "workspace-factor-exposure-replay": "research-strategy", "workspace-research-factor-rebalance": "research-strategy", "workspace-factor-rebalance-replay": "research-strategy", "workspace-research-factor-attribution": "research-strategy", "workspace-factor-attribution-replay": "research-strategy", "workspace-estimate-cost-replay": "research-strategy", "workspace-strategy-replay": "research-strategy", "workspace-size-replay": "research-strategy", "workspace-cycle-replay": "research-strategy", "workspace-watch-replay": "research-strategy", "workspace-exit-eval-replay": "research-strategy", "workspace-feedback-replay": "research-strategy", "workspace-invalidate-replay": "research-strategy" });
   Object.assign(workspaceActions, { "workspace-financial-reference": "financial-intelligence", "workspace-financial-wti": "financial-intelligence", "workspace-financial-search": "financial-intelligence", "workspace-financial-answer": "financial-intelligence", "workspace-financial-replay": "financial-intelligence", "workspace-financial-verify": "financial-intelligence", "workspace-financial-latent": "financial-intelligence", "workspace-financial-hybrid": "financial-intelligence", "workspace-financial-facts": "financial-intelligence", "workspace-financial-entity-protocol": "financial-intelligence", "workspace-financial-entities": "financial-intelligence" });
-  const financialResearchKinds = ["workspace-financial-ttm-admit", "workspace-financial-xbrl-ttm", "workspace-financial-quarter-admit", "workspace-financial-xbrl-quarter", "workspace-financial-call-revision", "workspace-financial-guidance", "workspace-financial-dependency-stress", "workspace-financial-dependency-changes", "workspace-financial-paths", "workspace-financial-supply-document", "workspace-financial-supply-claims", "workspace-financial-ocr", "workspace-financial-pdf", "workspace-financial-bridge-admit", "workspace-financial-xbrl-bridge", "workspace-financial-xbrl-period", "workspace-financial-html", "workspace-financial-statements", "workspace-financial-digest", "workspace-financial-watch", "workspace-financial-watch-check", "workspace-financial-watch-history", "workspace-financial-investigate", "workspace-financial-call", "workspace-financial-transcript", "workspace-financial-compare", "workspace-financial-mention-diff", "workspace-financial-entity-graph", "workspace-financial-record-replay", "workspace-financial-source-review", "workspace-financial-xbrl-admit", "workspace-financial-xbrl", "workspace-financial-xbrl-compare"];
+  const financialResearchKinds = ["workspace-financial-xbrl-margin", "workspace-financial-ttm-admit", "workspace-financial-xbrl-ttm", "workspace-financial-quarter-admit", "workspace-financial-xbrl-quarter", "workspace-financial-call-revision", "workspace-financial-guidance", "workspace-financial-dependency-stress", "workspace-financial-dependency-changes", "workspace-financial-paths", "workspace-financial-supply-document", "workspace-financial-supply-claims", "workspace-financial-ocr", "workspace-financial-pdf", "workspace-financial-bridge-admit", "workspace-financial-xbrl-bridge", "workspace-financial-xbrl-period", "workspace-financial-html", "workspace-financial-statements", "workspace-financial-digest", "workspace-financial-watch", "workspace-financial-watch-check", "workspace-financial-watch-history", "workspace-financial-investigate", "workspace-financial-call", "workspace-financial-transcript", "workspace-financial-compare", "workspace-financial-mention-diff", "workspace-financial-entity-graph", "workspace-financial-record-replay", "workspace-financial-source-review", "workspace-financial-xbrl-admit", "workspace-financial-xbrl", "workspace-financial-xbrl-compare"];
   const calculatorJournalKinds = ["workspace-calculator-save", "workspace-calculator-replay", "workspace-calculator-dataset", "workspace-calculator-covariance", "workspace-calculator-factor-neutral", "workspace-calculator-panel-beta", "workspace-calculator-size", "workspace-calculator-screen", "workspace-calculator-options", "workspace-calculator-size-record", "workspace-calculator-local-vol"];
   for (const kind of financialResearchKinds) workspaceActions[kind] = "financial-intelligence";
   workspaceActions["workspace-engine-book-comparison"] = "calculator-journal";
@@ -927,12 +927,17 @@
     text: examples["workspace-financial-xbrl-admit"].text.replace("<x:unit ",
       flowContext("prior", "2024-01-01", "2024-06-30") + flowContext("current", "2025-01-01", "2025-06-30") +
       "<x:unit ").replace("</x:xbrl>", `
+<g:Income contextRef="prior" unitRef="USD" decimals="2">-15.00</g:Income>
+<g:Income contextRef="current" unitRef="USD" decimals="2">12.50</g:Income>
 <g:Revenue contextRef="prior" unitRef="USD" decimals="2">480.00</g:Revenue>
 <g:Revenue contextRef="current" unitRef="USD" decimals="2">530.25</g:Revenue>
 </x:xbrl>`)};
   examples["workspace-financial-xbrl-ttm"] = { operation: "xbrl-trailing-flow", prior_id: "prior",
     current_id: "current", annual_id: "c", instance_id: null, concept: "urn:gig:authored:taxonomy}Revenue",
     unit: "{http://www.xbrl.org/2003/iso4217}USD", as_of: "" };
+  examples["workspace-financial-xbrl-margin"] = { operation: "xbrl-trailing-ratio", prior_id: "prior",
+    current_id: "current", annual_id: "c", instance_id: null, numerator: "urn:gig:authored:taxonomy}Income",
+    denominator: "urn:gig:authored:taxonomy}Revenue", unit: "{http://www.xbrl.org/2003/iso4217}USD", as_of: "" };
   examples["workspace-financial-bridge-admit"] = {...examples["workspace-financial-xbrl-admit"],
     title: "GIG authored SYNTHETIC cash movements", source_id: "gig-authored-cash-bridge",
     text: examples["workspace-financial-xbrl-admit"].text.replace("<x:unit ", instantContext("start", "2023-12-31") +
@@ -1194,7 +1199,7 @@
     const example = JSON.parse(JSON.stringify(examples[kind]));
     if (["workspace-financial-search", "workspace-financial-answer", "workspace-financial-latent", "workspace-financial-hybrid", "workspace-financial-facts", "workspace-financial-entities", "workspace-financial-digest", "workspace-financial-watch", "workspace-financial-watch-check", "workspace-financial-investigate"].includes(kind)) example.as_of = new Date().toISOString();
     if (["workspace-financial-statements", "workspace-financial-transcript", "workspace-financial-xbrl"].includes(kind) && workflowReferences.financial_document_id) example.document_id = workflowReferences.financial_document_id;
-    if (["workspace-financial-xbrl-quarter", "workspace-financial-xbrl-ttm"].includes(kind)) Object.assign(example, {
+    if (["workspace-financial-xbrl-quarter", "workspace-financial-xbrl-ttm", "workspace-financial-xbrl-margin"].includes(kind)) Object.assign(example, {
       instance_id: workflowReferences.xbrl_latest_record_id, as_of: new Date().toISOString()});
     if (kind === "workspace-financial-xbrl-bridge") Object.assign(example, {
       instance_id: workflowReferences.xbrl_latest_record_id || example.instance_id,
@@ -1527,6 +1532,7 @@
       "workspace-financial-statements": "Read line items by period from the cited table rows of one admitted document, with exact Decimal values, stated scale, margins, like-for-like growth, free cash flow and accounting-identity checks. Values are parsed mentions, not verified issuer facts, audited figures or XBRL.",
       "workspace-financial-quarter-admit": "Save synthetic monetary declarations. Extract the XBRL instance, then check its implied quarter.",
       "workspace-financial-ttm-admit": "Save authored annual and interim declarations, then extract the standalone XBRL instance.",
+      "workspace-financial-xbrl-margin": "Choose two distinct additive flows in one monetary unit from the same saved XML. Compare the annual ratio with the trailing year. The denominator must stay positive across both rounding intervals.",
       "workspace-financial-xbrl-ttm": "Use one additive monetary flow, a completed year and aligned 3, 6 or 9 month periods from the same XML. Exclude ratios, balances and per-share figures.",
       "workspace-financial-xbrl-quarter": "Choose cumulative contexts that start together and end three months apart. Use an additive currency flow. Margins, balances and per-share values are unsuitable.",
       "workspace-financial-bridge-admit": "Save synthetic XML with a three-cent discrepancy. Extract standalone XBRL declarations, then reconcile balance movements.",
@@ -2461,6 +2467,29 @@
         entries.push(["XBRL scope", "Standalone declarations · not verified financial facts"], ["Numeric values", data.numeric_values_state], ["Known locally at", data.known_at], ["Schema validation", data.schema_validation_state], ["Financial truth / issuer identity", `${data.content_truth_state} / ${data.issuer_identity_state}`]);
         entries.push(["Declared values", data.rows.slice(0, 24).map(row => `${row.concept.split("}").pop()}: ${row.decimal_value ?? "UNAVAILABLE"} · unit ${row.unit_id} · context ${row.context_id} · ${row.duplicate_state}`).join("\n") || "No supported numeric declarations"]);
         entries.push(["Declared reporting periods", Object.entries(data.contexts).map(([key, row]) => `${key}: ${JSON.stringify(row.declaration.period)}`).join("\n") || "No supported context"], ["Evidence limits", "Original XML element bytes; not a saved-query audit, schema validation or proof of issuer authenticity"]);
+      }
+      if (data.operation === "xbrl-trailing-ratio") {
+        const result = data.comparison;
+        const display = (value, scale = 1) => {
+          const [n, d = "1"] = value.split("/");
+          return (Number(n) / Number(d) * scale).toFixed(4);
+        };
+        entries.push(["Selected flows", data.numerator.split("}").pop() + " / " + data.denominator.split("}").pop()],
+          ["Trailing year", data.start_date + " → " + data.end_date], ["Known locally", data.known_at],
+          ["Evidence cutoff", data.as_of], ["Direction after rounding", result.reason ?? result.direction]);
+        if (result.state === "AVAILABLE") {
+          entries.push(["Annual → trailing", display(result.annual_fraction, 100) + "% → " +
+            display(result.trailing_fraction, 100) + "%"],
+            ["Change · basis points", display(result.change_bps)],
+            ["Conservative rounding range · bp", result.change_bounds_bps.map(x => display(x)).join(" to ")]);
+        }
+        for (const row of data.rows) {
+          const fact = row.declarations[0], cite = fact?.citation;
+          entries.push([row.concept.split("}").pop() + " · " + row.role + " · " + row.period.end_date,
+            row.state === "DECLARED" ? fact.decimal_value + " · bytes [" + cite.source_start + ", " +
+              cite.source_end + ") · " + cite.quoted_bytes_sha256.slice(0, 12) : row.state]);
+        }
+        entries.push(["Verification limits", data.scope]);
       }
       if (data.operation === "xbrl-trailing-flow") {
         entries.push(["Trailing twelve months", data.start_date + " → " + data.end_date],

@@ -17,6 +17,8 @@ from gig.service.serialization import public_error
 from gig.service.workspace import TerminalWorkspace, _fields
 
 RESEARCH = {
+    "xbrl-trailing-ratio": ({"instance_id", "annual_id", "prior_id", "current_id", "numerator", "denominator",
+                             "unit", "as_of"}, set(), "Annual to trailing margin"),
     "xbrl-trailing-flow": ({"instance_id", "annual_id", "prior_id", "current_id", "concept", "unit", "as_of"},
                            set(), "Trailing twelve months from declared flows"),
     "xbrl-quarter-check": ({"instance_id", "prior_id", "cumulative_id", "concept", "unit", "as_of"}, set(),
@@ -159,6 +161,10 @@ class FinancialIntelligenceWorkspace:
                 from gig.financial_intelligence.xbrl import instance
 
                 data = instance(self.corpus, payload["document_id"])
+            elif operation == "xbrl-trailing-ratio":
+                from gig.financial_intelligence.xbrl import trailing_ratio
+
+                data = trailing_ratio(self.corpus, **{key: payload[key] for key in required})
             elif operation == "xbrl-trailing-flow":
                 from gig.financial_intelligence.xbrl import trailing_flow
 

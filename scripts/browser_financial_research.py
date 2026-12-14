@@ -335,6 +335,17 @@ def main():
         check("trailing flow verified on replay", status == 200
               and trailing["data"]["record_id"] == replay["data"]["record_id"]
               and trailing["data"]["rows"] == replay["data"]["rows"])
+        status, margin, summary = run("xbrl-margin")
+        check("annual and trailing margin share one XML vintage with six byte citations",
+              status == 200 and margin["data"]["instance_id"] == parent["data"]["record_id"]
+              and margin["data"]["comparison"]["direction"] == "INCREASE"
+              and summary.count("bytes [") == 6 and "Income / Revenue" in summary and "Annual → trailing" in summary)
+        page.locator("#analysis-summary").screenshot(path=str(args.evidence_dir / "trailing-margin.png"))
+        status, replay, _ = run("record-replay")
+        check("saved ratio decision and cited values reproduce", status == 200
+              and margin["data"]["record_id"] == replay["data"]["record_id"]
+              and margin["data"]["comparison"] == replay["data"]["comparison"]
+              and margin["data"]["rows"] == replay["data"]["rows"])
         for theme in ("dark", "light"):
             page.evaluate("theme=>document.documentElement.dataset.theme=theme", arg=theme)
             if args.axe:
