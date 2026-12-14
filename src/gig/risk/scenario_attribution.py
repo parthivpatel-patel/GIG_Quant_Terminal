@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from fractions import Fraction
 from math import fsum, isclose, isfinite
 
 from gig.execution.oms import TERMINAL
@@ -25,6 +26,72 @@ def order_reserves(snapshot, orders, units):
         yield symbol, direction * remaining, concession, fees
 
 
+def exact_scenarios(snapshot, orders, units, request, required):
+    """Price fixed equity shocks and working costs as fractions. BSM stays modeled."""
+    zero = Fraction()
+    paid = {}
+    for fill in snapshot["executions"]:
+        client = fill["client_id"]
+        paid[client] = paid.get(client, zero) + Fraction(fill["fee"])
+    positions = snapshot["account"]["effective_positions"]
+    names = sorted(required)
+    marks = {s: Fraction(request["marks"][s]["price"]) for s in names}
+    legs = {s: {"instrument_id": s, "underlying_id": units[s]["underlying_id"],
+                "limit_cost": zero, "fee_reserve": zero, "working_orders": 0} for s in names}
+    changes = {s: [] for s in names}
+    for order in orders:
+        symbol = order["symbol"]
+        amount = Fraction(order["quantity"]) - Fraction(order["filled"])
+        if order["side"] not in ("buy", "sell") or amount < 0:
+            raise ValueError("invalid pending exposure")
+        change = amount if order["side"] == "buy" else -amount
+        changes[symbol].append(change)
+        difference = (Fraction(order["funded_limit_price"]) - marks[symbol]) * units[symbol]["multiplier"]
+        leg = legs[symbol]
+        leg["limit_cost"] += max(zero, change * difference)
+        leg["fee_reserve"] += max(zero, Fraction(order["fee_budget"]) - paid.get(order["client_id"], zero))
+        leg["working_orders"] += 1
+    for scenario in request["scenarios"]:
+        name = scenario["name"]
+        rows = []
+        for s in names:
+            if snapshot["instruments"][s]["kind"] == "EQUITY":
+                effect = marks[s] * Fraction(str(scenario["spot_shocks"][s]))
+            else:
+                effect = Fraction(str(units[s]["scenario_pnl"][name]))
+            held = effect * Fraction(positions.get(s, "0"))
+            pending = sum((min(zero, q * effect) for q in changes[s]), zero)
+            bound = held + pending - legs[s]["limit_cost"] - legs[s]["fee_reserve"]
+            rows.append({**legs[s], "held_pnl": held, "adverse_working_pnl": pending, "bound_pnl": bound})
+        current = sum((row["held_pnl"] for row in rows), zero)
+        worst = sum((row["bound_pnl"] for row in rows), zero)
+        yield {"name": name, "current_model_pnl": float(current), "worst_async_model_pnl": float(worst),
+               "held_fraction": str(current), "working_fraction": str(worst)}, rows
+
+
+def _exact_bridge(report, scenario, orders):
+    snapshot = report["account_snapshot"]
+    names = [r["instrument_id"] for r in report["rows"]]
+    request = report["request"]
+    source = next(s for s in request["scenarios"] if s["name"] == scenario["name"])
+    rebuilt, rows = next(exact_scenarios(snapshot, orders, report["units"], {**request, "scenarios": [source]}, names))
+    if rebuilt != scenario or len(names) != len(set(names)):
+        raise ValueError("contribution totals differ from saved risk evidence")
+    rows.sort(key=lambda r: (r["bound_pnl"], r["instrument_id"]))
+    columns = ("held_pnl", "adverse_working_pnl", "limit_cost", "fee_reserve", "bound_pnl")
+
+    def summarize(subset):
+        return {k: float(sum((row[k] for row in subset), Fraction())) for k in columns}
+
+    grouped = []
+    for name in sorted({r["underlying_id"] for r in rows}):
+        subset = [r for r in rows if r["underlying_id"] == name]
+        grouped.append({"underlying_id": name, "instruments": len(subset), **summarize(subset)})
+    return {"scenario": scenario["name"], "currency": "USD", "underlyings": grouped, "totals": summarize(rows),
+            "instruments": [{**row, **summarize([row])} for row in rows],
+            "scope": "Signed P&L before loss flooring. Exact equity and reserve arithmetic with modeled option changes."}
+
+
 def attribute_scenario(report, name):
     """Group signed contributions before clipping the portfolio loss at zero."""
     snapshot = report["account_snapshot"]
@@ -33,6 +100,8 @@ def attribute_scenario(report, name):
     scenario = next((s for s in report["scenarios"] if s["name"] == name), None)
     if scenario is None:
         raise ValueError("unknown saved stress scenario")
+    if "working_fraction" in scenario:
+        return _exact_bridge(report, scenario, orders)
     by_symbol = {}
     for row in report["rows"]:
         key = row["instrument_id"]

@@ -540,6 +540,11 @@ def replay(corpus: FinancialCorpus, record_id: str) -> dict[str, Any]:
         from gig.financial_intelligence.xbrl import instance
 
         again = instance(corpus, saved["document_id"])
+    elif operation == "xbrl-trailing-flow":
+        from gig.financial_intelligence.xbrl import trailing_flow
+
+        again = trailing_flow(corpus, saved["instance_id"], saved["annual_id"], saved["prior_id"],
+                              saved["current_id"], saved["concept"], saved["unit"], saved["as_of"])
     elif operation == "xbrl-quarter-check":
         from gig.financial_intelligence.xbrl import quarter_check
 

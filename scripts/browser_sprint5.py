@@ -211,6 +211,12 @@ def main():
                           any(float(x["signed_delta_usd"]) for x in delta["per_unit"][0]["scenarios"])
                           and "Stressed gross dollar delta" in page.locator("#analysis-summary").inner_text())
                     page.locator("#analysis-summary").screenshot(path=str(output / "shocked-delta.png"))
+                    offsets = basket["basket"]["offset_review"]
+                    check("hypothetical offsets do not override a flat selection",
+                          offsets["selected"] == [] and offsets["orders_submitted"] == 0
+                          and offsets["per_unit"][0]["after_usd"] <= offsets["per_unit"][0]["before_usd"]
+                          and "Flat · no offset" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "vertical-offsets.png"))
                     stress = basket["basket"]["expiry_stress"]
                     check("all-price expiry floor remains zero for a flat allocation",
                           float(stress["minimum_pnl_usd"]) == 0 and stress["loss_limit_usd"] == "250"
@@ -338,6 +344,11 @@ def main():
                     check("missing breadth leaves omission sensitivity unknown",
                           comparison["stability"]["state"] == "UNKNOWN" and not comparison["stability"]["windows"]
                           and "Window sensitivity" in page.locator("#analysis-summary").inner_text())
+                    check("proposed vote change cannot erase missing held-out evidence",
+                          comparison["vote_rotation"]["max_rotation_bps"] == 1000
+                          and "Model weight rotation" in page.locator("#analysis-summary").inner_text()
+                          and not challenge["usable_for_portfolio"])
+                    page.locator("#analysis-summary").screenshot(path=str(output / "vote-rotation.png"))
                     page.locator("#analysis-summary").screenshot(path=str(output / "heldout-votes.png"))
                     check("saved challenge replays exactly", action("signals-replay")["data"] == challenge)
                     pinned = action("ensemble-schedule", "research-strategy")["data"]
@@ -347,6 +358,22 @@ def main():
                           and pinned["ticks_completed"] == 0 and not pinned["trading_approved"]
                           and pinned["ensemble_sha256"] in page.locator("#analysis-summary").inner_text())
                     page.locator("#analysis-summary").screenshot(path=str(output / "ensemble-binding.png"))
+                    check("bound ensemble displays the required joint vote",
+                          "75% of active weight" in page.locator("#analysis-summary").inner_text())
+                    quality_request = {**pinned["request"], "buy_threshold": 0., "sell_threshold": -.000001}
+                    del quality_request["model_budget"]
+                    strict = action("ensemble-schedule", "research-strategy", change={
+                        "min_ic_ir": 1000000, "request": quality_request})["data"]
+                    denial = action("research-schedule-tick", "research-strategy", expect="UNKNOWN", change={
+                        "now": strict["as_of"], "schedule_id": strict["schedule_id"]})
+                    stopped = action("schedule-recovery", "research-strategy", change={"schedule_id": strict["schedule_id"]})["data"]
+                    halt = stopped["preparation_stop"]
+                    check("joint vote shortfall survives recovery before any intents",
+                          denial["provenance"]["evidence_state"] == "JOINT_VOTE_BREACH"
+                          and halt["vote_quality"]["qualified_fraction"] == "0"
+                          and halt["prepared_orders"] == stopped["committed_ticks"] == 0
+                          and "Below threshold" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "joint-votes.png"))
                     # A later dataset is reserved for scoring the previously saved decision.
                     decision = "2026-11-02T15:35:00Z"
                     early = action("research-dataset", change={"end": decision, "as_of": decision})
@@ -451,12 +478,30 @@ def main():
                           and "Holding costs · left / right" in page.locator("#analysis-summary").inner_text())
                     page.locator("#analysis-summary").screenshot(path=str(output / "matched-decisions.png"))
                     check("matched decisions rebuild identically", action("compare-outcomes-replay", "research-strategy")["data"] == matched)
-                    stress = action("exit-capacity", "research-strategy")["data"]
+                    evaluated = action("compare-outcomes", "research-strategy", change={"regret_review": True})["data"]
+                    mix = evaluated["comparison"]["regret_review"]
+                    check("retrospective blend cannot change orders or imply execution capacity",
+                          mix["worst_regret"] <= mix["best_pure_worst_regret"]
+                          and abs(sum(mix["weights"].values())-1) < 1e-12
+                          and not mix["executable"] and not mix["trading_approved"]
+                          and "Joint capacity unknown" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "matched-regret.png"))
+                    check("hindsight mix replays", action("compare-outcomes-replay", "research-strategy")["data"] == evaluated)
+                    stress = action("exit-capacity", "research-strategy", change={"regret_review": True})["data"]
+                    check("failed exit capacity withholds all mix weights",
+                          stress["comparison"]["regret_review"]["weights"] is None
+                          and "Withheld" in page.locator("#analysis-summary").inner_text())
                     check("post-trigger volume can withhold a cost-only ranking",
                           stress["comparison"]["scenarios"] == [] and
                           stress["comparison"]["reason"] == "EXIT_CAPACITY_NOT_ESTABLISHED" and
                           "Post-trigger volume stress" in page.locator("#analysis-summary").inner_text())
                     page.locator("#analysis-summary").screenshot(path=str(output / "exit-capacity.png"))
+                    first_book = stress["comparison"]["exit_capacity"][0]
+                    check("later bar pressure leaves residual units unpriced",
+                          first_book["delay_review"]["shortfall_usd"] is None
+                          and first_book["rows"][0]["delay"]["remaining_units"] == "53"
+                          and "21 covered · 53 unpriced" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "delay-shortfall.png"))
                     check("volume review replays", action("compare-outcomes-replay", "research-strategy")["data"] == stress)
                     # A factor-only screen cannot meet a fitted-model IC requirement.
                     gated = action("research-schedule", "research-strategy", change={

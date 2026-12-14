@@ -5,9 +5,10 @@ from fractions import Fraction
 
 from gig.research.ensemble_validation import carry_policy
 from gig.research.path_costs import cost_grid
+from gig.research.regret import regret_mix
 
 
-def compare_paths(left: dict, right: dict) -> dict:
+def compare_paths(left: dict, right: dict, *, review: bool = False) -> dict:
     """Compare per gross entry dollar, without turning a later comparison into a signal."""
     for key in ("decision_as_of", "dataset_id", "outcome_dataset_id", "as_of",
                 "input_classification", "mark_method", "return_basis"):
@@ -58,6 +59,8 @@ def compare_paths(left: dict, right: dict) -> dict:
         if charge < 0:
             raise ValueError("negative holding cost")
         rates.append(((Fraction(cost["gross_change"]) - charge) / entry, Fraction(cost["turnover"]) / entry))
+    if review:
+        base["regret_review"] = regret_mix(rates, grids[0])
     gross_gap = rates[0][0] - rates[1][0]
     turnover_gap = rates[0][1] - rates[1][1]
     crossover = 10000 * gross_gap / turnover_gap if turnover_gap else None

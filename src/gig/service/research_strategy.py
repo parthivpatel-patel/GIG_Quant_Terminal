@@ -30,6 +30,7 @@ from gig.research.exit_paths import close_path
 from gig.research.matched_costs import compare_paths
 from gig.research.model_pipeline import sha256
 from gig.research.path_costs import cost_grid, path_costs
+from gig.research.vote_quality import vote_quality
 from gig.risk.analytics import portfolio_risk
 from gig.risk.exit_capacity import assess_exits, exit_limits
 from gig.risk.partial_fills import fill_policy, inherit_fill_policy
@@ -177,6 +178,7 @@ class _ScheduledRequest(dict[str, Any]):
         self.attempt = dict(started)
         self.plan = plan
         self.stop: dict[str, Any] | None = None
+        self.vote_review: dict[str, Any] | None = None
 
     def evidence(self) -> dict:
         return {"attempt": self.attempt, "request_sha256": _hash(dict(self))}
@@ -336,13 +338,27 @@ class ResearchStrategyWorkspace:
         write_immutable(self._path("runs/" + identity + ".json"), dumps(document).encode())
         return self._contract(document)
 
+    def _qualified_votes(self, plan: dict, screen: dict) -> dict:
+        signal = self.screens.signals.load(screen["signal_id"])
+        if (signal.get("dataset_id") != plan["dataset_id"] or
+                sorted(signal["run_ids"]) != plan["request"]["run_ids"] or
+                sorted(d["run_id"] for d in signal["diagnostics"]) != plan["request"]["run_ids"]):
+            raise ValueError("vote evidence differs from scheduled model membership")
+        return vote_quality(signal, plan)
+
     def _preparation_gate(self, request: _ScheduledRequest, screen: dict, book: dict) -> Contract | None:
         """Apply schedule thresholds to the proposed book before any simulated intents."""
         plan = request.plan
         reason = None
         policy = None
         exposure_id = None
-        if plan.get("min_ic_ir") is not None or plan.get("min_ic_half_life_steps") is not None:
+        if "min_qualified_weight_bps" in plan:
+            request.vote_review = self._qualified_votes(plan, screen)
+            if request.vote_review["state"] == "UNKNOWN":
+                reason = "JOINT_VOTE_UNKNOWN"
+            elif request.vote_review["state"] == "BREACH":
+                reason, policy = "JOINT_VOTE_BREACH", "ALPHA_DECAY"
+        elif plan.get("min_ic_ir") is not None or plan.get("min_ic_half_life_steps") is not None:
             signal = self.screens.signals.load(screen["signal_id"])
             active = [d for d in signal["diagnostics"] if d.get("adaptive_weight", 0) > 0]
             for key in ("min_ic_ir", "min_ic_half_life_steps"):
@@ -397,6 +413,8 @@ class ResearchStrategyWorkspace:
                         "as_of": request["now"], "screen_id": screen["screen_id"], "size_id": book["size_id"],
                         "reason": reason, "exposure_id": request.exposure_id, "invalidation_id": invalidation,
                         "prepared_orders": 0, "trading_approved": False, "broker_connected": False}
+        if request.vote_review is not None:
+            request.stop["vote_quality"] = request.vote_review
         return self._uncertain_tick(plan["schedule_id"], aware_timestamp(request["now"]), reason)
 
     def cycle(self, payload: dict[str, Any]) -> Contract:
@@ -1229,7 +1247,7 @@ class ResearchStrategyWorkspace:
         fields = _fields(payload, {"action", "cadence_seconds", "now", "request", "max_ticks",
                                    "exit_eval", "stop_loss_pct", "take_profit_pct", "horizon_bars",
                                    "feedback_every_n_ticks",
-                                   "min_ic_ir", "min_ic_half_life_steps", "alpha_decay_action",
+                                   "min_ic_ir", "min_ic_half_life_steps", "alpha_decay_action", "min_qualified_weight_bps",
                                    "cost_rebalance", "rebalance_mode", "min_trade_notional",
                                    "max_one_way_bps", "max_cost_nav", "alpha_scale",
                                    "factor_exposure", "n_factors", "min_obs", "lookback",
@@ -1447,6 +1465,10 @@ class ResearchStrategyWorkspace:
                 "No background worker, broker path, or trading approval is established.",
             ],
         }
+        if "min_qualified_weight_bps" in fields:
+            if "run_ids" not in request or (min_ir is None and min_hl is None):
+                raise ValueError("joint vote quality requires pinned runs and at least one IC threshold")
+            body["min_qualified_weight_bps"] = integer(fields["min_qualified_weight_bps"], "min_qualified_weight_bps", 1, 10000)
         # Canonical model order and panel identity are fixed before creating a schedule.
         if "run_ids" in request:
             if action != "cycle" or {"dataset_id", "pair_run_id", "signal_ids"}.intersection(request):
@@ -2016,6 +2038,11 @@ class ResearchStrategyWorkspace:
                 "No background scheduler or trading approval is established.",
             ],
         }
+        if "min_qualified_weight_bps" in plan:
+            proof = self._qualified_votes(plan, self.screens.load(result["screen_id"]))
+            if proof["state"] != "PASS":
+                raise ValueError("committed cycle lacks joint vote support")
+            body["vote_quality"] = proof
         identity = _hash(body)
         document = {**body, "tick_id": identity}
         self._path("schedule-ticks").mkdir(parents=True, exist_ok=True)
@@ -2060,6 +2087,11 @@ class ResearchStrategyWorkspace:
         body = {key: value for key, value in document.items() if key != "tick_id"}
         if document.get("tick_id") != identity or _hash(body) != identity or body.get("schema_version") != TICK:
             raise ValueError("schedule tick integrity mismatch")
+        if "vote_quality" in document:
+            plan = self.load_schedule(document["schedule_id"])
+            proof = self._qualified_votes(plan, self.screens.load(document["screen_id"]))
+            if proof["state"] != "PASS" or dumps(document["vote_quality"]) != dumps(proof):
+                raise ValueError("tick vote evidence differs from replay")
         return document
 
     def schedule_outcome(self, payload: dict[str, Any], *, _saved: dict | None = None) -> Contract:
@@ -2152,7 +2184,13 @@ class ResearchStrategyWorkspace:
 
     def compare_outcomes(self, payload: dict[str, Any], *, _verify_id: str | None = None) -> Contract:
         keys = {"left_outcome_id", "right_outcome_id"}
-        fields = _fields(payload, keys | {"exit_capacity"}, keys)
+        fields = _fields(payload, keys | {"exit_capacity", "regret_review", "delay_review"}, keys)
+        delayed = fields.get("delay_review", False)
+        if type(delayed) is not bool or (delayed and "exit_capacity" not in fields):
+            raise ValueError("delay_review requires a boolean and exit capacity")
+        review = fields.get("regret_review", False)
+        if type(review) is not bool:
+            raise ValueError("regret_review must be a boolean")
         limits = exit_limits(fields["exit_capacity"]) if "exit_capacity" in fields else None
         results = []
         for key in ("left_outcome_id", "right_outcome_id"):
@@ -2162,14 +2200,17 @@ class ResearchStrategyWorkspace:
                 return verified
             results.append(response["data"])
         left, right = results
-        comparison = compare_paths(left, right)
+        comparison = compare_paths(left, right, review=review)
         if limits is not None:
             panel = PersistedDatasetWorkspace(self.base_dir).load(left["outcome_dataset_id"])
-            reviews = [assess_exits(panel, item, self.load_size(item["size_id"]), limits) for item in results]
+            reviews = [assess_exits(panel, item, self.load_size(item["size_id"]), limits, delay_review=delayed) for item in results]
             comparison["exit_capacity"] = reviews
             if any(review["state"] != "WITHIN_LIMIT" for review in reviews):
                 comparison.update(state="UNAVAILABLE", reason="EXIT_CAPACITY_NOT_ESTABLISHED",
                                   scenarios=[], break_even_difference_bps=None)
+        if review and comparison["state"] != "AVAILABLE":
+            comparison["regret_review"] = {"state": "UNAVAILABLE", "reason": comparison["reason"],
+                                           "weights": None, "trading_approved": False}
         report = {"schema_version": "gig.research-strategy.matched-outcomes.v1",
                   "dataset_id": left["dataset_id"], "source": left["source"],
                   "input_classification": left["input_classification"], "as_of": left["as_of"],
@@ -2215,6 +2256,11 @@ class ResearchStrategyWorkspace:
                     stop = record["stop"]
                     if _hash(stop) != record["sha256"] or stop["schedule_id"] != plan["schedule_id"]:
                         raise ValueError("preparation stop integrity mismatch")
+                    if "min_qualified_weight_bps" in plan:
+                        proof = self._qualified_votes(plan, self.screens.load(stop["screen_id"]))
+                        if (dumps(stop.get("vote_quality")) != dumps(proof) or
+                                (proof["state"] != "PASS" and stop["reason"] != "JOINT_VOTE_"+proof["state"])):
+                            raise ValueError("stopped vote evidence differs from replay")
                     plan["preparation_stop"] = stop
                 if reader.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='completed_ticks'").fetchone():
                     last_indexed = reader.execute("SELECT tick_index,tick_id FROM completed_ticks ORDER BY tick_index DESC LIMIT 1").fetchone()

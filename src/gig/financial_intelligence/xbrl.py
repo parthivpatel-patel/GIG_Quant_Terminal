@@ -590,3 +590,70 @@ def quarter_check(corpus: FinancialCorpus, instance_id: str, prior_id: str, cumu
             "scope": "Cumulative less prior, assuming a caller-selected additive flow. Closed half-unit rounding "
                      "intervals. Taxonomy, additivity, fiscal labels and source authenticity remain unverified."}
     return {**body, "record_id": digest(body)}
+
+
+def trailing_flow(corpus: FinancialCorpus, instance_id: str, annual_id: str, prior_id: str, current_id: str,
+                  concept: str, unit: str, as_of: str) -> dict[str, Any]:
+    """Bridge annual and two matched partial periods in one original XML vintage."""
+    report = _saved_instance(corpus, instance_id)
+    cutoff = aware_timestamp(as_of)
+    known = aware_timestamp(report["known_at"])
+    if known > cutoff:
+        raise ValueError("instance unavailable at cutoff")
+    if (not isinstance(concept, str) or len(concept) > 512
+            or not re.fullmatch(r"[A-Za-z][A-Za-z0-9+.-]*:[^\s}]+\}[^\s}]+", concept)
+            or not isinstance(unit, str)
+            or not re.fullmatch(r"\{http://www\.xbrl\.org/2003/iso4217\}[A-Z]{3}", unit)):
+        raise ValueError("absolute concept and monetary unit required")
+    ids = (annual_id, prior_id, current_id)
+    if any(not isinstance(k, str) or k not in report["contexts"] for k in ids):
+        raise ValueError("three known duration contexts required")
+    annual, prior, current = (report["contexts"][k] for k in ids)
+    start, end, span = _calendar_span(annual)
+    old_start, old_end, old_span = _calendar_span(prior)
+    new_start, new_end, new_span = _calendar_span(current)
+    if (span != 12 or start != old_start or new_start.toordinal() != end.toordinal()+1
+            or old_span not in (3, 6, 9) or old_span != new_span or new_end >= known.date()):
+        raise ValueError("completed annual and aligned prior and current calendar flows required")
+    owner = annual["declaration"]
+    if (not re.fullmatch(r"[A-Za-z][A-Za-z0-9+.-]*:[^\s]+", owner["declared_scheme"])
+            or any(ctx["declaration"][k] != owner[k] for ctx in (prior, current)
+                   for k in ("declared_scheme", "declared_entity"))):
+        raise ValueError("same entity and absolute scheme required")
+    groups = _fact_groups(report)
+    rows = []
+    total = width = Decimal(0)
+    complete = accurate = True
+    with localcontext(Context(prec=100)):
+        for role, key, sign in (("ANNUAL", annual_id, 1), ("PRIOR", prior_id, -1), ("CURRENT", current_id, 1)):
+            period = report["contexts"][key]["declaration"]["period"]
+            match = (concept, owner["declared_scheme"], owner["declared_entity"], tuple(sorted(period.items())), unit)
+            facts = groups.get(match, [])
+            if len(facts) != 1 or facts[0]["decimal_value"] is None:
+                complete = False
+                state = "MISSING" if not facts else "NIL" if len(facts) == 1 else "AMBIGUOUS"
+            else:
+                state = "DECLARED"
+                total += sign * Decimal(facts[0]["decimal_value"])
+                precision = facts[0]["declared_decimals"]
+                if precision is None:
+                    accurate = False
+                elif precision != "INF":
+                    width += Decimal("0.5").scaleb(-int(precision))
+            rows.append({"role": role, "coefficient": sign, "period": period, "state": state, "declarations": facts})
+        interval = [format(total+sign*width, "f") for sign in (-1, 1)] if complete and accurate else None
+    facts_used = [f for row in rows for f in row["declarations"]]
+    context_ids = set(ids) | {f["context_id"] for f in facts_used}
+    body = {"operation": "xbrl-trailing-flow", "implementation": IMPLEMENTATION, "profile": "single-vintage-ttm-v1",
+            "instance_id": instance_id, "annual_id": annual_id, "prior_id": prior_id, "current_id": current_id,
+            "concept": concept, "unit": unit, "classification": report["classification"], "as_of": cutoff.isoformat(),
+            "known_at": report["known_at"], "start_date": date.fromordinal(old_end.toordinal()+1).isoformat(),
+            "end_date": new_end.isoformat(), "flow_state": "AVAILABLE" if complete else "UNAVAILABLE",
+            "amount": format(total, "f") if complete else None, "rounding_interval": interval, "rows": rows,
+            "contexts": {k: report["contexts"][k] for k in sorted(context_ids)},
+            "units": {k: report["units"][k] for k in sorted({f["unit_id"] for f in facts_used})},
+            "issuer_identity_state": "UNKNOWN", "content_truth_state": "UNKNOWN",
+            "source_authenticity_state": "UNKNOWN", "trading_approved": False,
+            "scope": "Annual minus prior partial period plus current partial period. Assumes an additive flow and "
+                     "nearest rounding. Taxonomy, accounting consistency, publication time and financial truth unverified."}
+    return {**body, "record_id": digest(body)}

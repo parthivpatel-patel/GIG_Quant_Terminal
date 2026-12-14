@@ -348,3 +348,52 @@ def test_paired_policy_must_be_bounded_and_explicit(tmp_path, bad):
     request["model_budget"].update(paired_blocks_bps=bad, one_way_cost_bps=[5])
     with pytest.raises(ValueError):
         SignalWorkspace(tmp_path).run(request)
+
+
+def test_late_revisions_move_current_vote_without_leaking_into_frozen_decision():
+    runs, data, request = example()
+    request["model_budget"]["max_vote_rotation_bps"] = 0
+    base = score_runs(runs, data, request)
+    held = base["model_budget"]["heldout"]
+    assert held["state"] == "PASS" and held["vote_rotation"]["rotation"] == 0
+    for row in data["rows"]:
+        if row["timestamp"] < held["weight_cutoff"]:
+            # New information about the warmup only, visible exactly at the
+            # embargo boundary of the first prediction in the frozen holdout.
+            row["label_vintages"].append({**row["label_vintages"][0],
+                "knowledge_at": held["weight_cutoff"], "target": {"A": .01, "B": 0., "C": .02}[row["instrument_id"]]})
+    signal = score_runs(runs, data, request)
+    repeated = signal["model_budget"]["heldout"]
+    assert repeated["frozen_votes"] == held["frozen_votes"] and repeated["rows"] == held["rows"]
+    assert repeated["vote_rotation"]["rotation"] > 0 and repeated["reason"] == "VOTE_ROTATION_BREACH"
+    assert not signal["usable_for_portfolio"] and not signal["rows"]
+    request["model_budget"]["max_vote_rotation_bps"] = 10000
+    assert score_runs(runs, data, request)["usable_for_portfolio"]
+
+
+def test_vote_change_matches_identity_and_declared_boundary():
+    from gig.research.vote_quality import vote_rotation
+
+    votes = [{"run_id": "a", "adaptive_weight": .6}, {"run_id": "b", "adaptive_weight": .4}]
+    result = vote_rotation(votes, votes[::-1], [.5, .5], 1000)
+    assert result["state"] == "PASS" and result["rotation_fraction"] == "1/10"
+    assert vote_rotation(votes, votes, [.5, .5], 999)["state"] == "ABSTAIN"
+    assert vote_rotation(None, votes, [.5, .5], 1000)["rotation"] is None
+    assert vote_rotation(votes, votes, [0., 0.], 1000)["state"] == "UNKNOWN"
+    with pytest.raises(ValueError, match="matched"):
+        vote_rotation(votes, votes[:1]*2, [.5, .5], 0)
+    for weights in ([True, False], [.9, .5], [float("nan"), 1.]):
+        with pytest.raises(ValueError):
+            vote_rotation(votes, votes, weights, 0)
+
+
+@pytest.mark.parametrize("invalid", [True, 10001, -1, "0", .5])
+def test_vote_change_rejects_invalid_policy_before_loading_runs(tmp_path, invalid):
+    _, _, request = example()
+    request["run_ids"] = ["1"*64, "2"*64]
+    request["model_budget"]["max_vote_rotation_bps"] = invalid
+    with pytest.raises(ValueError, match="max_vote_rotation_bps"):
+        SignalWorkspace(tmp_path).run(request)
+    del request["model_budget"]["validation_dates"]
+    with pytest.raises(ValueError, match="requires validation_dates"):
+        SignalWorkspace(tmp_path).run(request)

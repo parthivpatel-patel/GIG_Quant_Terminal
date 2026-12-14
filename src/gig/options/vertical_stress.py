@@ -1,6 +1,7 @@
 """Full European spread revaluation at an analyst-selected pre-expiry horizon."""
 import math
 from decimal import Decimal
+from fractions import Fraction
 
 from gig.checks import integer
 from gig.options.analytics import black_scholes
@@ -8,7 +9,7 @@ from gig.timestamps import aware_timestamp
 
 
 def stress_terms(policy):
-    if not isinstance(policy, dict) or set(policy) - {"max_gross_delta_usd"} != {"days", "shocks", "max_loss_usd"}:
+    if not isinstance(policy, dict) or set(policy) - {"max_gross_delta_usd", "offset_review"} != {"days", "shocks", "max_loss_usd"}:
         raise ValueError("pre_expiry requires days, shocks and max_loss_usd")
     days = integer(policy["days"], "days", 1, 365)
     shocks = policy["shocks"]
@@ -91,3 +92,60 @@ def adverse_marks(groups, counts, pairs):
         total += floor
         witness.append({"underlying_id": name, "spot_bps": move, "iv_bps": shift, "pnl_usd": str(floor)})
     return total, witness
+
+
+def offset_terms(raw):
+    if not isinstance(raw, dict) or set(raw) != {"lot_size", "max_shares_per_name"}:
+        raise ValueError("explicit offset lot size and per-name share cap required")
+    return (integer(raw["lot_size"], "offset lot", 1, 10**6),
+            integer(raw["max_shares_per_name"], "offset share cap", 0, 10**8))
+
+
+def minimize_delta(spot, pairs, exposures, limits):
+    """Minimize the largest absolute shocked dollar delta on the whole-lot grid."""
+    lot, cap = limits
+    # Match the repricer's actual floating point spots, then keep the optimization exact.
+    spots = [Fraction(str(spot * (1 + move / 10000))) for move, _ in pairs]
+    base = [Fraction(value) for value in exposures]
+
+    def residuals(n):
+        return [delta + n * lot * price for delta, price in zip(base, spots, strict=True)]
+
+    def objective(n):
+        return max(map(abs, residuals(n))), abs(n)
+
+    # Maximum absolute affine exposure is convex. Among equal minima choose
+    # the fewest shares. No continuous optimum or post-hoc rounding is needed.
+    lo, hi = -(cap // lot), cap // lot
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if objective(mid) <= objective(mid + 1):
+            hi = mid
+        else:
+            lo = mid + 1
+    before = objective(0)[0]
+    after = objective(lo)[0]
+    values = residuals(lo)
+    return {"signed_shares": lo * lot, "before_usd": float(before), "after_usd": float(after),
+            "after_usd_fraction": str(after),
+            "witnesses": [{"spot_bps": move, "iv_bps": shift, "residual_usd": float(value)}
+                          for (move, shift), value in zip(pairs, values, strict=True) if abs(value) == after]}
+
+
+def offset_review(groups, counts, pairs, limits, spots, ranks):
+    per_unit, selected = [], []
+    for name in sorted(groups):
+        legs = groups[name]
+        for index, path in legs:
+            per_unit.append({"underlying_id": name, "structure_rank": ranks[index],
+                             **minimize_delta(spots[name], pairs, path, limits)})
+        if any(counts[i] for i, _ in legs):
+            exposure = [sum((counts[i] * Fraction(path[j]) for i, path in legs), Fraction())
+                        for j in range(len(pairs))]
+            selected.append({"underlying_id": name, **minimize_delta(spots[name], pairs, exposure, limits)})
+    return {"method": "STATIC_LOTS_MINIMAX_SHOCKED_USD_DELTA_V1", "lot_size": limits[0],
+            "max_shares_per_name": limits[1], "per_unit": per_unit, "selected": selected,
+            "gross_residual_usd": float(sum((Fraction(row["after_usd_fraction"]) for row in selected), Fraction())),
+            "scope": "Hypothetical stock offsets at fixed shocked deltas. No selection credit, funding, borrow, "
+                     "execution or protection outside sampled shocks.",
+            "funding_assessed": False, "orders_submitted": 0, "trading_approved": False}

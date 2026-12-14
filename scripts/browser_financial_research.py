@@ -323,6 +323,18 @@ def main():
         check("quarter amounts replay from declarations", status == 200 and replayed["data"] == {
             **quarter["data"], "title": "Saved financial research record replay",
             "replay_state": "REPRODUCED_FROM_PINNED_INPUTS"})
+        run("ttm-admit")
+        _, parent, _ = run("xbrl")
+        status, trailing, summary = run("xbrl-ttm")
+        check("trailing revenue binds three cited flows to one XML vintage",
+              status == 200 and trailing["data"]["instance_id"] == parent["data"]["record_id"]
+              and trailing["data"]["amount"] == "1284.75" and "2024-07-01 → 2025-06-30" in summary
+              and "1284.735 to 1284.765" in summary and summary.count("bytes [") == 3)
+        page.locator("#analysis-summary").screenshot(path=str(args.evidence_dir / "trailing-flow.png"))
+        status, replay, _ = run("record-replay")
+        check("trailing flow verified on replay", status == 200
+              and trailing["data"]["record_id"] == replay["data"]["record_id"]
+              and trailing["data"]["rows"] == replay["data"]["rows"])
         for theme in ("dark", "light"):
             page.evaluate("theme=>document.documentElement.dataset.theme=theme", arg=theme)
             if args.axe:

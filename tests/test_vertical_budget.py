@@ -188,3 +188,43 @@ class VerticalBudgetTests(TestCase):
                                            (1, [Decimal(6), Decimal(-1)])]}, (1, 1), [(-100, 0), (100, 0)])
         self.assertEqual(risk, 3)
         self.assertEqual(witness[0]["spot_bps"], 100)
+
+    def test_offset_is_not_credit_towards_budgets_or_expiry_selection(self):
+        terms = {"lot_size": 1, "max_shares_per_name": 10}
+        original = self.marked(max_gross_delta_usd="1000")
+        diagnostic = self.marked(max_gross_delta_usd="1000", offset_review=terms)
+        review = diagnostic.pop("offset_review")
+        self.assertEqual(diagnostic, original)
+        self.assertEqual(len(review["selected"]), 2)
+        self.assertFalse(review["funding_assessed"] or review["trading_approved"] or review["orders_submitted"])
+        for row in review["per_unit"] + review["selected"]:
+            self.assertLessEqual(row["after_usd"], row["before_usd"])
+            self.assertLessEqual(abs(row["signed_shares"]), 10)
+            self.assertTrue(row["witnesses"])
+        refused = self.marked(max_gross_delta_usd="0", offset_review=terms)
+        self.assertEqual(refused["selection"], "ABSTAIN")
+        self.assertEqual(refused["offset_review"]["selected"], [])
+        self.assertEqual(len(refused["offset_review"]["per_unit"]), 2)
+        for value in (None, {}, {"lot_size": 1, "max_shares_per_name": -1}, {**terms, "lot_size": True}):
+            with self.assertRaises(ValueError):
+                self.marked(offset_review=value)
+
+    def test_static_minimax_matches_exhaustive_whole_lot_reference(self):
+        from fractions import Fraction
+        from random import Random
+
+        from gig.options.vertical_stress import minimize_delta
+
+        rng = Random(48)
+        pairs = [(-2500, 0), (0, 100), (5000, -200)]
+        for _ in range(120):
+            values = [rng.randint(-5000, 5000) for _ in pairs]
+            lot, cap = rng.randint(1, 9), rng.randint(0, 50)
+            selected = minimize_delta(100, pairs, values, (lot, cap))
+            best = min((max(abs(value + q*lot*spot) for value, spot in zip(values, (75, 100, 150), strict=True)),
+                        abs(q*lot), q*lot) for q in range(-(cap//lot), cap//lot+1))
+            self.assertEqual(selected["signed_shares"], best[2])
+            self.assertEqual(Fraction(selected["after_usd_fraction"]), best[0])
+        tied = minimize_delta(100, [(0, 100), (0, 0)], [50, 50], (1, 100000000))
+        self.assertEqual(tied["signed_shares"], 0)
+        self.assertEqual(len(tied["witnesses"]), 2)
