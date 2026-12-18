@@ -2227,13 +2227,16 @@ class ResearchStrategyWorkspace:
 
     def compare_outcomes(self, payload: dict[str, Any], *, _verify_id: str | None = None) -> Contract:
         keys = {"left_outcome_id", "right_outcome_id"}
-        fields = _fields(payload, keys | {"exit_capacity", "regret_review", "delay_review", "delayed_economics"}, keys)
+        fields = _fields(payload, keys | {"exit_capacity", "regret_review", "delay_review", "delayed_economics", "timing_review"}, keys)
         delayed = fields.get("delay_review", False)
         if type(delayed) is not bool or (delayed and "exit_capacity" not in fields):
             raise ValueError("delay_review requires a boolean and exit capacity")
         economics = fields.get("delayed_economics", False)
         if type(economics) is not bool or (economics and not delayed):
             raise ValueError("delayed_economics requires a boolean and delay review")
+        timing = fields.get("timing_review", False)
+        if type(timing) is not bool or (timing and not economics):
+            raise ValueError("timing_review requires a boolean and delayed economics")
         review = fields.get("regret_review", False)
         if type(review) is not bool:
             raise ValueError("regret_review must be a boolean")
@@ -2255,7 +2258,11 @@ class ResearchStrategyWorkspace:
                 comparison.update(state="UNAVAILABLE", reason="EXIT_CAPACITY_NOT_ESTABLISHED",
                                   scenarios=[], break_even_difference_bps=None)
         if economics:
-            comparison["delayed_economics"] = delayed_comparison(results, comparison)
+            details = delayed_comparison(results, comparison, timing_review=timing)
+            if timing and details["state"] != "AVAILABLE":
+                details["timing_review"] = {"state": "UNAVAILABLE", "weights": None,
+                                            "reason": details["reason"], "trading_approved": False}
+            comparison["delayed_economics"] = details
         if review and comparison["state"] != "AVAILABLE":
             comparison["regret_review"] = {"state": "UNAVAILABLE", "reason": comparison["reason"],
                                            "weights": None, "trading_approved": False}

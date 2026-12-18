@@ -4,6 +4,7 @@ from __future__ import annotations
 from fractions import Fraction
 
 from gig.research.path_costs import holding_charge
+from gig.research.regret import execution_regret
 from gig.timestamps import aware_timestamp
 
 
@@ -60,7 +61,7 @@ def _reprice(outcome, capacity, policy):
     return detail, ((gross-carry)/entry, turnover/entry)
 
 
-def delayed_comparison(outcomes, comparison):
+def delayed_comparison(outcomes, comparison, *, timing_review=False):
     """Score each matched book separately. Missing coverage withholds the entire comparison."""
     body = {"method": "SLICED_CLOSE_COSTS_V1", "state": "UNAVAILABLE", "scenarios": [], "books": [],
             "execution_observed": False, "trading_approved": False,
@@ -83,4 +84,12 @@ def delayed_comparison(outcomes, comparison):
                                   "left_exact": str(a), "right_exact": str(b), "best_after_delay": winner,
                                   "best_at_trigger": row["best_after_cost"],
                                   "ranking_changed": winner != row["best_after_cost"]})
+    if timing_review:
+        original = []
+        for outcome in outcomes:
+            cost = outcome["cost_sensitivity"]
+            charge = Fraction(cost["carry"]["exact_total"]) if policy is not None else Fraction()
+            entry = Fraction(cost["total_entry"])
+            original.append(((Fraction(cost["gross_change"])-charge)/entry, Fraction(cost["turnover"])/entry))
+        body["timing_review"] = execution_regret(original, rates, [s["one_way_bps"] for s in body["scenarios"]])
     return {**body, "state": "AVAILABLE", "carry_modeled": policy is not None}

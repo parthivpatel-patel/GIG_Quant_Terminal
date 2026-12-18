@@ -1082,7 +1082,7 @@
   examples["workspace-research-schedule"] = { operation: "schedule", action: "cycle", cadence_seconds: 3600, max_ticks: 8, now: pipelineStamp(79), request: { dataset_id: "0".repeat(64), mode: "market_neutral_momentum", momentum_lookback: 20, reversion_lookback: 5, buy_threshold: .25, sell_threshold: -.25, portfolio_notional: "100000", max_name_notional: "25000", lot_size: 1, vol_scale: "1", estimate_cost: true, spread_bps: "4", impact_eta: "0.10", adv_lookback_bars: 20, initial_cash: "100000", n_long: 1, n_short: 1, gross_leverage: 0.2, max_name_weight: 0.1, max_age_seconds: 86400, annualization: 252, metadata: pipelineMetadata, limits: pipelineLimits, fill: false }, exit_eval: true, stop_loss_pct: "0.05", take_profit_pct: "0.10", horizon_bars: 5, feedback_every_n_ticks: 2, min_ic_ir: 0.0, min_ic_half_life_steps: 1.0, alpha_decay_action: "soft_skip", cost_rebalance: true, rebalance_mode: "SKIP_BELOW_COST", min_trade_notional: "100", factor_exposure: true, n_factors: 3, min_obs: 40, lookback: 40, max_ex_ante_vol: "0.35", factor_breach_action: "soft_skip", factor_rebalance: true, factor_rebalance_mode: "SHRINK_TO_VOL", materialize_rebalance: true, factor_attribution: true, attribution_horizon_bars: 5 };
   examples["workspace-schedule-recovery"] = {operation: "schedule-recovery", schedule_id: "0".repeat(64)};
   examples["workspace-compare-outcomes"] = { operation: "compare-outcomes", left_outcome_id: null, right_outcome_id: null };
-  examples["workspace-exit-capacity"] = { ...examples["workspace-compare-outcomes"], delay_review: true, delayed_economics: true,
+  examples["workspace-exit-capacity"] = { ...examples["workspace-compare-outcomes"], delay_review: true, delayed_economics: true, timing_review: true,
     exit_capacity: {bars: 3, participation_bps: 100, volume_retained_bps: 5000} };
   examples["workspace-compare-outcomes-replay"] = { operation: "compare-outcomes-replay", comparison_id: null };
   examples["workspace-schedule-outcome-replay"] = { operation: "schedule-outcome-replay", outcome_id: "0".repeat(64) };
@@ -1482,7 +1482,7 @@
       "workspace-research-invalidate": "Record a permanent research invalidation for a screen or size lineage. Blocks later size and simulate.",
       "workspace-research-schedule": "Persist a bounded research scan schedule (cycle or watch). Optional exit_eval/feedback, cost_rebalance, factor_rebalance/materialize_rebalance, factor_exposure (with factor_breach_action), factor_attribution, and min_ic_ir / min_ic_half_life_steps soft-stop on ticks. Cadence is advisory; ticks are explicit. Broker stays off.",
       "workspace-schedule-recovery": "Read the committed schedule position and pending result evidence. Inspection does not run a worker, release a fence or reconcile OMS effects.",
-      "workspace-exit-capacity": "Stress the last two decisions using only bars after each exit trigger. Set the number of bars, participation rate and retained volume. Use delayed_economics with delay_review to recalculate turnover and holding charges on later closes. Incomplete paths withhold results.",
+      "workspace-exit-capacity": "Stress the last two decisions using only bars after each exit trigger. Set the number of bars, participation rate and retained volume. Use delayed_economics with delay_review to recalculate turnover and holding charges on later closes. Set timing_review for a retrospective stress across both timing assumptions and at least two fee levels. Incomplete paths withhold results.",
       "workspace-compare-outcomes": "Compare the last two distinct saved outcomes. Both need raw marks, common panels, horizons, clocks and cost grids. Partial paths withhold the comparison. Set regret_review to true to compare hindsight mixes of both books and flat over the full common cost interval.",
       "workspace-compare-outcomes-replay": "Verify the saved comparison against both original decisions, their observations and schedules.",
       "workspace-schedule-outcome": "Select a completed tick and a later saved return panel. For raw marks, carry applies editable annual funding and borrow stresses from the decision through each exit. Remove carry to exclude financing. Incomplete paths remain unscored.",
@@ -2263,6 +2263,18 @@
         delay.books.forEach((book, i) => entries.push([i ? "Right book · delay" : "Left book · delay",
           book.turnover_change_usd.toFixed(4) + " USD turnover change · " +
           (book.extra_carry_usd == null ? "Carry excluded" : book.extra_carry_usd.toPrecision(5) + " USD extra carry")]));
+        const timing = delay.timing_review;
+        if (timing?.state === "AVAILABLE") {
+          const w = timing.weights;
+          entries.push(["Timing sensitivity · hindsight only", "Left / right / flat · " +
+            [w.LEFT, w.RIGHT, w.FLAT].map(pct).join(" / ")],
+            ["Worst regret · mix / best single", pct(timing.worst_regret) + " / " + pct(timing.best_pure_worst_regret)],
+            ["Timing assumptions", timing.scope]);
+          for (const row of timing.scenarios.filter(x => x.binding)) {
+            entries.push(["Worst case · " + row.one_way_bps + " bps",
+              row.left_timing + " / " + row.right_timing + " · mix " + pct(row.mix_net) + " vs best " + pct(row.best_net)]);
+          }
+        }
         entries.push(["Delay model", delay.scope]);
       } else if (delay) entries.push(["After delayed exits", "Withheld · incomplete coverage"]);
       const review = view.regret_review;

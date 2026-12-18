@@ -513,6 +513,14 @@ def main():
                           and all(book["extra_carry_usd"] > 0 for book in repriced["books"])
                           and not repriced["execution_observed"] and "After delayed exits" in
                           page.locator("#analysis-summary").inner_text())
+                    check("independent exit timing stresses include both fee endpoints and preserve flat",
+                          stress["comparison"]["delayed_economics"]["timing_review"]["weights"] is None
+                          and len(repriced["timing_review"]["scenarios"]) == 8
+                          and repriced["timing_review"]["weights"]["FLAT"] > 0
+                          and repriced["timing_review"]["joint_capacity"] == "UNKNOWN"
+                          and not repriced["timing_review"]["executable"]
+                          and "Timing sensitivity" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "timing-sensitivity.png"))
                     page.locator("#analysis-summary").screenshot(path=str(output / "delayed-economics.png"))
                     check("delayed economics replays after inspection",
                           action("compare-outcomes-replay", "research-strategy")["data"] == later)
