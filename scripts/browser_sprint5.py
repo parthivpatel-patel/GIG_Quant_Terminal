@@ -550,6 +550,32 @@ def main():
                           costs["rows"][0]["volume_window"]["bars_sha256"][:12] in summary.inner_text()
                           and "Execution capacity unknown" in summary.inner_text())
                     summary.screenshot(path=str(output / "volume-window.png"))
+                    committed = action("ensemble-schedule", "research-strategy", change={
+                        "request": quality_request, "now": strict["as_of"],
+                        "min_ic_ir": 0, "min_qualified_weight_bps": 7500})["data"]
+                    booked = action("research-schedule-tick", "research-strategy", change={
+                        "now": committed["as_of"], "schedule_id": committed["schedule_id"]})["data"]
+                    recovery = action("schedule-recovery", "research-strategy", change={
+                        "schedule_id": committed["schedule_id"]})["data"]
+                    gap = recovery["last_cycle_commitments"]
+                    check("simulated orders distinguish queued value from fills on reload",
+                          gap["state"] == "AVAILABLE" and gap["cycle_id"] == booked["cycle_id"]
+                          and float(gap["pending_usd"]) > 0 and float(gap["filled_usd"]) == 0
+                          and not recovery["oms_effects_reconciled"] and not gap["trading_approved"]
+                          and "Queued or working" in summary.inner_text() and "READY" in summary.inner_text())
+                    reversal = [leg for leg in gap["rows"] if leg["instrument_id"] == "SYN101"]
+                    check("reversal conserves sizing without exceeding the position cap on either leg",
+                          [leg["quantity"] for leg in reversal] == ["1", "90"]
+                          and all(leg["side"] == "sell" and leg["submit_state"] == "READY" for leg in reversal)
+                          and len(gap["rows"]) == 3)
+                    bounds = gap["remaining_exposure"]
+                    check("independent legs expose net and factor ranges with buy-only cash reservation",
+                          bounds["within_limits"] and bounds["remaining_buys_usd"] == 9903.57
+                          and bounds["cash_floor_usd"] < float(gap["cash_after_usd"]) - 9903.57
+                          and {row["metric"] for row in bounds["rows"]} == {"GROSS", "NAME", "NET", "FACTOR", "SECTOR"}
+                          and "FACTOR · market" in summary.inner_text() and "Inside saved limits" in summary.inner_text())
+                    summary.screenshot(path=str(output / "cycle-commitments.png"))
+                    summary.screenshot(path=str(output / "remaining-risk.png"))
                     check("no JavaScript exceptions", not errors, errors)
                     browser.close()
             except Exception as exc:

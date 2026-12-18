@@ -82,7 +82,26 @@ def _text(value: str, name: str) -> str:
     return value
 
 
-class OfflineOMS:
+class OrderReader:
+    """Read the OMS wire format inside an existing transaction without initialization."""
+
+    def __init__(self, connection: sqlite3.Connection) -> None:
+        self.connection = connection
+
+    def order(self, client_id: str) -> dict:
+        row = self.connection.execute(
+            "SELECT * FROM orders WHERE client_id=?", (client_id,)
+        ).fetchone()
+        if row is None:
+            raise OrderError("unknown order")
+        result = dict(row)
+        result["classification"] = "SIMULATED"
+        risk_json = result.pop("risk_json")
+        result["risk"] = json.loads(risk_json) if risk_json else None
+        return result
+
+
+class OfflineOMS(OrderReader):
     """SQLite OMS with explicit risk approval and deterministic simulation fills.
 
     Scope is one local strategy account, initially flat. Broker reconciliation
@@ -159,18 +178,6 @@ class OfflineOMS:
             "INSERT INTO events(client_id,state,timestamp,detail) VALUES(?,?,?,?)",
             (client_id, state, at.isoformat(), detail),
         )
-
-    def order(self, client_id: str) -> dict:
-        row = self.connection.execute(
-            "SELECT * FROM orders WHERE client_id=?", (client_id,)
-        ).fetchone()
-        if row is None:
-            raise OrderError("unknown order")
-        result = dict(row)
-        result["classification"] = "SIMULATED"
-        risk_json = result.pop("risk_json")
-        result["risk"] = json.loads(risk_json) if risk_json else None
-        return result
 
     @_exact
     def create(
