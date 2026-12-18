@@ -37,6 +37,7 @@ RESEARCH = {
     "investigate": ({"title", "questions", "as_of"}, {"director_objective_id"},
                     "Cited investigation report; extractive findings only"),
     "transcript": ({"document_id"}, {"nlp_profile"}, "Cited transcript structure; speaker labels and cue words, not interpretation"),
+    "guidance-history": ({"document_id", "as_of"}, set(), "Management guidance revision history"),
     "guidance-change": ({"base_document_id", "revised_document_id", "as_of"}, set(),
                         "Cited annual guidance ranges in authored transcript revisions"),
     "compare": ({"base_document_id", "revised_document_id"}, set(),
@@ -192,6 +193,10 @@ class FinancialIntelligenceWorkspace:
                 data = compare_instances(self.corpus, payload["base_record_id"], payload["comparison_record_id"])
             elif operation == "transcript":
                 data = documents.transcript(self.corpus, payload["document_id"], profile=options.get("nlp_profile", "v1"))
+            elif operation == "guidance-history":
+                from gig.financial_intelligence.guidance import guidance_history
+
+                data = guidance_history(self.corpus, payload["document_id"], payload["as_of"])
             elif operation == "guidance-change":
                 from gig.financial_intelligence.guidance import guidance_changes
 

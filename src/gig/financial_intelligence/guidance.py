@@ -99,3 +99,68 @@ def guidance_changes(corpus: FinancialCorpus, base: str, revised: str, as_of: st
               "publication_state": "UNKNOWN", "scope": "Explicit speaker labels and full-year wording only. "
               "Differences are percentage points between authored statements. No realized outcomes or market event time."}
     return {**report, "record_id": digest(report)}
+
+
+def guidance_history(corpus: FinancialCorpus, document_id: str, as_of: str, *, replay=False) -> dict:
+    """Trace every locally admitted revision of one authored source through the pinned version."""
+    cutoff = aware_timestamp(as_of)
+    documents = corpus.revisions_through(document_id, cutoff, replay=replay)
+    if len(documents) < 2:
+        raise ValueError("guidance history requires at least two distinct local revisions")
+    revisions, claims = [], []
+    for identity in documents:
+        document = corpus.document(identity)
+        m = document["metadata"]
+        if (m["namespace"] != "CALLER_AUTHORED" or m["classification"] != "SYNTHETIC"
+                or m["normalization"] != "EXACT_UTF8_LINES"):
+            raise ValueError("guidance history requires authored synthetic text")
+        revisions.append({"document_id": identity, "known_at": m["known_at"], "raw_sha256": m["raw_sha256"]})
+        claims.append(_extract(corpus, document))
+    keys = sorted(set().union(*(values.keys() for values in claims)))
+    if len(keys)*len(claims) > 512:
+        raise ValueError("guidance history exceeds the bounded result size")
+    rows = []
+    with localcontext() as context:
+        context.prec = 32
+        for year, metric in keys:
+            events = []
+            direction = 0
+            reversals = 0
+            total = Decimal(0)
+            last = first = None
+            for revision, extracted in zip(revisions, claims, strict=True):
+                items = extracted.get((year, metric), [])
+                state = ("NOT_FOUND" if not items else "AMBIGUOUS" if len(items) > 1 else
+                         "INVALID_RANGE" if not items[0]["ordered"] else "DECLARED")
+                midpoint = step = None
+                if state == "DECLARED":
+                    midpoint = (Decimal(items[0]["low_pct"])+Decimal(items[0]["high_pct"]))/2
+                    if first is None:
+                        first = midpoint
+                    if last is not None:
+                        step = midpoint-last
+                        total += abs(step)
+                        if step:
+                            sign = 1 if step > 0 else -1
+                            reversals += int(direction == -sign)
+                            direction = sign
+                else:
+                    direction = 0
+                last = midpoint
+                events.append({**revision, "state": state, "declarations": items,
+                               "midpoint_pct": None if midpoint is None else str(midpoint),
+                               "change_pp": None if step is None else str(step)})
+            complete = all(item["state"] == "DECLARED" for item in events)
+            rows.append({"metric": metric, "full_year_label": year, "events": events,
+                         "state": "COMPLETE" if complete else "INCOMPLETE",
+                         "net_change_pp": str(last-first) if complete and first is not None and last is not None else None,
+                         "absolute_change_pp": str(total) if complete else None,
+                         "reversals": reversals if complete else None})
+    body = {"operation": "guidance-history", "implementation": IMPLEMENTATION, "profile": "guidance-path-v1",
+            "document_id": document_id, "as_of": cutoff.isoformat(), "revisions": revisions, "rows": rows,
+            "classification": "SYNTHETIC", "range_evidence": "AVAILABLE" if rows else "NO_SUPPORTED_DECLARATIONS",
+            "publication_state": "UNKNOWN", "issuer_identity_state": "UNKNOWN", "content_truth_state": "UNKNOWN",
+            "trading_approved": False,
+            "scope": "Distinct locally admitted revisions only. Midpoints describe stated percentage ranges. "
+                     "Missing wording does not establish withdrawal. No verified release clock or realized outcome."}
+    return {**body, "record_id": digest(body)}

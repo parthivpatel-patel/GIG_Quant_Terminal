@@ -515,6 +515,10 @@ def replay(corpus: FinancialCorpus, record_id: str) -> dict[str, Any]:
     again: dict[str, Any] | None
     if operation == "statements":
         again = statements(corpus, saved["document_id"], _legacy=legacy)
+    elif operation == "guidance-history":
+        from gig.financial_intelligence.guidance import guidance_history
+
+        again = guidance_history(corpus, saved["document_id"], saved["as_of"], replay=True)
     elif operation == "guidance-change":
         from gig.financial_intelligence.guidance import guidance_changes
 

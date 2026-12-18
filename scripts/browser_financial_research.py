@@ -296,6 +296,16 @@ def main():
         status, recalled, _ = run("record-replay")
         check("saved guidance changes reverify the two source spans",
               status == 200 and recalled["data"]["rows"] == guidance["data"]["rows"])
+        _, last, _ = run("call", {"text": example["text"].replace("8% to 10%", "9% to 11%")})
+        status, trajectory, summary = run("guidance-history")
+        check("three local revisions preserve a reversal hidden by endpoint comparison",
+              status == 200 and trajectory["data"]["document_id"] == last["data"]["document_id"]
+              and trajectory["data"]["rows"][0]["reversals"] == 1 and summary.count("bytes [") == 3
+              and "1 pp net · 4.00 pp total movement · 1 reversal" in summary and "1 reversals" not in summary)
+        page.locator("#analysis-summary").screenshot(path=str(args.evidence_dir / "guidance-history.png"))
+        status, saved, _ = run("record-replay")
+        check("guidance sequence replays with all citations", status == 200
+              and saved["data"]["rows"] == trajectory["data"]["rows"])
         status, fixture, _ = run("bridge-admit")
         status, instance, _ = run("xbrl")
         selected = select("xbrl-bridge")
