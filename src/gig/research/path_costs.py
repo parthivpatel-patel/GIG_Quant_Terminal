@@ -12,6 +12,14 @@ def _amount(value):
     return Decimal(value.numerator) / Decimal(value.denominator)
 
 
+def holding_charge(policy, side, entry, elapsed_ns):
+    """ACT/365F on the absolute entry principal of a position or slice."""
+    if side not in ("buy", "sell") or elapsed_ns <= 0 or entry < 0:
+        raise ValueError("invalid holding charge inputs")
+    rate = policy["annual_long_funding_bps" if side == "buy" else "annual_short_borrow_bps"]
+    return Fraction(entry) * rate * elapsed_ns / (10000 * 365 * 86400 * 10**9)
+
+
 def _holding_cost(policy, evaluation, row, entry):
     start = aware_timestamp(evaluation["decision_as_of"])
     end = aware_timestamp(row["last_observed_at"])
@@ -19,7 +27,7 @@ def _holding_cost(policy, evaluation, row, entry):
         raise ValueError("exit outside the decision and scoring interval")
     duration = end.value - start.value
     rate = policy["annual_long_funding_bps" if row["side"] == "buy" else "annual_short_borrow_bps"]
-    charge = Fraction(entry) * rate * duration / (10000 * 365 * 86400 * 10**9)
+    charge = holding_charge(policy, row["side"], entry, duration)
     return charge, {"elapsed_ns": str(duration), "annual_bps": rate, "charge": str(_amount(charge)),
                     "end": row["last_observed_at"]}
 
