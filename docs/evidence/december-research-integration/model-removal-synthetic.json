@@ -1,0 +1,155 @@
+{
+  "dataset_id": "0946a24aff058421cc1c820fed67af4db10af2954840249c490b62813b6a4f52",
+  "economically_validated": false,
+  "fitted_estimators": [
+    "kalman",
+    "ridge",
+    "lightgbm"
+  ],
+  "input_classification": "SYNTHETIC",
+  "library_versions": {
+    "numpy": "2.5.5",
+    "pandas": "3.1.2"
+  },
+  "model_budget": {
+    "deletion_review": {
+      "baseline": {
+        "highest": "US:BBB",
+        "lowest": "US:EEE"
+      },
+      "cases": [
+        {
+          "leaders": {
+            "highest": "US:BBB",
+            "lowest": "US:EEE"
+          },
+          "max_score_shift": 0.30000000000000004,
+          "model": "kalman",
+          "omitted_run_id": "25429459b25e598a9640d8af3796dea2d1946ed4e8a5a93eeed13e278924edb4",
+          "preserved": true,
+          "shift_fraction": "12000000000000003/40000000000000004"
+        },
+        {
+          "leaders": {
+            "highest": "US:CCC",
+            "lowest": "US:EEE"
+          },
+          "max_score_shift": 0.44999999999999996,
+          "model": "lightgbm",
+          "omitted_run_id": "d19cd21404b35b7edd97f0e6c77860e6acf52be9d984abcdc352a29f048843de",
+          "preserved": false,
+          "shift_fraction": "4500000000000000/10000000000000001"
+        }
+      ],
+      "method": "FIXED_PANEL_SINGLE_VOTE_DELETION_V1",
+      "reason": "LEADER_CHANGED_OR_TIED",
+      "scope": "Latest common ranks only. No refit, missing-model substitution or predictive confidence.",
+      "state": "ABSTAIN",
+      "trading_approved": false,
+      "usable_for_trading": false
+    },
+    "effective_model_count": null,
+    "eligible_model_names": [
+      "kalman",
+      "lightgbm"
+    ],
+    "eligible_models": 2,
+    "overlap": {
+      "method": "PRIOR_MEAN_ABSOLUTE_SPEARMAN_V1",
+      "pairs": [
+        {
+          "common_dates": 34,
+          "evidence_sha256": "305c55fb4c0d608922307ea2787d813acd1104634c78d2790ed695c7c38edfa4",
+          "left": "kalman",
+          "mean_absolute_rank_correlation": 0.5147058823529411,
+          "right": "lightgbm",
+          "state": "PASS"
+        },
+        {
+          "common_dates": 34,
+          "evidence_sha256": "b7b3cf3dd2b53347d2f0fba200fc378710cbbcaedb5426491b927fb4099b9ee9",
+          "left": "kalman",
+          "mean_absolute_rank_correlation": 0.7529411764705882,
+          "right": "ridge",
+          "state": "REJECT"
+        },
+        {
+          "common_dates": 34,
+          "evidence_sha256": "29eb7da31eb7bd1ff7513105c2f01d7abc865c6d4ab42dea3c8379e922ebfd7f",
+          "left": "lightgbm",
+          "mean_absolute_rank_correlation": 0.4264705882352941,
+          "right": "ridge",
+          "state": "PASS"
+        }
+      ],
+      "scope": "At least three shared names per date. Maximum compatible count, then prior IC weight, then name. Dissimilar historical ranks do not establish independent risk or profitable returns.",
+      "selected_models": [
+        "kalman",
+        "lightgbm"
+      ],
+      "state": "AVAILABLE"
+    },
+    "reason": "LEADER_CHANGED_OR_TIED",
+    "state": "UNKNOWN"
+  },
+  "model_ids": [
+    "011918102d696bf5f76cfecde1138b1678a1f65609fe1737616d47c8e82ebf64",
+    "0806f67cfb77eebe68b46cb72a5b00233da01880fc7959969617016a5b2d8b35",
+    "14ffc97ef9b917038106e5587cd51411e664d59ac7325ff1a909402dbfc485ec",
+    "1564d0dd52bb95af8030b97d38776448f465e04050defefe9eee1c5b90681ecf",
+    "169a80e2a705ef65db7b7560535b292097d4a8139fdaac1e2be9ff5c6fd74190",
+    "173bbc727ab0db9079670d8e58abcde612bf632c11f9952921c67454e591fe5d",
+    "1fa0d8c9725dfe3e14db2a2f392532b4c58cfbb39d83fd4c99847e00b36b8219",
+    "271997b42375e76c40e4d9ca6dbf30d5b3f60a95812866ea529c0f415514079d",
+    "4513dc3f606d7ab71942030984103393507d9d64c289f50814dbb72b8ab14d60",
+    "5b6e3e8e7fb59fe64d436c5dc83f26bdb6668f0e191064cfec1afed89ad4f5b0",
+    "5e452c39f8042f7035da55b23e163574b07c460cb47f3c4f7d245fd79e057612",
+    "6202b0abf392a46ea7598c0413009eeb94514046ca48b526a6290dad64aac83e",
+    "66129e1253187e19a45dbca1fb0ecdb045096975eca215c786a8f601bd7c2e7c",
+    "6d046a8027d9420cee5d118bbad53c6514e235479bb6b30708b51cc9de0ef360",
+    "78daf24627376d0b0d98e37b30d5d96e2e0b0097df43de2a3a2c61407b4dcfe1",
+    "793eabbd75ae7a5e434097a6d1dbf33e68bfe66524cb287c55a6f19d66584ca7",
+    "7dee4beb74ec36029b2be75895b6c791db755101dc1dc6201c0738c2952e79e7",
+    "8b3ea9fda0b9567b9ef4709159de9070f1808adb241dfea0263a6c54ee1238f2",
+    "9a0722f2a25223f6e2c5dd40b62e01925139aecbbde35b9a52823ed68246431d",
+    "9f2b09eeedb435da57aaaf7392be5c08de16b52ac739912beda45db9c3621506",
+    "acbc590ca609149bd55b76e6a06b20dc72af4172c6dbf9e3b913913a6c81257c",
+    "b1c4e3fb4e169b2d3752c823ff3bf575933e30dbd65b0b3477f6598cbc8a4c4d",
+    "be2fde903c24f39b8951e3c2f8474d0e9f3d3ca0e5361c476c807ba11c207c6c",
+    "c99c8ecf378ed663eff8d2bf45942bf2682ba482df0539c8152c0a8d6d295a5e",
+    "c9e773a1a30ca03d28fb7f07f215b574ff2fa9a58a8685d101de8705b34dd38b",
+    "d24046c0dce5eab54f77a9ee9b0cebde616d0da8d2c35de0c7b6bebbd1bdb5ba",
+    "d517825442b9c01b58d7d9f45e12f8bc5081905aa598a72bd8226e3248a93a36",
+    "e62c2e66066cee0d39438bab4b0792b89aeaaa18f4976951f6d4672948e2c36a",
+    "e7064a9ba3bf51391358e0d85d69256e388ae94e88b4544504202d3e7cdf7493",
+    "f40e2e311fa380081ef850dd47161a7edea610a1d03ad93f992961ff169b231a",
+    "f6d4571b3c4259ac8dab4bc520b23a620d11359a6a0a5ac7fe9774d0d64d9f9e",
+    "f8efd88e46491bad04ec9b38df465e01877e9f0571fb7f68c4bc08e9e58f3873",
+    "faa7db6178863bead58e52f61e6cebd9a89e46d5d6e9bb48f13ce268d1c56118"
+  ],
+  "reproduction": "tests/test_vote_overlap.py::test_three_fitted_cpu_models_replay_over_five_authored_names",
+  "request": {
+    "lookback": 40,
+    "min_ic_observations": 5,
+    "model_budget": {
+      "max_model_weight_bps": 6000,
+      "min_active_models": 2,
+      "overlap": {
+        "max_mean_absolute_rank_bps": 6500,
+        "min_dates": 10
+      },
+      "require_stable_leaders": true
+    },
+    "now": "2026-03-23T20:00:00.000000123+00:00",
+    "run_ids": [
+      "25429459b25e598a9640d8af3796dea2d1946ed4e8a5a93eeed13e278924edb4",
+      "b94546a017a24df7c48fb59e6688762cc24cf884fdf34084eeac54c7f7c06ed0",
+      "d19cd21404b35b7edd97f0e6c77860e6acf52be9d984abcdc352a29f048843de"
+    ]
+  },
+  "scoring_state": "UNKNOWN",
+  "signal_as_of": "2026-03-14T20:00:00.000000123+00:00",
+  "signal_id": "b257016b46a2debdb8ec6670d2a3a97ef9731573dc45d12b9d7937f9274f90cf",
+  "trading_approved": false,
+  "usable_for_portfolio": false
+}

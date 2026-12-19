@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 from collections import defaultdict
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,7 @@ from gig.research.factor_screen import FACTOR_SCHEMA, FactorWindowUnavailable, s
 from gig.research.ic import information_ratio, newey_west_tstat
 from gig.research.model_pipeline import integer, sha256
 from gig.research.path_costs import cost_grid
+from gig.research.vote_deletion import deletion_review
 from gig.research.vote_overlap import overlap_policy, select_votes
 from gig.research.vote_quality import vote_rotation
 from gig.research.workflow import drift_report
@@ -348,7 +350,7 @@ def score_runs(runs, dataset, request):
         if trial_report is not None:
             report["multiple_testing"] = trial_report
         if "validation_dates" in budget:
-            prior_policy = {key: value for key, value in budget.items() if key not in {"validation_dates", "one_way_cost_bps", "omit_dates", "entry_capacity", "carry", "paired_blocks_bps", "max_vote_rotation_bps"}}
+            prior_policy = {key: value for key, value in budget.items() if key not in {"validation_dates", "one_way_cost_bps", "omit_dates", "entry_capacity", "carry", "paired_blocks_bps", "max_vote_rotation_bps", "require_stable_leaders"}}
 
             def freeze(stamp):
                 return score_runs(runs, dataset, {**request, "model_budget": prior_policy, "now": stamp})
@@ -375,6 +377,10 @@ def score_runs(runs, dataset, request):
     eligible = [values for values, w in zip(latest, weights, strict=True) if budget is None or w > 0]
     symbols = sorted(set.intersection(*[{r["instrument_id"] for r in values} for values in eligible])) if eligible else []
     rows = []
+    challenge = budget is not None and budget.get("require_stable_leaders") is True
+    active, ranks = [], []
+    if challenge:
+        report["deletion_review"] = deletion_review([], [], {})
     if any(weights) and len(symbols) >= 2:
         blended = {symbol: 0. for symbol in symbols}
         votes: dict[str, list[tuple[float, float]]] = defaultdict(list)
@@ -385,6 +391,13 @@ def score_runs(runs, dataset, request):
             scores = pd.Series({r["instrument_id"]: r["prediction"] for r in selected}).reindex(symbols)
             rank = scores.rank(method="average")
             centered = (rank - rank.mean()) / max(1., float(rank.max() - rank.min()))
+            if challenge:
+                # Average ranks are multiples of one half. Preserve exact
+                # ties even if float summation would separate two names.
+                denominator = max(2, int(2*(rank.max()-rank.min())))
+                active.append(diagnostic)
+                ranks.append({key: Fraction(int(2*rank[key])-(len(symbols)+1), denominator)
+                              for key in symbols})
             for symbol in symbols:
                 vote = float(centered[symbol])
                 blended[symbol] += weight * vote
@@ -398,6 +411,14 @@ def score_runs(runs, dataset, request):
             for row in rows:
                 symbol = row["instrument_id"]
                 row["weighted_rank_dispersion"] = sum(w * (v - blended[symbol])**2 for w, v in votes[symbol])**0.5
+        if challenge:
+            review = deletion_review(active, ranks, blended)
+            report["deletion_review"] = review
+            if review["state"] != "PASS":
+                rows = []
+                report.update(state="UNKNOWN", reason=review["reason"], effective_model_count=None)
+                for diagnostic in diagnostics:
+                    diagnostic["adaptive_weight"] = 0.
     elif report is not None and report["state"] == "AVAILABLE":
         report.update(state="UNKNOWN", reason="INSUFFICIENT_COMMON_INSTRUMENTS", effective_model_count=None)
     usable = bool(rows and max(r["prediction"] for r in rows) > min(r["prediction"] for r in rows))
@@ -495,11 +516,15 @@ class SignalWorkspace:
             "min_ic_observations": integer(fields.get("min_ic_observations", 5), 2, 200, "min_ic_observations")}
         if "model_budget" in fields:
             keys = {"min_active_models", "max_model_weight_bps"}
-            policy = _fields(fields["model_budget"], keys | {"multiple_testing", "overlap", "validation_dates", "one_way_cost_bps", "omit_dates", "entry_capacity", "carry", "paired_blocks_bps", "max_vote_rotation_bps"}, keys)
+            policy = _fields(fields["model_budget"], keys | {"multiple_testing", "overlap", "validation_dates", "one_way_cost_bps", "omit_dates", "entry_capacity", "carry", "paired_blocks_bps", "max_vote_rotation_bps", "require_stable_leaders"}, keys)
             request["model_budget"] = {
                 "min_active_models": integer(policy["min_active_models"], 2, 8, "min_active_models"),
                 "max_model_weight_bps": integer(policy["max_model_weight_bps"], 1250, 10000, "max_model_weight_bps"),
             }
+            if "require_stable_leaders" in policy:
+                if type(policy["require_stable_leaders"]) is not bool:
+                    raise ValueError("require_stable_leaders must be boolean")
+                request["model_budget"]["require_stable_leaders"] = policy["require_stable_leaders"]
             if "validation_dates" in policy:
                 request["model_budget"]["validation_dates"] = integer(policy["validation_dates"], 8, 32, "validation_dates")
             if "max_vote_rotation_bps" in policy:

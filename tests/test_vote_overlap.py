@@ -152,6 +152,12 @@ def test_three_fitted_cpu_models_replay_over_five_authored_names(tmp_path):
     assert (
         SignalWorkspace(root).replay({"signal_id": saved["signal_id"]}).to_dict()["data"] == saved
     )
+    removal = SignalWorkspace(root).run({**request, "model_budget": {
+        **request["model_budget"], "require_stable_leaders": True}}).to_dict()["data"]
+    omitted = removal["model_budget"]["deletion_review"]
+    assert {case["model"] for case in omitted["cases"]} == retained
+    assert SignalWorkspace(root).replay({"signal_id": removal["signal_id"]}).to_dict()["data"] == removal
+    assert removal["usable_for_portfolio"] == (omitted["state"] == "PASS")
     challenged = SignalWorkspace(root).run({**request, "model_budget": {
         "min_active_models": 2, "max_model_weight_bps": 6000, "validation_dates": 8}}).to_dict()["data"]
     held = challenged["model_budget"]["heldout"]
