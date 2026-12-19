@@ -606,6 +606,11 @@ def main():
                           and "FACTOR · market" in summary.inner_text() and "Inside saved limits" in summary.inner_text())
                     summary.screenshot(path=str(output / "cycle-commitments.png"))
                     summary.screenshot(path=str(output / "remaining-risk.png"))
+                    stress = bounds["sector_stress"]
+                    check("replay shows bounded sector reverse stress without trading approval",
+                          "Reverse stress · 5% NAV loss" in summary.inner_text() and "maximum loss" in summary.inner_text()
+                          and not stress["trading_approved"] and stress["cases"][-1]["move"] is not None)
+                    summary.screenshot(path=str(output / "sector-stress.png"))
                     check("no JavaScript exceptions", not errors, errors)
                     browser.close()
             except Exception as exc:
