@@ -305,6 +305,15 @@ def main():
                     page.locator("#analysis-summary").screenshot(path=str(output / "model-weight-budget.png"))
                     exact = action("signals-replay")
                     check("capped rank evidence replays identically", exact["data"] == budget)
+                    deletion = action("model-deletion", "research-signals")["data"]
+                    probe = deletion["model_budget"]["deletion_review"]
+                    check("vote removal challenge is explicit and never approves trading",
+                          deletion["request"]["model_budget"]["require_stable_leaders"]
+                          and not probe["trading_approved"] and not deletion["trading_approved"]
+                          and (len(probe["cases"]) == 2 if probe["state"] == "PASS" else not deletion["rows"])
+                          and "Single-model removal" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "model-removal.png"))
+                    check("vote removal evidence replays", action("signals-replay")["data"] == deletion)
                     trials = action("model-trials", "research-signals", change={"model_budget": {
                         **budget["request"]["model_budget"], "multiple_testing": {
                             "declared_trials": 8, "family_alpha_bps": 500}}})["data"]
