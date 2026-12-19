@@ -515,6 +515,10 @@ def replay(corpus: FinancialCorpus, record_id: str) -> dict[str, Any]:
     again: dict[str, Any] | None
     if operation == "statements":
         again = statements(corpus, saved["document_id"], _legacy=legacy)
+    elif operation == "guidance-history":
+        from gig.financial_intelligence.guidance import guidance_history
+
+        again = guidance_history(corpus, saved["document_id"], saved["as_of"], replay=True)
     elif operation == "guidance-change":
         from gig.financial_intelligence.guidance import guidance_changes
 
@@ -540,6 +544,12 @@ def replay(corpus: FinancialCorpus, record_id: str) -> dict[str, Any]:
         from gig.financial_intelligence.xbrl import instance
 
         again = instance(corpus, saved["document_id"])
+    elif operation == "xbrl-trailing-ratio":
+        from gig.financial_intelligence.xbrl import trailing_ratio
+
+        again = trailing_ratio(corpus, saved["instance_id"], saved["annual_id"], saved["prior_id"],
+                               saved["current_id"], saved["numerator"], saved["denominator"], saved["unit"],
+                               saved["as_of"])
     elif operation == "xbrl-trailing-flow":
         from gig.financial_intelligence.xbrl import trailing_flow
 

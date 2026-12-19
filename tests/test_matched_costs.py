@@ -89,11 +89,21 @@ def test_rebuild_from_two_committed_schedules_without_reissuing_or_rewriting(tmp
         del right["cost_sensitivity"]["carry"]
         with pytest.raises(ValueError, match="matching funding"):
             compare_paths(left, right)
+    comparison_input = dict(left_outcome_id=outcomes[0], right_outcome_id=outcomes[1], delayed_economics=True, timing_review=True)
+    with pytest.raises(ValueError, match="delay review"):
+        runner.compare_outcomes(comparison_input)
+    stress = runner.compare_outcomes({**comparison_input, "delay_review": True,
+        "exit_capacity": {"bars": 3, "participation_bps": 1000, "volume_retained_bps": 10000}}).to_dict()
+    assert "delayed_economics" not in report["data"]["comparison"]
+    saved = stress["data"]["comparison"]["delayed_economics"]
+    assert saved["state"] == "AVAILABLE" and saved["carry_modeled"] == bool(params)
+    assert len(saved["timing_review"]["scenarios"]) == 8
     replay = {"comparison_id": report["data"]["comparison_id"]}
     reopened = ResearchStrategyWorkspace(tmp_path)
     with (patch("gig.service.research_strategy.write_immutable", side_effect=AssertionError("unexpected write")),
           patch.object(reopened, "tick_schedule", side_effect=AssertionError("repeat dispatch"))):
         assert reopened.replay_comparison(replay).to_dict() == report
+        assert reopened.replay_comparison({"comparison_id": stress["data"]["comparison_id"]}).to_dict() == stress
     path = runner._path("schedule-outcomes/" + outcomes[0] + ".json")
     forged = loads(path.read_bytes())
     del forged["outcome_id"]

@@ -503,6 +503,27 @@ def main():
                           and "21 covered · 53 unpriced" in page.locator("#analysis-summary").inner_text())
                     page.locator("#analysis-summary").screenshot(path=str(output / "delay-shortfall.png"))
                     check("volume review replays", action("compare-outcomes-replay", "research-strategy")["data"] == stress)
+                    check("unpriced residuals cannot generate delayed net scores",
+                          stress["comparison"]["delayed_economics"]["scenarios"] == [])
+                    later = action("exit-capacity", "research-strategy", change={
+                        "exit_capacity": {"bars": 3, "volume_retained_bps": 10000, "participation_bps": 500}})["data"]
+                    repriced = later["comparison"]["delayed_economics"]
+                    check("covered books pay delayed carry and turnover without claiming executions",
+                          repriced["state"] == "AVAILABLE" and repriced["carry_modeled"]
+                          and all(book["extra_carry_usd"] > 0 for book in repriced["books"])
+                          and not repriced["execution_observed"] and "After delayed exits" in
+                          page.locator("#analysis-summary").inner_text())
+                    check("independent exit timing stresses include both fee endpoints and preserve flat",
+                          stress["comparison"]["delayed_economics"]["timing_review"]["weights"] is None
+                          and len(repriced["timing_review"]["scenarios"]) == 8
+                          and repriced["timing_review"]["weights"]["FLAT"] > 0
+                          and repriced["timing_review"]["joint_capacity"] == "UNKNOWN"
+                          and not repriced["timing_review"]["executable"]
+                          and "Timing sensitivity" in page.locator("#analysis-summary").inner_text())
+                    page.locator("#analysis-summary").screenshot(path=str(output / "timing-sensitivity.png"))
+                    page.locator("#analysis-summary").screenshot(path=str(output / "delayed-economics.png"))
+                    check("delayed economics replays after inspection",
+                          action("compare-outcomes-replay", "research-strategy")["data"] == later)
                     # A factor-only screen cannot meet a fitted-model IC requirement.
                     gated = action("research-schedule", "research-strategy", change={
                         "now": decision, "min_ic_ir": 0., "max_ticks": 1})["data"]

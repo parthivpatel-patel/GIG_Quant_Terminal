@@ -209,6 +209,19 @@ class FinancialCorpus:
                 "classification": descriptor["classification"], "known_at": descriptor["known_at"]})
         return {"metadata": {**descriptor, "document_id": document_id}, "passages": passages}
 
+    def revisions_through(self, document_id, at, *, replay=False):
+        """Include the whole logical history through a checked acquisition boundary."""
+        self.document(document_id)
+        with closing(self._connect()) as db:
+            rows = _checked_index(db)
+        target = next(((source, known) for key, source, known in rows if key == document_id), None)
+        if target is None or target[1] > at.value:
+            raise ValueError("requested version unavailable at cutoff")
+        visible = [identity for identity, source, known in rows if source == target[0] and known <= at.value]
+        if not replay and visible[-1] != document_id:
+            raise ValueError("history requires the current revision at cutoff")
+        return visible[:visible.index(document_id)+1]
+
     def _visible_ids(self, at):
         if not self.path.exists():
             return []
