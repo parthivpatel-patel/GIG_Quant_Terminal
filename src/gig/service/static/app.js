@@ -135,6 +135,7 @@
   workspaceActions["workspace-model-holdout"] = "research-signals";
   workspaceActions["workspace-model-overlap"] = "research-signals";
   workspaceActions["workspace-model-trials"] = "research-signals";
+  workspaceActions["workspace-model-deletion"] = "research-signals";
   workspaceActions["workspace-model-budget"] = "research-signals";
   const nominatedRuns = new Map();
   const workflowReferences = { prior_outcome_id: null, matched_id: null, earlier_path_id: null, latest_path_id: null, xbrl_base_record_id: null, xbrl_latest_record_id: null, financial_investigation_id: null, calculator_covariance_id: null, calculator_record_id: null, financial_snapshot_id: null, financial_passage_id: null, financial_verification_id: null, financial_document_id: null, financial_base_document_id: null, financial_record_id: null, financial_watch_id: null, equity_snapshot_id: null, lifecycle_action_hash: null, statement_hash: null, statement_report_id: null, observed_snapshot_id: null, observed_report_id: null, observed_evaluation_id: null, funded_snapshot_id: null, funded_risk_id: null, economic_report_id: null, microstructure_snapshot_id: null, route_report_id: null, microstructure_report_id: null, checkpoint_id: null, overlay_id: null, dataset_id: null, run_id: null, allocation_id: null, pair_run_id: null, options_snapshot_id: null, options_run_id: null, signal_id: null, screen_id: null, findings_id: null, monitor_id: null, enrichment_id: null, scan_id: null, structures_id: null, link_id: null, strategy_id: null, size_id: null, cost_id: null, rebalance_id: null, exposure_id: null, factor_rebalance_id: null, attribution_id: null, cycle_id: null, schedule_id: null, tick_id: null, prepared_client_ids: [] };
@@ -1020,6 +1021,8 @@
   examples["workspace-pairs-replay"] = { run_id: "0".repeat(64) };
   examples["workspace-model-budget"] = { run_ids: [], now: pipelineStamp(79), lookback: 20, min_ic_observations: 5,
     model_budget: { max_model_weight_bps: 6000, min_active_models: 2 } };
+  examples["workspace-model-deletion"] = { ...examples["workspace-model-budget"],
+    model_budget: { ...examples["workspace-model-budget"].model_budget, require_stable_leaders: true } };
   examples["workspace-model-holdout"] = { ...examples["workspace-model-budget"], lookback: 40,
     model_budget: { ...examples["workspace-model-budget"].model_budget, validation_dates: 8, omit_dates: 2, paired_blocks_bps: 9000, max_vote_rotation_bps: 1000,
       carry: {annual_long_funding_bps: 500, annual_short_borrow_bps: 1500},
@@ -1265,7 +1268,7 @@
     if (kind === "workspace-pairs-replay" && workflowReferences.pair_run_id) example.run_id = workflowReferences.pair_run_id;
     if (kind === "workspace-options-replay" && workflowReferences.options_run_id) example.run_id = workflowReferences.options_run_id;
     if (kind === "workspace-ensemble-schedule") example.request.run_ids = [...nominatedRuns.values()];
-    if (["workspace-model-budget", "workspace-model-holdout", "workspace-model-trials", "workspace-model-overlap"].includes(kind)) example.run_ids = [...nominatedRuns.values()];
+    if (["workspace-model-budget", "workspace-model-deletion", "workspace-model-holdout", "workspace-model-trials", "workspace-model-overlap"].includes(kind)) example.run_ids = [...nominatedRuns.values()];
     if (kind === "workspace-research-signals" && workflowReferences.run_id) example.run_ids = [workflowReferences.run_id];
     if (kind === "workspace-signals-replay" && workflowReferences.signal_id) example.signal_id = workflowReferences.signal_id;
     if (kind === "workspace-allocate-signals" && workflowReferences.signal_id) example.signal_id = workflowReferences.signal_id;
@@ -1477,6 +1480,7 @@
       "workspace-watch-replay": "Reload a saved research watch pass by identity. Replay does not approve trading.",
       "workspace-ensemble-schedule": "Pin nominated saved model runs and their shared panel. Set min_qualified_weight_bps from 1 to 10000. Each qualifying model must pass all selected IC ratio and half-life limits. Missing evidence stops preparation. One explicit offline tick is required. The default requests no fills.",
       "workspace-model-holdout": "Freeze prior estimator weights. Compare 8–32 held-out dates against equal votes, leaving one date for target maturity. The optional one_way_cost_bps grid charges entry and exit. Each scenario must beat equal votes and staying flat. Missing or inferior evidence blocks the current research vote.",
+      "workspace-model-deletion": "Remove each active model vote in turn. Keep names and remaining relative weights fixed. A tied or changed highest or lowest name withholds the entire research score.",
       "workspace-model-overlap": "Require dissimilar ranks across shared earlier dates. At least three names per date are needed. Missing evidence blocks that pairing. A limit of 8000 means a mean absolute rank correlation of 0.80.",
       "workspace-model-trials": "Enter the full trial count, including discarded candidates. This approximate two-sided Newey–West IC test requires at least 20 dates with three or more names. It does not control repeated monitoring.",
       "workspace-model-budget": "Nominate one saved forecasting or ranking run per estimator from a common dataset. A positive prior rank IC and the requested evidence gates determine eligibility. Rank dispersion measures disagreement. Trading approval stays disabled.",
@@ -2064,6 +2068,18 @@
               ["Cash floor · full modeled cost", usd.format(bounds.cash_floor_usd) + " vs " +
                 usd.format(bounds.min_cash_usd) + " minimum · " + usd.format(bounds.full_cost_reserve_usd) + " costs"],
               ["Scenario assumptions", "Independent fills at original marks. No pending sale proceeds. Includes possible late fills on sent cancellations."]);
+            const stress = bounds.sector_stress;
+            if (isObject(stress)) {
+              entries.push(["Reverse stress · 5% NAV loss", stress.costs_alone ? "Full modeled costs alone reach the loss threshold" :
+                "After independent fills and full modeled costs. Uniform moves within each sector, up or down by at most 100%. Scenario only."]);
+              for (const item of stress.cases) {
+                const moves = item.witness.map(w => w.sector + " " + w.shock +
+                  (w.fill_remaining.length ? " · fill " + w.fill_remaining.join(", ") : " · no further fills"));
+                entries.push(["Up to " + item.max_sectors + (item.max_sectors === 1 ? " sector" : " sectors"),
+                  (item.move == null ? "Unreachable within bounds" : pct.format(item.move) + " move") +
+                  " · maximum loss " + pct.format(item.max_loss_nav) + (moves.length ? " · " + moves.join(" / ") : "")]);
+              }
+            }
             for (const band of bounds.rows) {
               const range = band.min_nav == null ? "peak " + pct.format(band.peak_abs_nav) :
                 pct.format(band.min_nav) + " to " + pct.format(band.max_nav);
@@ -2114,6 +2130,15 @@
       entries.push(["Model budget", data.model_budget.state], ["Eligible estimators", data.model_budget.eligible_model_names.join(", ") || "None"],
         ["Effective model count", data.model_budget.effective_model_count ?? "Unknown"],
         ["Maximum weight per estimator", data.request.model_budget.max_model_weight_bps / 100 + "%"]);
+      const removal = data.model_budget.deletion_review;
+      if (removal) {
+        const names = leaders => leaders ? leaders.highest + " / " + leaders.lowest : "No unique pair";
+        entries.push(["Single-model removal", removal.state], ["Highest / lowest", names(removal.baseline)]);
+        for (const row of removal.cases) entries.push(["Omit " + row.model,
+          names(row.leaders) + " · " + (row.preserved ? "Stable" : "Changed or tied") +
+          " · max score shift " + row.max_score_shift.toFixed(5)]);
+        entries.push(["Sensitivity limits", removal.scope]);
+      }
       const held = data.model_budget.heldout;
       if (held) {
         const number = x => x == null ? "Unknown" : Number(x).toFixed(4);

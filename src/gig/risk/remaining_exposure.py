@@ -72,8 +72,48 @@ def remaining_exposure(plan, orders, cash_after):
     costs = Fraction(plan["metrics"]["modeled_transaction_cost"])
     floor = cash - reserve - costs
     minimum = Fraction(policy["min_cash"])
-    return {"method": "FIXED_MARK_REMAINING_FILLS_V1", "rows": rows, "trading_approved": False,
+    return {"sector_stress": sector_stress(current, changes, metadata, nav, costs),
+            "method": "FIXED_MARK_REMAINING_FILLS_V1", "rows": rows, "trading_approved": False,
             "within_limits": floor >= minimum and all(row["within_limit"] for row in rows),
             "remaining_buys_usd": float(reserve), "late_fill_allowance_usd": float(contingent),
             "full_cost_reserve_usd": float(costs), "cash_floor_usd": float(floor),
             "min_cash_usd": float(minimum), "cash_headroom_fraction_usd": str(floor-minimum)}
+
+
+def sector_stress(current, changes, metadata, nav, costs):
+    """Invert a fixed 5% loss under sector-wide moves bounded by +/-100%.
+
+    Fill endpoints attain both signed extrema within each sector. Sectors
+    partition the names, so these worst cases are jointly attainable.
+    """
+    if nav <= 0 or costs < 0 or current.keys() != changes.keys():
+        raise ValueError("invalid reverse stress inputs")
+    groups = {}
+    for key in sorted(current):
+        groups.setdefault(metadata[key]["sector"], []).append(key)
+    rows = []
+    for sector, names in sorted(groups.items()):
+        initial = sum(current[key] for key in names)
+        low, high = signed_bounds(initial, (changes[key] for key in names))
+        extreme = low if abs(low) > abs(high) else high
+        if extreme:
+            rows.append({"sector": sector, "net_usd_fraction": str(extreme),
+                         "shock": "DOWN" if extreme > 0 else "UP",
+                         "fill_remaining": [key for key in names if changes[key]*extreme > 0]})
+    rows.sort(key=lambda row: -abs(Fraction(row["net_usd_fraction"])))
+    remaining = max(Fraction(), Fraction(nav)/20-costs)
+    cases = []
+    for count in sorted({min(n, len(groups)) for n in (1, 2, len(groups))}):
+        chosen = rows[:count]
+        exposure = sum((abs(Fraction(r["net_usd_fraction"])) for r in chosen), Fraction())
+        required = remaining/exposure if exposure else None
+        if not remaining:
+            required = Fraction()
+        reachable = required is not None and required <= 1
+        cases.append({"max_sectors": count, "state": "REACHABLE" if reachable else "OUTSIDE_SHOCK_BOX",
+                      "move": float(required) if reachable else None,
+                      "move_fraction": str(required) if reachable else None,
+                      "max_loss_nav": float((costs+exposure)/nav),
+                      "witness": chosen if reachable and remaining else []})
+    return {"method": "SECTOR_REVERSE_LOSS_V1", "target_nav": .05, "cases": cases,
+            "costs_alone": remaining == 0, "trading_approved": False}
