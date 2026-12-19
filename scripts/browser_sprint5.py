@@ -609,7 +609,9 @@ def main():
                     stress = bounds["sector_stress"]
                     check("replay shows bounded sector reverse stress without trading approval",
                           "Reverse stress · 5% NAV loss" in summary.inner_text() and "maximum loss" in summary.inner_text()
-                          and not stress["trading_approved"] and stress["cases"][-1]["move"] is not None)
+                          and not stress["trading_approved"] and stress["cases"][-1]["move"] is not None
+                          and [case["max_sectors"] for case in stress["cases"]] == [1]
+                          and "Up to 2 sectors" not in summary.inner_text())
                     summary.screenshot(path=str(output / "sector-stress.png"))
                     check("no JavaScript exceptions", not errors, errors)
                     browser.close()
