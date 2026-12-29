@@ -6,23 +6,13 @@
   const $ = (id) => document.getElementById(id);
   const root = $("alpha-desk");
   if (!root) return;
-  const ENDPOINT = "/api/v1/workspace/alpha-team";
   const WATCHED = ["TRACKING", "CONFIRMED", "PROMOTED", "SUPERSEDED"];
   const BLOCKING = { STOPPED_AT_LOSS_LIMIT: "Its latest simulation hit the loss limit.", COSTS_TOOK_THE_PROFIT: "Its latest simulation lost the profit to costs." };
   const DECISIONS = { approve: "Approve tracking", reject: "Reject", promote: "Promote signal", rollback: "Roll back" };
   const WORK = { review: "Review later results", simulate: "Simulate trading", book: "Size current book", replay: "Replay and verify" };
-  const state = { rows: [], current: [], waiting: 0, chosen: null, detail: null, busy: "", message: "", failed: false, confirming: null, loaded: false };
+  const state = { rows: [], current: [], waiting: 0, chosen: null, detail: null, busy: "", message: "", failed: false, confirming: null, loaded: false, stored: { bars: [], universes: [] } };
 
-  const el = (tag, className, text) => {
-    const node = document.createElement(tag);
-    if (className) node.className = className;
-    if (text !== undefined && text !== null) node.textContent = String(text);
-    return node;
-  };
-  const words = (value) => typeof value === "string" ? value.replace(/_/g, " ").toLowerCase().replace(/^./, (letter) => letter.toUpperCase()) : "—";
-  const day = (value) => typeof value === "string" ? value.slice(0, 10) : "—";
-  const number = (value, digits = 0) => typeof value === "number" && Number.isFinite(value) ? value.toLocaleString("en-US", { maximumFractionDigits: digits }) : "—";
-  const percent = (value) => typeof value === "number" && Number.isFinite(value) ? `${(value * 100).toFixed(2)}%` : "—";
+  const { el, words, day, number, percent, stateClass, sourceKey, sourceLabel, select, input, field } = window.GigDesk;
   const button = (label, action, className = "button secondary") => {
     const node = el("button", className, label);
     node.type = "button"; node.disabled = Boolean(state.busy);
@@ -31,12 +21,7 @@
   };
   const visible = () => location.hash.slice(1) === "signals";
 
-  async function call(body) {
-    const response = await fetch(ENDPOINT, { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: JSON.stringify(body), cache: "no-store" });
-    const result = await response.json();
-    if (!response.ok || result.state !== "AVAILABLE" || !result.data) throw new Error(result?.state === "UNAVAILABLE" ? "No stored bars or saved study match this request." : "The request was refused. Check the inputs and the study's state.");
-    return result.data;
-  }
+  const call = (body) => window.GigDesk.call("alpha-team", body, "No stored bars or saved study match this request.", "The request was refused. Check the inputs and the study's state.");
   async function work(label, task) {
     if (state.busy) return;
     state.busy = label; state.message = `${label}…`; state.failed = false; render();
@@ -50,7 +35,7 @@
   }
   const row = () => state.rows.find((item) => item.study_id === state.chosen);
 
-  const load = () => work("Loading studies", refresh);
+  const load = () => work("Loading studies", async () => { await refresh(); state.stored = await window.GigDesk.catalog(); });
   const choose = (identity) => work("Opening study", async () => {
     state.chosen = identity; state.confirming = null; state.detail = null;
     state.detail = await call({ operation: "show", study_id: identity });
@@ -93,7 +78,7 @@
       const open = button(item.universe, () => choose(item.study_id), "desk-open");
       open.setAttribute("aria-pressed", String(item.study_id === state.chosen)); open.setAttribute("aria-label", `Open ${item.universe}, data to ${day(item.data_ends)}, ${words(item.state)}`);
       first.append(open, el("p", "desk-factors", item.factors || words(item.verdict)));
-      const status = el("td"); status.append(el("span", `desk-state desk-${item.state.toLowerCase().replace(/_/g, "-")}`, words(item.state)));
+      const status = el("td"); status.append(el("span", `desk-state ${stateClass(item.state)}`, words(item.state)));
       entry.append(first, status, el("td", null, day(item.data_ends)), el("td", null, day(item.reviewed_through)),
         el("td", "number", item.simulated ? `${number(item.simulated_profit)}${item.simulated === "RUNNING" ? "" : ` · ${words(item.simulated)}`}` : "—"));
       body.append(entry);
@@ -147,38 +132,54 @@
     else { box.append(el("p", "desk-note", state.rows.length ? "Open a study to see what each role found and what you can do next." : "Studies appear here once the team has run.")); return box; }
     if (!data) return box;
     const rows = facts(data);
-    if (rows.length) { const list = el("dl", "desk-facts"); rows.forEach(([label, value]) => { const cell = el("div"); cell.append(el("dt", null, label), el("dd", null, value)); list.append(cell); }); box.append(list); }
+    if (rows.length) box.append(window.GigDesk.facts(rows));
     if (Array.isArray(data.findings)) {
       const list = el("ol", "desk-findings");
-      data.findings.forEach((item) => { const entry = el("li"); entry.append(el("strong", null, item.role), el("span", `desk-verdict desk-${item.state.toLowerCase().replace(/_/g, "-")}`, words(item.state)), el("p", null, item.summary)); list.append(entry); });
+      data.findings.forEach((item) => { const entry = el("li"); entry.append(el("strong", null, item.role), el("span", `desk-verdict ${stateClass(item.state)}`, words(item.state)), el("p", null, item.summary)); list.append(entry); });
       box.append(list);
     }
     if (window.GigFigures) { const figures = el("div", "desk-figures"); const { findings, ...rest } = data; figures.append(...window.GigFigures.draw(data.operation, rest, {}, null)); box.append(figures); }
     return box;
   }
 
-  const draft = { source: "", classification: "SYNTHETIC", currency: "USD", universe_id: "", start: "", end: "", adjustment: "RAW", cost_bps: "5", open: false };
+  const draft = { stored: "", universe_id: "", start: "", end: "", adjustment: "RAW", cost_bps: "5", open: false };
+  const chosenSource = () => state.stored.bars.find((item) => sourceKey(item) === draft.stored);
+  const sharesNames = (universe, source) => source && universe.members.filter((name) => source.names.some((item) => item.instrument_id === name)).length > 1;
+  function settle() {
+    const usable = state.stored.bars.filter((item) => item.readable);
+    if (!usable.some((item) => sourceKey(item) === draft.stored)) { draft.stored = usable.length ? sourceKey(usable[0]) : ""; draft.start = draft.end = ""; }
+    const source = chosenSource(), fitting = state.stored.universes.filter((item) => sharesNames(item, source));
+    if (!fitting.some((item) => item.universe_id === draft.universe_id)) draft.universe_id = fitting.length ? fitting[0].universe_id : "";
+    if (source && !draft.start) { draft.start = day(source.first); draft.end = day(source.last); }
+    return { usable, source, fitting };
+  }
   function composer() {
-    const box = el("details", "desk-new"); box.open = draft.open; box.addEventListener("toggle", () => { draft.open = box.open; });
+    const box = el("details", "desk-new"), { usable, source, fitting } = settle(); box.open = draft.open; box.addEventListener("toggle", () => { draft.open = box.open; });
+    box.append(el("summary", null, "Start a study"));
+    if (!source || !fitting.length) {
+      box.append(el("p", "desk-note", !state.loaded ? "Reading the local archive." : !source ? "No bars are stored yet. Admit bars and a universe in the workbench, then refresh." : "No stored universe shares two names with the stored bars. Admit a universe in the workbench, then refresh."));
+      return box;
+    }
     const form = el("form", "desk-form");
-    const add = (key, label, control) => { control.id = `desk-${key}`; control.required = true; control.value = draft[key]; control.addEventListener("input", () => { draft[key] = control.value; }); const text = el("label", null, label); text.htmlFor = control.id; const cell = el("div"); cell.append(text, control); form.append(cell); };
-    const input = (type) => { const node = el("input"); node.type = type; return node; };
-    const select = (values) => { const node = el("select"); values.forEach((value) => { const option = el("option", null, words(value)); option.value = value; node.append(option); }); return node; };
-    add("source", "Bar source", input("text")); add("universe_id", "Universe", input("text")); add("classification", "Data class", select(["SYNTHETIC", "HISTORICAL", "SNAPSHOT", "DELAYED", "REAL_TIME"]));
-    add("start", "First date", input("date")); add("end", "Last date", input("date")); add("adjustment", "Price adjustment", select(["RAW", "SPLIT_ADJUSTED", "TOTAL_RETURN_ADJUSTED"]));
-    add("currency", "Currency", input("text")); const cost = input("number"); cost.min = "0"; cost.max = "500"; cost.step = "any"; add("cost_bps", "Cost per trade, basis points", cost);
+    const add = (key, label, control) => { control.required = true; const cell = field(`desk-${key}`, label, control); control.value = draft[key]; control.addEventListener("input", () => { draft[key] = control.value; }); form.append(cell); return control; };
+    add("stored", "Stored bars", select(usable.map((item) => [sourceKey(item), sourceLabel(item)]))).addEventListener("change", () => { draft.start = draft.end = ""; render(); });
+    add("universe_id", "Universe", select(fitting.map((item) => [item.universe_id, `${item.universe_id} · ${item.members.length} names, known from ${day(item.known_from)}`])));
+    const dates = { min: day(source.first), max: day(source.last) };
+    add("start", "First date", input("date", dates)); add("end", "Last date", input("date", dates));
+    add("adjustment", "Price adjustment", select(["RAW", "SPLIT_ADJUSTED", "TOTAL_RETURN_ADJUSTED"].map((value) => [value, words(value)])));
+    add("cost_bps", "Cost per trade, basis points", input("number", { min: 0, max: 500, step: "any" }));
     const submit = el("button", "button primary", "Run the research team"); submit.type = "submit"; submit.id = "desk-run"; submit.disabled = Boolean(state.busy);
     form.append(submit, el("p", "desk-note", "Names come from the universe known on the first date. Studying the same later dates again needs stronger evidence."));
     form.addEventListener("submit", (event) => {
       event.preventDefault();
-      const end = `${draft.end}T23:59:59+00:00`, request = { source: draft.source.trim(), classification: draft.classification, currency: draft.currency.trim(), universe_id: draft.universe_id.trim(), start: `${draft.start}T00:00:00+00:00`, end, as_of: end, adjustment: draft.adjustment };
+      const end = `${draft.end}T23:59:59+00:00`, request = { source: source.source, classification: source.classification, currency: source.currency, universe_id: draft.universe_id, start: `${draft.start}T00:00:00+00:00`, end, as_of: end, adjustment: draft.adjustment };
       work("Running the research team", async () => {
         const found = await call({ operation: "study", request, settings: { cost_bps: Number(draft.cost_bps) } });
         await refresh(); state.chosen = found.study_id; state.detail = found; state.confirming = null; draft.open = false;
         return found.already_saved ? "This study was already saved." : `Study saved: ${words(found.verdict).toLowerCase()}.`;
       });
     });
-    box.append(el("summary", null, "Start a study"), form);
+    box.append(form);
     return box;
   }
 
