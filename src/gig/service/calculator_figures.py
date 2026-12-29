@@ -137,7 +137,7 @@ _FIGURES: dict[str, dict[str, Any]] = {
 _BOOK = _figure("bar", "Research weight by name", "instrument", (("weight", "Weight"),), rows="positions", y_label="Weight", percent=True)
 # Results of the alpha research team, keyed by the operation they carry.
 WORKFLOW_FIGURES: dict[str, dict[str, Any]] = {
-    "alpha-team-study": _BOOK, "alpha-team-replay": _BOOK, "alpha-team-book": _BOOK,
+    "alpha-team-study": _BOOK, "alpha-team-show": _BOOK, "alpha-team-replay": _BOOK, "alpha-team-book": _BOOK,
     "alpha-team-review": _figure("line", "Value of one unit in the tracked book after costs", None, (("net_wealth", "Value"),), rows="path",
                                  x_label="Dates since the decision", y_label="Value"),
     "alpha-team-simulate": _figure("line", "Simulated account value", None, (("value", "After costs"), ("without_costs", "Free and instant trading")),

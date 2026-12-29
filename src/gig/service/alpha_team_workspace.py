@@ -136,7 +136,7 @@ class AlphaTeamWorkspace:
         self.directory, self.ledger = directory, AlphaTeamLedger(directory)
 
     def run(self, payload: dict[str, Any]) -> Contract:
-        operations = {"study": self._study, "list": self._list, "review": self._review, "review-all": self._review_all, "book": self._book, "simulate": self._simulate,
+        operations = {"study": self._study, "list": self._list, "review": self._review, "review-all": self._review_all, "book": self._book, "simulate": self._simulate, "show": self._show,
                       "replay": self._replay, **dict.fromkeys(("approve", "reject", "promote", "rollback"), self._decide)}
         operation = payload.get("operation") if isinstance(payload, dict) else None
         if not isinstance(operation, str) or operation not in operations:
@@ -191,6 +191,11 @@ class AlphaTeamWorkspace:
         saved = self.ledger.append({"event": "study", "request": panel["request"], "instruments": panel["instruments"], "panel_sha256": identity,
                                     "result": result}, after=events[-1]["event_id"] if events else "", panel=panel)
         return self._shown(standing([*events, saved])[saved["event_id"]])
+
+    def _show(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """The saved study as it stands. Nothing is recomputed."""
+        fields = _fields(payload, {"operation", "study_id"}, {"operation", "study_id"})
+        return self._shown(self._open(fields["study_id"])[2])
 
     def _list(self, payload: dict[str, Any]) -> dict[str, Any]:
         _fields(payload, {"operation"}, {"operation"})

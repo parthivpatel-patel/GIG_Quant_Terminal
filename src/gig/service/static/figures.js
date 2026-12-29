@@ -69,6 +69,7 @@
     "variance-carry": {"shape": "line", "title": "Quoted and later realized volatility", "x": "period", "y": [["implied", "Quoted"], ["realized", "Realized"], ["forecast", "Forecast"]], "x_label": "Period", "y_label": "Volatility", "rows": "path", "percent": true},
     "smile-outliers": {"shape": "line", "title": "Quotes and the smile fitted without them", "x": "log_moneyness", "y": [["bid", "Bid"], ["ask", "Ask"], ["fitted", "Fitted"]], "x_label": "Log forward moneyness", "y_label": "Volatility", "rows": "smile", "percent": true},
     "alpha-team-study": {"shape": "bar", "title": "Research weight by name", "x": "instrument", "y": [["weight", "Weight"]], "y_label": "Weight", "rows": "positions", "percent": true},
+    "alpha-team-show": {"shape": "bar", "title": "Research weight by name", "x": "instrument", "y": [["weight", "Weight"]], "y_label": "Weight", "rows": "positions", "percent": true},
     "alpha-team-replay": {"shape": "bar", "title": "Research weight by name", "x": "instrument", "y": [["weight", "Weight"]], "y_label": "Weight", "rows": "positions", "percent": true},
     "alpha-team-book": {"shape": "bar", "title": "Research weight by name", "x": "instrument", "y": [["weight", "Weight"]], "y_label": "Weight", "rows": "positions", "percent": true},
     "alpha-team-review": {"shape": "line", "title": "Value of one unit in the tracked book after costs", "y": [["net_wealth", "Value"]], "x_label": "Dates since the decision", "y_label": "Value", "rows": "path"},
