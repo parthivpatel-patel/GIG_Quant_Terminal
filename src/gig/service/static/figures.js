@@ -75,6 +75,7 @@
     "pairs-desk-value": {"shape": "line", "title": "Value of one unit after costs", "y": [["value", "After costs"]], "x_label": "Later date", "y_label": "Value", "rows": "path"},
     "pairs-desk-z": {"shape": "line", "title": "Average spread deviation", "y": [["z", "Deviation"]], "x_label": "Later date", "y_label": "Deviations", "rows": "path"},
     "models-desk-path": {"shape": "line", "title": "Later-date score and the return that followed", "y": [["prediction", "Score"], ["target", "Later return"]], "x_label": "Later date", "y_label": "Return", "rows": "path"},
+    "markets-desk-close": {"shape": "line", "title": "Stored close", "y": [["close", "Close"]], "x_label": "Day", "y_label": "Close", "rows": "path"},
     "fund-unit-price": {"shape": "line", "title": "Value of one unit", "y": [["unit_price", "Unit value"]], "x_label": "Priced day", "y_label": "Unit value", "rows": "path"},
     "fund-profit": {"shape": "bar", "title": "Profit by source", "x": "source", "y": [["profit", "Profit"]], "y_label": "Profit", "rows": "profit_by_source"},
     "options-desk-price": {"shape": "line", "title": "Profit by underlying price", "x": "price", "y": [["today", "Today"], ["halfway", "Halfway to the first expiry"], ["first_expiry", "At the first expiry"]], "x_label": "Underlying price", "y_label": "Profit", "rows": "path"},
