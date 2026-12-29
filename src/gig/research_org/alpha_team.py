@@ -114,6 +114,50 @@ def combined_signal(recipes: list[dict[str, Any]], returns: np.ndarray, volumes:
     return recipe_signals(recipes, returns, volumes, windows).mean(axis=0)
 
 
+def size_book(survivors: list[dict[str, Any]], skill: float, panel: dict[str, Any], settings: dict[str, Any],
+              findings: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], str, str]:
+    """Portfolio, risk and execution roles for the latest date. Returns positions, or none with the reason."""
+    returns, volumes, names = np.array(panel["returns"]), np.array(panel["volumes"]), panel["instruments"]
+    ahead = settings["horizon"]
+    signal = combined_signal([row["recipe"] for row in survivors], returns, volumes, settings["windows"])[-1]
+    spread = float(signal.std())
+    if spread <= 0:
+        return [], "NO_POSITION", "The surviving factors give every name the same score today."
+    recent = returns[-250:]
+    covariance = ahead*np.array(ledoit_wolf(recent)["covariance"])
+    alpha = skill*np.sqrt(np.diag(covariance))*(signal-signal.mean())/spread
+    built = market_neutral(alpha.tolist(), covariance.tolist(), linear_costs=[settings["cost_bps"]/1e4]*len(names), max_gross=settings["max_gross"],
+                           max_name=settings["max_name"], risk_aversion=settings["risk_aversion"])
+    weights = np.array(built["weights"])
+    findings.append(_finding("Portfolio researcher", "PASSED" if np.any(weights) else "STOPPED",
+                             f"{built['longs']} longs and {built['shorts']} shorts, dollar neutral." if np.any(weights) else "Costs exceed the expected return of every trade.",
+                             gross=built["gross"], net=built["net"], expected_return=built["expected_return"], expected_cost=built["expected_cost"]))
+    if not np.any(weights):
+        return [], "NOT_WORTH_ITS_COSTS", "The best book after costs is empty."
+
+    past = np.sort(returns @ weights)
+    shortfall = max(0., -float(past[:max(1, math.ceil(.025*len(past)))].mean()))
+    scale = min(1., settings["shortfall_limit"]/shortfall) if shortfall > 0 else 1.
+    weights = weights*scale
+    findings.append(_finding("Risk officer", "PASSED" if scale == 1 else "REDUCED",
+                             "Daily expected shortfall is inside the limit." if scale == 1 else f"The book was cut to {scale:.0%} to meet the shortfall limit.",
+                             daily_shortfall=shortfall*scale, limit=settings["shortfall_limit"], worst_day=float(past[0])*scale, scale=scale))
+    volume = np.array(panel["average_dollar_volume"])
+    allowed = settings["max_participation"]*volume
+    with np.errstate(divide="ignore"):
+        capacity = float(np.min(np.where(weights != 0, allowed/np.maximum(np.abs(weights), 1e-300), np.inf)))
+    notional = min(settings["notional"], capacity)
+    if notional <= 0:
+        findings.append(_finding("Execution researcher", "STOPPED", "A name in the book has no traded volume.", capacity=capacity))
+        return [], "NOT_TRADABLE", "The book needs a name with no recent volume."
+    findings.append(_finding("Execution researcher", "PASSED" if notional == settings["notional"] else "REDUCED",
+                             f"One day's trading supports {capacity:,.0f} at the participation limit.", capacity=capacity, notional=notional,
+                             requested=settings["notional"]))
+    positions = [{"instrument": name, "score": float(s), "weight": float(w), "notional": float(w*notional), "share_of_daily_volume":
+                          float(abs(w)*notional/v) if v > 0 else None} for name, s, w, v in zip(names, signal, weights, volume, strict=True)]
+    return positions, "PROPOSED", "Ready for a person to approve tracking. Nothing is traded."
+
+
 def study(panel: dict[str, Any], settings: dict[str, Any], *, earlier_studies: int, refuted: list[str]) -> dict[str, Any]:
     """Run the roles in order. A role that finds nothing usable ends the study."""
     returns, volumes = np.array(panel["returns"]), np.array(panel["volumes"])
@@ -153,47 +197,16 @@ def study(panel: dict[str, Any], settings: dict[str, Any], *, earlier_studies: i
         return finish("SKEPTIC_REJECTED", "Every factor failed at least one challenge.")
     body["survivors"] = [{k: row[k] for k in ("factor", "direction", "holdout_ic", "holdout_adjusted_p", "recipe")} for row in survivors]
 
-    ahead = settings["horizon"]
-    signal = combined_signal([row["recipe"] for row in survivors], returns, volumes, settings["windows"])[-1]
-    spread = float(signal.std())
-    if spread <= 0:
-        return finish("NO_POSITION", "The surviving factors give every name the same score today.")
     # Half the later correlation is kept, because the best of several factors is flattered by selection.
-    skill = .5*float(np.mean([row["holdout_ic"] for row in survivors]))
-    recent = returns[-250:]
-    covariance = ahead*np.array(ledoit_wolf(recent)["covariance"])
-    alpha = skill*np.sqrt(np.diag(covariance))*(signal-signal.mean())/spread
-    built = market_neutral(alpha.tolist(), covariance.tolist(), linear_costs=[settings["cost_bps"]/1e4]*len(names), max_gross=settings["max_gross"],
-                           max_name=settings["max_name"], risk_aversion=settings["risk_aversion"])
-    weights = np.array(built["weights"])
-    findings.append(_finding("Portfolio researcher", "PASSED" if np.any(weights) else "STOPPED",
-                             f"{built['longs']} longs and {built['shorts']} shorts, dollar neutral." if np.any(weights) else "Costs exceed the expected return of every trade.",
-                             gross=built["gross"], net=built["net"], expected_return=built["expected_return"], expected_cost=built["expected_cost"]))
-    if not np.any(weights):
-        return finish("NOT_WORTH_ITS_COSTS", "The best book after costs is empty.")
-
-    past = np.sort(returns @ weights)
-    shortfall = max(0., -float(past[:max(1, math.ceil(.025*len(past)))].mean()))
-    scale = min(1., settings["shortfall_limit"]/shortfall) if shortfall > 0 else 1.
-    weights = weights*scale
-    findings.append(_finding("Risk officer", "PASSED" if scale == 1 else "REDUCED",
-                             "Daily expected shortfall is inside the limit." if scale == 1 else f"The book was cut to {scale:.0%} to meet the shortfall limit.",
-                             daily_shortfall=shortfall*scale, limit=settings["shortfall_limit"], worst_day=float(past[0])*scale, scale=scale))
-    volume = np.array(panel["average_dollar_volume"])
-    allowed = settings["max_participation"]*volume
-    with np.errstate(divide="ignore"):
-        capacity = float(np.min(np.where(weights != 0, allowed/np.maximum(np.abs(weights), 1e-300), np.inf)))
-    notional = min(settings["notional"], capacity)
-    if notional <= 0:
-        findings.append(_finding("Execution researcher", "STOPPED", "A name in the book has no traded volume.", capacity=capacity))
-        return finish("NOT_TRADABLE", "The book needs a name with no recent volume.")
-    findings.append(_finding("Execution researcher", "PASSED" if notional == settings["notional"] else "REDUCED",
-                             f"One day's trading supports {capacity:,.0f} at the participation limit.", capacity=capacity, notional=notional,
-                             requested=settings["notional"]))
-    body["positions"] = [{"instrument": name, "score": float(s), "weight": float(w), "notional": float(w*notional), "share_of_daily_volume":
-                          float(abs(w)*notional/v) if v > 0 else None} for name, s, w, v in zip(names, signal, weights, volume, strict=True)]
-    body["expected_ic"], body["decision_at"] = skill, panel["timestamps"][-1]
-    return finish("PROPOSED", "Ready for a person to approve tracking. Nothing is traded.")
+    body["expected_ic"] = .5*float(np.mean([row["holdout_ic"] for row in survivors]))
+    body["positions"], verdict, reason = size_book(body["survivors"], body["expected_ic"], panel, settings, findings)
+    if body["positions"]:
+        # The first row a later review needs, so that every window is full on the decision date.
+        body["decision_at"], body["review_from"] = panel["timestamps"][-1], panel["timestamps"][-2-max(settings["windows"])]
+        # Average growth of a well-chosen bet is half the squared ratio of edge to noise.
+        wait = 2*math.log(EVIDENCE_NEEDED)*settings["horizon"]/((len(names)-1)*body["expected_ic"]**2)
+        body["typical_dates_to_confirm"], body["typical_dates_to_notice_failure"] = math.ceil(wait), math.ceil(4*wait)
+    return finish(verdict, reason)
 
 
 def _wager(values: np.ndarray, centre: float, spread: float) -> np.ndarray:
@@ -212,8 +225,12 @@ def _wager(values: np.ndarray, centre: float, spread: float) -> np.ndarray:
     return np.array(path)
 
 
-def review(proposal: dict[str, Any], panel: dict[str, Any]) -> dict[str, Any]:
-    """Score an approved proposal only on outcomes after its decision date."""
+def review(proposal: dict[str, Any], panel: dict[str, Any], *, watch_from: str | None = None) -> dict[str, Any]:
+    """Score an approved proposal only on outcomes after its decision date.
+
+    Once confirmed, the case against it restarts at ``watch_from``, so an early
+    good run cannot hide a later decay.
+    """
     settings, names = proposal["settings"], panel["instruments"]
     returns, volumes, stamps = np.array(panel["returns"]), np.array(panel["volumes"]), panel["timestamps"]
     if names != [row["instrument"] for row in proposal["positions"]]:
@@ -223,7 +240,9 @@ def review(proposal: dict[str, Any], panel: dict[str, Any]) -> dict[str, Any]:
     start, ahead, first = stamps.index(proposal["decision_at"]), settings["horizon"], max(settings["windows"])
     stop = len(returns)-ahead
     if stop <= start:
-        return {"state": "WAITING", "new_dates": 0, "reason": "No outcome has completed since the decision."}
+        gaps = panel["dropped_dates"]
+        return {"state": "WAITING", "new_dates": 0, "dropped_dates": gaps, "reason": "No outcome has completed since the decision." if not gaps else
+                f"No date since the decision has a bar for every name. {gaps} dates were dropped."}
     signal = combined_signal([row["recipe"] for row in proposal["survivors"]], returns, volumes, settings["windows"])[start-first:stop-first]
     future = _forward(returns, ahead)[start:stop]
     # Overlapping outcomes are not separate bets, so only every horizon-th date counts.
@@ -231,10 +250,12 @@ def review(proposal: dict[str, Any], panel: dict[str, Any]) -> dict[str, Any]:
     net = _net_returns(signal, future, ahead, settings["cost_bps"])
     noise, target = 1/math.sqrt(len(names)-1), proposal["expected_ic"]
     working = _wager(ic, target, noise)
-    failing = _wager(.5*target-ic, .5*target, noise)
+    decided = stamps[start:stop:ahead]
+    watched = ic[sum(watch_from is not None and stamp < watch_from for stamp in decided):]
+    failing = _wager(.5*target-watched, .5*target, noise)
     wealth = np.cumprod(1+net)
     fall = float((1-wealth/np.maximum.accumulate(np.maximum(wealth, 1.))).max())
-    proof, doubt = (float(math.exp(min(path.max(), 700.))) for path in (working, failing))
+    proof, doubt = (float(math.exp(min(path.max(initial=0.), 700.))) for path in (working, failing))
     if fall >= settings["drawdown_limit"]:
         state, reason = "FAILED", f"The tracked book fell {fall:.1%}, past its limit."
     elif doubt >= EVIDENCE_NEEDED:
@@ -246,5 +267,5 @@ def review(proposal: dict[str, Any], panel: dict[str, Any]) -> dict[str, Any]:
     return {"state": state, "reason": reason, "new_dates": len(ic), "last_date": stamps[stop-1+ahead], "mean_ic": float(ic.mean()),
             "expected_ic": target, "evidence_it_works": proof, "evidence_it_fails": doubt, "evidence_needed": EVIDENCE_NEEDED,
             "net_return": float(wealth[-1]-1), "largest_fall": fall, "dropped_dates": panel["dropped_dates"],
-            "path": [{"date": stamps[start+i*ahead], "cumulative_ic": float(total), "net_wealth": float(value)}
+            "path": [{"date": decided[i], "cumulative_ic": float(total), "net_wealth": float(value)}
                      for i, (total, value) in list(enumerate(zip(np.cumsum(ic), wealth, strict=True)))[-250:]]}

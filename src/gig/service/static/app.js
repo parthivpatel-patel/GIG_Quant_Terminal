@@ -29,6 +29,19 @@
   const calculatorJournalKinds = ["workspace-calculator-save", "workspace-calculator-replay", "workspace-calculator-dataset", "workspace-calculator-covariance", "workspace-calculator-factor-neutral", "workspace-calculator-panel-beta", "workspace-calculator-size", "workspace-calculator-screen", "workspace-calculator-options", "workspace-calculator-size-record", "workspace-calculator-local-vol", "workspace-calculator-market-neutral", "workspace-calculator-multi-period", "workspace-calculator-robust", "workspace-calculator-reverse-stress", "workspace-calculator-hedge", "workspace-calculator-model-weights", "workspace-calculator-surface", "workspace-calculator-volatility", "workspace-calculator-factors", "workspace-calculator-tuning", "workspace-calculator-contribution", "workspace-calculator-retraining", "workspace-calculator-drift"];
   for (const kind of financialResearchKinds) workspaceActions[kind] = "financial-intelligence";
   workspaceActions["workspace-engine-book-comparison"] = "calculator-journal";
+  const alphaTeam = {
+    study: ["Run the research team", "Seven fixed roles search stored bars for factors, challenge the winners and size a dollar-neutral book. Repeated studies of the same dates need stronger evidence. The result waits for your approval. Nothing is traded."],
+    list: ["List studies", "Every saved study, its state and the current promoted signal in each universe."],
+    approve: ["Approve tracking", "Start scoring this proposal on dates after its decision. This does not trade or promote it."],
+    reject: ["Reject proposal", "Close this proposal. It stays in the ledger and its later dates stay counted."],
+    review: ["Review later results", "Score a tracked study on outcomes after its decision date. A failed review rolls it back at once. Reviewing often does not raise the chance of a false confirmation."],
+    "review-all": ["Review all tracked studies", "Review every tracked, confirmed or promoted study up to the cutoff. Studies that cannot be reviewed are listed with the reason."],
+    promote: ["Promote signal", "Make a confirmed study the current research signal for its universe. This does not trade it."],
+    rollback: ["Roll back signal", "Withdraw this study. The promoted study it replaced becomes current again."],
+    book: ["Size current book", "Apply the saved factors to the latest stored bars. Nothing is refitted, saved or traded."],
+    replay: ["Replay study", "Run a saved study again from its pinned bars. Any difference is an integrity failure."],
+  };
+  for (const step of Object.keys(alphaTeam)) workspaceActions["workspace-alpha-team-" + step] = "alpha-team";
   for (const kind of calculatorJournalKinds) workspaceActions[kind] = "calculator-journal";
   workspaceActions["workspace-options-overlay"] = "options-overlay";
   // BEGIN GENERATED BOUNDED FAMILIES
@@ -1058,6 +1071,9 @@
   examples["workspace-calculator-volatility"] = { operation: "from-dataset", dataset_id: "0".repeat(64), kind: "volatility-premium", instrument_id: "US:AAA", field: "return_1", inputs: { implied: [{ days: 5, volatility: 0.3 }, { days: 21, volatility: 0.27 }] } };
   const datasetStudy = (kind, inputs, instruments = ["US:AAA", "US:BBB"], field = "features") => ({ operation: "from-dataset", dataset_id: "0".repeat(64), kind, instruments, field, inputs });
   examples["workspace-calculator-factors"] = { operation: "from-bars", kind: "factor-discovery", request: { source: "your-admitted-source", classification: "SYNTHETIC", currency: "USD", universe_id: "your-universe", start: "2026-01-02T20:00:00+00:00", end: "2026-12-01T20:00:00+00:00", as_of: "2026-12-02T20:00:00+00:00", adjustment: "RAW" }, inputs: { windows: [5, 10, 20], max_selected: 5 } };
+  for (const step of Object.keys(alphaTeam)) examples["workspace-alpha-team-" + step] = step === "study"
+    ? { operation: step, request: { ...examples["workspace-calculator-factors"].request }, settings: { windows: [5, 10, 20], horizon: 1, cost_bps: 5, max_gross: 1, max_name: 0.25, shortfall_limit: 0.02, drawdown_limit: 0.1, notional: 1000000 } }
+    : ["list", "review-all"].includes(step) ? { operation: step } : { operation: step, study_id: "0".repeat(64) };
   examples["workspace-calculator-tuning"] = datasetStudy("model-tuning", { model: "RIDGE", trials: 16, seed: 0 });
   examples["workspace-calculator-contribution"] = datasetStudy("feature-contribution", {});
   examples["workspace-calculator-retraining"] = datasetStudy("retraining-policy", { intervals: [5, 21] });
@@ -1318,7 +1334,8 @@
     if (kind === "workspace-calculator-size-record" && workflowReferences.calculator_record_id) example.record_id = workflowReferences.calculator_record_id;
     if (kind === "workspace-calculator-surface" && workflowReferences.options_run_id) example.options_run_id = workflowReferences.options_run_id;
     if (kind === "workspace-calculator-volatility" && workflowReferences.dataset_id) example.dataset_id = workflowReferences.dataset_id;
-    if (kind === "workspace-calculator-factors" && workflowReferences.dataset_request) {
+    if (Object.hasOwn(example, "study_id") && workflowReferences.alpha_study_id) example.study_id = workflowReferences.alpha_study_id;
+    if (["workspace-calculator-factors", "workspace-alpha-team-study"].includes(kind) && workflowReferences.dataset_request) {
       const { source, classification, currency, universe_id, start, end, as_of, adjustment } = workflowReferences.dataset_request;
       example.request = { source, classification, currency, universe_id, start, end, as_of, adjustment };
     }
@@ -1491,6 +1508,7 @@
     if (kind === "workspace-calculator-volatility") $("run-analysis").textContent = "Compare with saved returns";
     if (datasetStudyKinds.includes(kind)) $("run-analysis").textContent = "Study saved dataset";
     if (kind === "workspace-calculator-factors") $("run-analysis").textContent = "Search stored bars";
+    if (workspaceActions[kind] === "alpha-team") $("run-analysis").textContent = alphaTeam[kind.slice(21)][0];
     if (kind === "workspace-calculator-model-weights") $("run-analysis").textContent = "Weight models from saved results";
     if (kind === "workspace-calculator-reverse-stress") $("run-analysis").textContent = "Find the loss scenario";
     if (kind === "workspace-calculator-hedge") $("run-analysis").textContent = "Propose hedge units";
@@ -1735,6 +1753,7 @@
     specialScopes["workspace-calculator-robust"] = "Allocate long-only across the screen's research buys at the worst mean consistent with the covariance record's number of observations. Needs at least two buys; research-only, no trading approval.";
     specialScopes["workspace-calculator-reverse-stress"] = "Find the most plausible joint move that makes the saved research sizes lose target_loss, as a fraction of portfolio notional. Uses the pinned covariance; research-only.";
     specialScopes["workspace-calculator-hedge"] = "Find hedge units that minimize the variance of saved research sizes. Each hedge_exposures row gives one unit's exposure to every covariance instrument, as a fraction of portfolio notional; research-only, no order.";
+    if (workspaceActions[kind] === "alpha-team") specialScopes[kind] = alphaTeam[kind.slice(21)][1];
     $("workbench-scope").textContent = specialScopes[kind] || (workspaceActions[kind] ? "This explicit action writes caller-supplied evidence or simulated research state to this local service. Submitted source claims are not vendor-verified. No broker orders can be sent." : "This calculation returns model research estimates. It does not admit market observations or approve trading.");
   }
   async function runAnalysis() {
@@ -1839,6 +1858,7 @@
           workflowReferences.financial_base_document_id = workflowReferences.financial_document_id;
           workflowReferences.financial_document_id = result.data.document_id;
         }
+        if (action === "alpha-team" && identity(result.data.study_id)) workflowReferences.alpha_study_id = result.data.study_id;
         if (action === "calculator-journal" && identity(result.data.record_id)) workflowReferences.calculator_record_id = result.data.record_id;
         if (action === "calculator-journal" && result.data.kind === "ledoit-wolf" && identity(result.data.record_id)) workflowReferences.calculator_covariance_id = result.data.record_id;
         if (action === "financial-intelligence" && identity(result.data.record_id)) {
@@ -1875,7 +1895,7 @@
           if (identity(result.data.allocation_id)) workflowReferences.prepared_allocation_id = result.data.allocation_id;
         }
         if (action === "depth" && typeof result.data.instrument_id === "string") $("depth-instrument").value = result.data.instrument_id;
-        $("workflow-identities").textContent = ["calculator_record_id", "calculator_covariance_id", "financial_investigation_id", "financial_snapshot_id", "financial_passage_id", "financial_verification_id", "financial_document_id", "financial_base_document_id", "financial_record_id", "financial_watch_id", "equity_snapshot_id", "dataset_id", "run_id", "pair_run_id", "options_snapshot_id", "options_run_id", "signal_id", "screen_id", "link_id", "scan_id", "basis_structures_id", "structures_id", "strategy_id", "schedule_id", "allocation_id", "checkpoint_id", "overlay_id", "funded_snapshot_id", "funded_risk_id", "economic_report_id", "microstructure_snapshot_id", "route_report_id", "microstructure_report_id", "lifecycle_action_hash", "statement_hash", "statement_report_id", "observed_snapshot_id", "observed_report_id", "observed_evaluation_id"].map(key => `${human(key)}: ${workflowReferences[key] || "No successful result selected"}`).join("\n");
+        $("workflow-identities").textContent = ["alpha_study_id", "calculator_record_id", "calculator_covariance_id", "financial_investigation_id", "financial_snapshot_id", "financial_passage_id", "financial_verification_id", "financial_document_id", "financial_base_document_id", "financial_record_id", "financial_watch_id", "equity_snapshot_id", "dataset_id", "run_id", "pair_run_id", "options_snapshot_id", "options_run_id", "signal_id", "screen_id", "link_id", "scan_id", "basis_structures_id", "structures_id", "strategy_id", "schedule_id", "allocation_id", "checkpoint_id", "overlay_id", "funded_snapshot_id", "funded_risk_id", "economic_report_id", "microstructure_snapshot_id", "route_report_id", "microstructure_report_id", "lifecycle_action_hash", "statement_hash", "statement_report_id", "observed_snapshot_id", "observed_report_id", "observed_evaluation_id"].map(key => `${human(key)}: ${workflowReferences[key] || "No successful result selected"}`).join("\n");
       }
       output.textContent = `${response.ok ? "" : `HTTP ${response.status}\n`}${result.state}${action ? " · Local workspace action; no broker orders" : " · Research calculation"}\n${JSON.stringify(result, null, 2)}`;
       if (action && response.ok && result.state === "AVAILABLE" && state.mode === "local") await loadSection();
@@ -2945,6 +2965,26 @@
       data.headline.forEach(row => entries.push([row.label, row.value]));
       Object.entries(data).filter(([key, value]) => key.endsWith("_limits") && typeof value === "string").forEach(([, value]) => entries.push(["Stated limits", value.replace(/_/g, " ").toLowerCase()]));
     }
+    const team = typeof data.operation === "string" && data.operation.startsWith("alpha-team-");
+    if (team) {
+      const percent = value => typeof value === "number" ? (value * 100).toFixed(2) + "%" : null;
+      if (data.state) entries.push(["State", human(data.state)]);
+      if (data.reason) entries.push(["Outcome", data.reason]);
+      if (Array.isArray(data.findings)) data.findings.filter(row => row.role !== "Director").forEach(row => entries.push([`${row.role} · ${human(row.state)}`, row.summary]));
+      if (data.attempt) entries.push(["Study of these later dates", `Number ${data.attempt} · evidence required ${data.required_level.toPrecision(2)}`]);
+      if (data.typical_dates_to_confirm) entries.push(["Typical dates to confirm", data.typical_dates_to_confirm], ["Typical dates to notice a failure", data.typical_dates_to_notice_failure]);
+      if (data.operation === "alpha-team-review") {
+        entries.push(["Later dates scored", data.new_dates]);
+        if (data.new_dates) entries.push(["Known before approval", data.dates_known_before_approval], ["Mean / expected rank correlation", `${data.mean_ic.toFixed(3)} / ${data.expected_ic.toFixed(3)}`],
+          ["Evidence it works / it fails", `${data.evidence_it_works.toPrecision(3)} / ${data.evidence_it_fails.toPrecision(3)} · ${data.evidence_needed} needed`],
+          ["Return after costs", percent(data.net_return)], ["Largest fall", percent(data.largest_fall)]);
+      }
+      if (Array.isArray(data.studies)) entries.push(["Studies", data.studies.length], ["Waiting for approval", data.waiting_for_approval], ["Current signals", data.current.join("\n") || "None"]);
+      if (Array.isArray(data.reviews)) entries.push(["Reviewed", data.reviewed], ["Not reviewed", data.not_reviewed]);
+      if (data.restored_study) entries.push(["Current again", data.restored_study]);
+      if (data.replay_state) entries.push(["Replay", human(data.replay_state)]);
+      if (data.study_id) entries.push(["Study", data.study_id]);
+    }
     if (!entries.length) return;
     $("analysis-summary-values").replaceChildren(...entries.map(([label, value]) => {
       const entry = el("div", "analysis-summary-entry");
@@ -2955,8 +2995,13 @@
       const saved = data.operation === "calculator", source = isObject(data.source) ? data.source : {};
       $("analysis-figures").replaceChildren(...window.GigFigures.draw(saved ? data.kind : kind, saved ? data.result : data, saved ? data.inputs : inputs, Array.isArray(source.instruments) ? source.instruments : null));
     }
+    if (team && window.GigFigures) $("analysis-figures").replaceChildren(...window.GigFigures.draw(data.operation, data, inputs, null));
     $("analysis-summary-title").textContent = data.operation === "calculator" ? "Saved calculation" : calculator ? "Calculation summary" : "Saved evidence summary";
     $("analysis-summary-note").textContent = data.operation === "calculator" ? "Saved from the inputs in this record and recomputed on replay. No order, allocation or trading approval is established." : calculator ? "Model estimate computed from the inputs you supplied. Nothing was saved or sent. No order, allocation or trading approval is established." : isObject(data.account) ? "SIMULATED supported-scope account. A dividend receivable is not available cash. Unknown valuation remains unknown; funding is not independently certified." : "Saved research diagnostics. Output units, missing folds and uncertainty remain explicit. No profitability, calibrated trading confidence or trading approval is established.";
+    if (team) {
+      $("analysis-summary-title").textContent = "Alpha research team";
+      $("analysis-summary-note").textContent = "Research weights from fixed calculations on stored bars. Fills are assumed at the close with a fixed cost; borrow and financing are not modeled. No order or trading approval is established.";
+    }
     if (data.schema_version === "synthetic-displayed-routing-v1") {
       $("analysis-summary-title").textContent = "Offline venue comparison";
       $("analysis-summary-note").textContent = "Synthetic displayed quantities only. Fill probability and executable liquidity are unknown. No orders sent.";

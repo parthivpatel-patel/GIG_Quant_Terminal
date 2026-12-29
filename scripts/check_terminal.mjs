@@ -453,6 +453,15 @@ for (const kind of ["calculator-save", "calculator-replay", "calculator-dataset"
   await get("run-analysis").dispatch("click"); await settle();
   checked(`${kind} uses the local calculator journal`, () => assert.equal(calls.at(-1).url, "/api/v1/workspace/calculator-journal"));
 }
+for (const step of ["study", "list", "approve", "reject", "review", "review-all", "promote", "rollback", "book", "replay"]) {
+  get("analytics-kind").value = "workspace-alpha-team-" + step;
+  const before = calls.length;
+  await get("analytics-kind").dispatch("change"); await settle();
+  assert.equal(calls.length, before, "Alpha team selection cannot submit automatically");
+  assert.equal(JSON.parse(get("analytics-input").value).operation, step);
+  await get("run-analysis").dispatch("click"); await settle();
+  checked(`alpha team ${step} uses its own ledger`, () => assert.equal(calls.at(-1).url, "/api/v1/workspace/alpha-team"));
+}
 const financialActions = ["financial-peer-admit", "financial-peers", "financial-brief", "financial-reference", "financial-search", "financial-answer", "financial-replay", "financial-latent", "financial-hybrid", "financial-facts", "financial-entity-protocol", "financial-entities", "financial-verify", "financial-html", "financial-statements", "financial-digest", "financial-watch", "financial-watch-check", "financial-investigate", "financial-call", "financial-transcript", "financial-compare", "financial-mention-diff", "financial-entity-graph", "financial-record-replay"];
 for (const kind of financialActions) {
   get("analytics-kind").value = "workspace-" + kind;

@@ -27,6 +27,7 @@ MAX_ARCHIVE_ROWS = 20_000
 MAX_PANEL_ROWS = 1000
 MAX_DATASET_ROWS = 1000
 MAX_BAR_PANEL = 10_000
+MAX_REVIEW_PANEL = 20_000
 
 
 class DatasetUnavailable(ValueError):
@@ -220,12 +221,13 @@ def _prices(rows: list[dict[str, Any]], actions: list[dict[str, Any]], cutoff: p
     return [r["adjusted_close"] for r in result["rows"]], known, digest(relevant)
 
 
-def bar_return_panel(base_dir: Path, payload: Any) -> dict[str, Any]:
+def bar_return_panel(base_dir: Path, payload: Any, *, members: list[str] | None = None) -> dict[str, Any]:
     """Aligned returns and volumes straight from the bar archive, for histories longer than a dataset holds.
 
     Names are the universe members known at the start, so later winners cannot
     be picked in. A name missing more than a tenth of the dates is left out and
     listed. Remaining dates with a gap in any name are dropped, never filled.
+    ``members`` keeps the names of an earlier study even if some have since stopped trading.
     """
     if not isinstance(payload, dict) or {"decision_delay_seconds", "horizon", "lookback"} & set(payload):
         raise ValueError("bar panel requires source, classification, currency, universe_id, start, end, as_of and adjustment")
@@ -233,10 +235,11 @@ def bar_return_panel(base_dir: Path, payload: Any) -> dict[str, Any]:
     base = Path(base_dir).absolute()
     bars, universes, actions = _read_bars(base, request), _read_universes(base, request), _read_actions(base, request)
     start, cutoff = aware_timestamp(request["start"]), aware_timestamp(request["as_of"])
-    known = [u for u in universes if max(aware_timestamp(u["effective_at"]), aware_timestamp(u["available_at"])) <= start]
-    if not known:
-        raise DatasetUnavailable("no universe revision was known at the start of the window")
-    universe = max(known, key=lambda u: (aware_timestamp(u["effective_at"]), aware_timestamp(u["available_at"])))
+    if members is None:
+        known = [u for u in universes if max(aware_timestamp(u["effective_at"]), aware_timestamp(u["available_at"])) <= start]
+        if not known:
+            raise DatasetUnavailable("no universe revision was known at the start of the window")
+        universe = max(known, key=lambda u: (aware_timestamp(u["effective_at"]), aware_timestamp(u["available_at"])))
     grid = sorted({aware_timestamp(row["timestamp"]) for row in bars})
     if not 3 <= len(grid) <= 1000:
         raise ValueError("bar panel needs 3 to 1000 dates")
@@ -246,12 +249,18 @@ def bar_return_panel(base_dir: Path, payload: Any) -> dict[str, Any]:
         at = aware_timestamp(row["timestamp"])
         if at not in held or aware_timestamp(row["available_at"]) > aware_timestamp(held[at]["available_at"]):
             held[at] = row
-    members = sorted(member["instrument_id"] for member in universe["members"])
-    kept = [name for name in members if len(newest.get(name, {})) >= .9*len(grid)]
+    if members is None:
+        candidates = sorted(member["instrument_id"] for member in universe["members"])
+        kept = [name for name in candidates if len(newest.get(name, {})) >= .9*len(grid)]
+    else:
+        candidates = kept = list(members)
+        if any(name not in newest for name in kept):
+            raise DatasetUnavailable("a pinned name has no bars in this window")
     if len(kept) < 2:
         raise ValueError("fewer than two universe members have bars on nine tenths of the dates")
-    if len(kept)*len(grid) > MAX_BAR_PANEL:
-        raise ValueError(f"bar panel exceeds {MAX_BAR_PANEL} name-dates; shorten the window")
+    bound = MAX_BAR_PANEL if members is None else MAX_REVIEW_PANEL
+    if len(kept)*len(grid) > bound:
+        raise ValueError(f"bar panel exceeds {bound} name-dates; shorten the window")
     columns: list[dict[pd.Timestamp, float]] = []
     source_hashes: set[str] = set()
     for name in kept:
@@ -260,14 +269,14 @@ def bar_return_panel(base_dir: Path, payload: Any) -> dict[str, Any]:
         columns.append(dict(zip(sorted(newest[name]), closes, strict=True)))
         source_hashes.update(row["source_sha256"] for row in rows)
     dates = [i for i in range(1, len(grid)) if all(grid[i] in c and grid[i-1] in c for c in columns)]
-    return {"instruments": kept, "excluded_members": [name for name in members if name not in kept],
+    return {"instruments": kept, "excluded_members": [name for name in candidates if name not in kept],
             "timestamps": [grid[i].isoformat() for i in dates], "dropped_dates": len(grid)-1-len(dates),
             "returns": [[c[grid[i]]/c[grid[i-1]]-1 for c in columns] for i in dates],
             "volumes": [[float(newest[name][grid[i]]["volume"]) for name in kept] for i in dates],
             "average_dollar_volume": [float(np.mean([newest[name][grid[i]]["close"]*float(newest[name][grid[i]]["volume"]) for i in dates[-20:]]))
                                       for name in kept],
             "request": {k: request[k] for k in ("source", "classification", "currency", "universe_id", "start", "end", "as_of", "adjustment")},
-            "universe_sha256": universe["source_sha256"], "source_snapshot_sha256": sorted(source_hashes)}
+            "universe_sha256": universe["source_sha256"] if members is None else None, "source_snapshot_sha256": sorted(source_hashes)}
 
 
 def build_document(base_dir: Path, payload: Any) -> dict[str, Any]:

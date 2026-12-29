@@ -126,6 +126,11 @@ def recipe_signals(recipes: list[dict[str, Any]], returns: np.ndarray, volumes: 
     return np.stack([recipe["direction"]*_compose(ranks, recipe) for recipe in recipes])
 
 
+def holdout_split(periods: int, windows: list[int], horizon: int, share: float) -> int:
+    """First date of the later period, which the search never sees."""
+    return max(windows)+int((periods-horizon-max(windows))*(1-share))
+
+
 def discover_factors(returns, *, volumes=None, windows=None, horizon=1, holdout=.4, max_selected=5, correlation_limit=.7,
                      replications=1000, seed=0, exclude=None) -> dict:
     """Search a fixed grammar of price and volume factors, then test the winners on later dates.
@@ -159,7 +164,7 @@ def discover_factors(returns, *, volumes=None, windows=None, horizon=1, holdout=
     rng = np.random.default_rng(checks.integer(seed, "seed", 0, 2**32-1))
     # A signal known at t is paired with the return from t+1 to t+horizon.
     stop = periods-ahead
-    split = start+int((stop-start)*(1-share))
+    split = holdout_split(periods, spans, ahead, share)
     if split-ahead-start < 40 or stop-split < 40:
         raise ValueError("the search and holdout periods each need at least 40 dates; add history or shorten the windows")
     growth = np.vstack([np.zeros(names), np.cumsum(np.log1p(r), axis=0)])
