@@ -30,6 +30,7 @@ from gig.research import (
 )
 from gig.risk import analytics as risk_analytics
 from gig.risk import institutional, stress, var_models
+from gig.risk.book import book_risk
 
 
 @dataclass(frozen=True)
@@ -166,6 +167,17 @@ def _smile_quotes() -> list[dict[str, Any]]:
         slices.append({"ttm": ttm, "log_moneyness": strikes, "bid_volatilities": [round(v-.002, 6) for v in middle],
                        "ask_volatilities": [round(v+.002, 6) for v in middle]})
     return slices
+
+
+def _held_book() -> dict[str, Any]:
+    """Synthetic returns of six held names that share one driver, two of them held short. The fourth trades thinly."""
+    shocks, returns = _noise(47, 7*260), []
+    for t in range(260):
+        common, *own = shocks[7*t:7*t+7]
+        returns.append([round(.008*(.6+.15*k)*common+.011*own[k], 6) for k in range(6)])
+    return {"returns": returns, "shares": [4000, 2500, -3000, 1500, 5200, -900], "prices": [52.4, 118.1, 47.25, 203.6, 31.9, 88.0],
+            "dollar_volumes": [2.4e7, 6.1e7, 1.8e7, 4e5, 9e6, 3.3e7], "names": [f"SYN{k}" for k in range(401, 407)], "cash": 250_000,
+            "loss_limit": 15_000, "max_name": .3, "max_gross": 1.2, "max_exit_days": 5}
 
 
 def _reversal_panel(periods: int = 260, names: int = 12) -> list[list[float]]:
@@ -854,6 +866,13 @@ ANALYSES = _declare(
              "Fit each expiry without one strike at a time and flag bids above or asks below the fit. Stale quotes also look out of "
              "line." + RESEARCH_ONLY,
              {"slices": _smile_quotes()}),
+    Analysis("book-risk", "Book risk and smallest cut", book_risk, ("returns", "shares", "prices", "dollar_volumes"),
+             ("names", "dates", "cash", "confidence", "half_life", "participation", "loss_limit", "max_name", "max_gross", "max_exit_days"),
+             (("Result", "verdict"), ("Average loss on the worst days", "expected_shortfall"), ("Share of book value", "shortfall_share"),
+              ("Days to sell everything", "days_to_sell")),
+             "Apply past moves to a book of whole shares, find what drives the loss and how long it takes to sell, and state the smallest "
+             "reduction that meets the limits." + RESEARCH_ONLY,
+             _held_book()),
 )
 
 

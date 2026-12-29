@@ -80,6 +80,7 @@
     "term-structure-carry": {"optional": {"thresholds": null, "cost_points": 0.05, "spike": 1.0, "loss_limit": 0.1, "holdout": 0.4, "replications": 1000, "seed": 0, "annualization": 252}},
     "variance-carry": {"optional": {"days": 21, "margins": null, "cost_points": 0.005, "stress_multiple": 3.0, "loss_limit": 0.1, "holdout": 0.4, "replications": 1000, "seed": 0, "annualization": 252}},
     "smile-outliers": {"optional": {"tolerance": 2.0, "minimum_edge": 0.0025}},
+    "book-risk": {"optional": {"names": null, "dates": null, "cash": 0.0, "confidence": 0.975, "half_life": 30.0, "participation": 0.1, "loss_limit": null, "max_name": null, "max_gross": null, "max_exit_days": null}},
   };
   // END GENERATED CALCULATOR INPUTS
   const $ = (id) => document.getElementById(id);

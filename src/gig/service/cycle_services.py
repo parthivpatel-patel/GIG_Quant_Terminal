@@ -6,7 +6,7 @@ from typing import Any
 
 from gig.service.contracts import Contract, State
 from gig.service.serialization import public_error
-from gig.service.workspace import TerminalWorkspace
+from gig.service.workspace import TerminalWorkspace, _fields
 
 
 class CycleServices:
@@ -81,6 +81,19 @@ class CycleServices:
     def alpha_team(self, payload: dict[str, Any]) -> Contract:
         from gig.service.alpha_team_workspace import AlphaTeamWorkspace
         return AlphaTeamWorkspace(self.workspace.base_dir).run(payload)
+
+    def book_risk(self, payload: dict[str, Any]) -> Contract:
+        from gig.service.book_risk_workspace import BookRiskWorkspace
+        return BookRiskWorkspace(self.workspace.base_dir).run(payload)
+
+    def stored_data(self, payload: dict[str, Any]) -> Contract:
+        """List what the local archive holds, so that a form can offer it instead of asking for names."""
+        from gig.research.persisted_data import stored_catalog
+        _fields(payload, {"operation"}, {"operation"})
+        if payload["operation"] != "list":
+            raise ValueError("stored data operation must be list")
+        return Contract.admit(State.AVAILABLE, stored_catalog(self.workspace.base_dir), source="local-archive", classification="SNAPSHOT",
+                              scope="workspace.stored-data", readiness="RESEARCH_ONLY", evidence_state="OBSERVED_LOCAL_STATE")
 
     def research_dataset(self, payload: dict[str, Any]) -> Contract:
         return self._datasets().build(payload)
