@@ -89,7 +89,7 @@ def main():
 
         bars(range(DECISION+1))
         page.goto(url + "/#execution", wait_until="networkidle")
-        check("an empty desk says so", "No programs are saved yet" in settled())
+        check("an empty desk says so", "No programs are saved yet" in settled() and "could not be read" not in settled())
         send("book-risk", operation="save", name="Target", book={"source": SOURCE, "classification": "SYNTHETIC", "currency": "USD", "adjustment": "RAW", "history_days": 365, "cash": 1000,
                                                                    "holdings": [{"instrument_id": "ABC", "shares": 60_000}, {"instrument_id": "XYZ", "shares": -25_000}]})
         send("fund", operation="open", name="Alpha", source=SOURCE, classification="SYNTHETIC", terms={"base_currency": "USD"})

@@ -39,7 +39,8 @@
   const show = async () => { state.detail = await call({ operation: "show", name: state.chosen }); };
   const load = () => work("Loading programs", async () => {
     await refresh();
-    [state.bars, state.books, state.studies, state.funds] = await Promise.all([window.GigDesk.catalog().then((found) => found.bars.filter((row) => row.readable)), other("book-risk", "books"), other("alpha-team", "studies"), other("fund", "funds")]);
+    state.bars = (await window.GigDesk.catalog()).bars.filter((row) => row.readable);
+    state.books = await other("book-risk", "books"); state.studies = await other("alpha-team", "studies"); state.funds = await other("fund", "funds");
     if (state.chosen) await show();
   });
   const choose = (name) => work("Opening the program", async () => { state.chosen = name; state.detail = null; await show(); });
@@ -116,10 +117,10 @@
     return parts;
   }
   function creator() {
-    const box = el("details", "desk-new"), form = el("form", "desk-form"), target = el("fieldset"), grid = el("div", "desk-limits"), names = ["OWN", "BOOK", "STUDY"], shown = el("div", "desk-detail desk-preview"); box.open = fresh.open; box.addEventListener("toggle", () => { fresh.open = box.open; });
+    const box = el("details", "desk-new"), form = el("form", "desk-form"), target = el("fieldset"), grid = el("div", "desk-limits"), names = ["OWN", "BOOK", "STUDY"], shown = el("div", "desk-detail desk-preview"); box.open = fresh.open; box.addEventListener("toggle", () => { if (box.isConnected) fresh.open = box.open; });
     const stale = () => { state.preview = null; shown.remove(); };
     const from = select(names.map((value) => [value, { OWN: "Orders I write", BOOK: "A saved risk book", STUDY: "A tracked signal" }[value]]));
-    grid.append(bind("execution-from", "Start from", from, fresh, "from")); from.addEventListener("change", render);
+    grid.append(bind("execution-from", "Start from", from, fresh, "from")); from.addEventListener("change", () => { fresh.from = from.value; render(); });
     if (fresh.from !== "OWN") {
       grid.append(...(fresh.from === "BOOK" ? [bind("execution-book", "Saved book", select([["", state.books.length ? "Choose a book" : "No books are saved"], ...state.books.map((row) => [row.name, `${row.name}, ${row.holdings} holdings`])]), fresh, "book", false)]
         : [bind("execution-study", "Tracked study", select([["", state.studies.length ? "Choose a study" : "No studies are saved"], ...state.studies.map((row) => [row.study_id, `${row.factors ?? "No factor"} · ${words(row.state)} · ${day(row.saved_at)}`])]), fresh, "study", false), bind("execution-capital", "Capital", input("text", { inputMode: "decimal", maxLength: 20 }), fresh, "capital", false)]),
