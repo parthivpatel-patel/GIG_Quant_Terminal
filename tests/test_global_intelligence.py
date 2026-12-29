@@ -334,7 +334,10 @@ class IntelHTTPTests(unittest.IsolatedAsyncioTestCase):
         EnvelopeSchema.model_validate(empty)
         self.assertEqual(empty["data"]["event_count"], 0)
         self.assertTrue(all(h["semantics"] == "UNAVAILABLE" for h in empty["data"]["source_health"]))
-        response = await self.client.post("/api/v1/intel/admit", json={"records": [defense_record()]})
+        now = datetime.now(UTC)
+        published, started, ended, acquired = ((now-timedelta(days=d)).strftime("%Y-%m-%dT%H:%M:%SZ") for d in (10, 9, 5, 3))
+        recent = defense_record(published_at=published, observed_start=started, observed_end=ended, acquired_at=acquired)
+        response = await self.client.post("/api/v1/intel/admit", json={"records": [recent]})
         self.assertEqual(response.status_code, 200, response.text)
         response = await self.client.post("/api/v1/intel/demonstration", json={})
         self.assertEqual(response.json()["data"]["admitted"], 6)
@@ -354,7 +357,7 @@ class IntelHTTPTests(unittest.IsolatedAsyncioTestCase):
         refused = await self.client.post("/api/v1/intel/refresh", json={"source_id": "OPENSKY"})
         self.assertEqual(refused.status_code, 422)
         saved = await self.client.post("/api/v1/intel/investigation", json={"name": "Hormuz shipping", "body": {
-            "event_ids": ["ADMITTED:navy-exercise-1"], "themes": ["crude_oil"], "as_of": "2026-11-04T00:00:00Z"}})
+            "event_ids": ["ADMITTED:navy-exercise-1"], "themes": ["crude_oil"], "as_of": now.isoformat()}})
         self.assertEqual(saved.status_code, 200, saved.text)
         overview = (await self.client.get("/api/v1/intel/overview")).json()["data"]
         self.assertEqual(overview["investigations"][0]["name"], "Hormuz shipping")
