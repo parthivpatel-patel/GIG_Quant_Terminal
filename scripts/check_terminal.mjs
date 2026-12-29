@@ -445,7 +445,7 @@ checked("synthetic demonstrations cannot impersonate a selected local model engi
   assert.equal(get("analysis-engine").value, "default");
   assert(!calls.at(-1).url.includes("engine="));
 });
-for (const kind of ["calculator-save", "calculator-replay", "calculator-dataset", "calculator-covariance", "calculator-size", "calculator-screen", "calculator-options", "calculator-size-record", "calculator-market-neutral", "calculator-multi-period", "calculator-robust", "calculator-reverse-stress", "calculator-hedge", "calculator-model-weights", "calculator-surface", "calculator-volatility", "calculator-factors", "calculator-tuning", "calculator-contribution", "calculator-retraining", "calculator-drift"]) {
+for (const kind of ["calculator-save", "calculator-replay", "calculator-dataset", "calculator-covariance", "calculator-size", "calculator-screen", "calculator-options", "calculator-size-record", "calculator-market-neutral", "calculator-multi-period", "calculator-robust", "calculator-reverse-stress", "calculator-hedge", "calculator-model-weights", "calculator-surface", "calculator-volatility", "calculator-factors", "calculator-events", "calculator-event-drift", "calculator-basket", "calculator-tuning", "calculator-contribution", "calculator-retraining", "calculator-drift"]) {
   get("analytics-kind").value = "workspace-" + kind;
   const before = calls.length;
   await get("analytics-kind").dispatch("change"); await settle();

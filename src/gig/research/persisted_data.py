@@ -271,6 +271,7 @@ def bar_return_panel(base_dir: Path, payload: Any, *, members: list[str] | None 
     dates = [i for i in range(1, len(grid)) if all(grid[i] in c and grid[i-1] in c for c in columns)]
     return {"instruments": kept, "excluded_members": [name for name in candidates if name not in kept],
             "timestamps": [grid[i].isoformat() for i in dates], "dropped_dates": len(grid)-1-len(dates),
+            "dropped_timestamps": [grid[i].isoformat() for i in sorted(set(range(1, len(grid)))-set(dates))],
             "returns": [[c[grid[i]]/c[grid[i-1]]-1 for c in columns] for i in dates],
             "volumes": [[float(newest[name][grid[i]]["volume"]) for name in kept] for i in dates],
             "average_dollar_volume": [float(np.mean([newest[name][grid[i]]["close"]*float(newest[name][grid[i]]["volume"]) for i in dates[-20:]]))
