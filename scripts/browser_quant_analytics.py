@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import math
+import re
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from browser_stage_a_regressions import isolated_server
 from playwright.sync_api import sync_playwright
 
 from gig.options.analytics import black_scholes
+from gig.service.calculator_figures import figures
 from gig.service.quant_analytics import ANALYSES
 
 
@@ -78,6 +80,8 @@ def main():
             check(key + " shows its headline and that nothing was saved",
                   all(label in summary for label, _ in analysis.headline) and "Nothing was saved or sent" in summary
                   and len(data.get("headline", [])) == len(analysis.headline))
+            drawn = page.locator("#analysis-figures svg, #analysis-figures .figure-matrix")
+            check(key + (" is drawn" if key in figures() else " shows no empty figure"), drawn.count() == (key in figures()))
         response, body, summary = run("minimum-cvar", {"minimum_return": 5})
         check("an unreachable return floor is refused with no summary", response.status == 422 and body["state"] == "ERROR" and not summary)
         response, body, summary = run("american-option", {"broker": "live"})
@@ -86,6 +90,18 @@ def main():
         check("American put shows a positive early-exercise premium beside the European value",
               body["data"]["early_exercise_premium"] > 0 and "Early-exercise premium" in summary)
         check("only stateless analytics endpoints were called", all("/api/v1/analytics/" in post for post in posts))
+        _, frontier, _ = run("efficient-frontier")
+        plot = page.locator("#analysis-figures svg")
+        plot.focus()
+        plot.press("ArrowRight")
+        points = frontier["data"]["points"]
+        lowest = min(points, key=lambda row: row["volatility"])
+        readout = page.locator(".figure-readout").inner_text()
+        check("arrow keys read exact values from the figure", 
+              abs(float(re.search(r"Expected return (-?[\d.]+)%", readout)[1])/100-lowest["expected_return"]) < 1e-6)
+        check("every plotted point is also in a table", page.locator("#analysis-figures details tbody tr").count() == len(points))
+        run("track-record-length")
+        check("a result without a figure clears the previous one", page.locator("#analysis-figures svg").count() == 0)
         response, saved, summary = run("workspace-calculator-save")
         record = (saved.get("data") or {}).get("record_id")
         check("a calculation is saved only by the explicit journal action", response.status == 200 and saved["state"] == "AVAILABLE"
@@ -142,6 +158,8 @@ def main():
         })
         check("aligned covariance persisted from admitted data", response.status == 200 and cov["state"] == "AVAILABLE")
         covariance_id = cov["data"]["record_id"]
+        check("a saved covariance is drawn with its instrument names",
+              page.locator(".figure-matrix tbody th").all_inner_texts() == ["SYN101", "SYN102"])
         response, proposal, _ = run("workspace-calculator-factor-neutral")
         data = proposal.get("data") or {}
         check("factor proposal preserves covariance instrument identities", response.status == 200
@@ -202,6 +220,8 @@ def main():
         check("local volatility record replays from its pinned grid", response.status == 200
               and replay["data"]["record_id"] == record["record_id"]
               and replay["data"]["replay_state"] == "REPRODUCED_FROM_PINNED_INPUTS")
+        run("performance-attribution")
+        page.locator("#analysis-figures summary").first.click()
         for theme in ("dark", "light"):
             page.evaluate("theme=>document.documentElement.dataset.theme=theme", arg=theme)
             if args.axe:

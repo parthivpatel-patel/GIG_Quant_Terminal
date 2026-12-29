@@ -1757,7 +1757,7 @@
       const response = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body: sourceText, signal: controller.signal, cache: "no-store" });
       const result = await response.json();
       if (!validContract(result) || (!response.ok && !["ERROR", "UNAVAILABLE"].includes(result.state))) throw new Error("Unsupported response contract.");
-      renderAnalysisSummary(result);
+      renderAnalysisSummary(result, kind, inputs);
       if (response.ok && result.state === "AVAILABLE" && isObject(result.data)) {
         const identity = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
         if (action === "funded-lifecycle" && identity(result.data.action_hash)) workflowReferences.lifecycle_action_hash = result.data.action_hash;
@@ -1933,8 +1933,9 @@
     }
   }
   $("scan-line").addEventListener("change", drawScanLine);
-  function renderAnalysisSummary(result) {
+  function renderAnalysisSummary(result, kind = null, inputs = null) {
     const data = result.data;
+    $("analysis-figures").replaceChildren();
     const stop = result.provenance?.evidence_state;
     if (result.state === "UNAVAILABLE" && ["TURNOVER_CONSTRAINT_CONFLICT", "REBALANCE_SOURCE_CONFLICT"].includes(stop)) {
       $("analysis-summary-title").textContent = "Target book blocked";
@@ -2950,6 +2951,10 @@
       entry.append(el("dt", "context-label", label), el("dd", "context-value", printable(value)));
       return entry;
     }));
+    if (window.GigFigures && (calculator || data.operation === "calculator")) {
+      const saved = data.operation === "calculator", source = isObject(data.source) ? data.source : {};
+      $("analysis-figures").replaceChildren(...window.GigFigures.draw(saved ? data.kind : kind, saved ? data.result : data, saved ? data.inputs : inputs, Array.isArray(source.instruments) ? source.instruments : null));
+    }
     $("analysis-summary-title").textContent = data.operation === "calculator" ? "Saved calculation" : calculator ? "Calculation summary" : "Saved evidence summary";
     $("analysis-summary-note").textContent = data.operation === "calculator" ? "Saved from the inputs in this record and recomputed on replay. No order, allocation or trading approval is established." : calculator ? "Model estimate computed from the inputs you supplied. Nothing was saved or sent. No order, allocation or trading approval is established." : isObject(data.account) ? "SIMULATED supported-scope account. A dividend receivable is not available cash. Unknown valuation remains unknown; funding is not independently certified." : "Saved research diagnostics. Output units, missing folds and uncertainty remain explicit. No profitability, calibrated trading confidence or trading approval is established.";
     if (data.schema_version === "synthetic-displayed-routing-v1") {
