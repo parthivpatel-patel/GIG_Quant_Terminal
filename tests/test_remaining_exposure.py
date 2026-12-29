@@ -69,3 +69,49 @@ def test_precision_and_missing_exposure_never_pass_by_rounding():
     del plan["request"]["metadata"]["A"]["factors"]["beta"]
     with pytest.raises(KeyError):
         remaining_exposure(plan, orders, cash)
+
+
+def test_sector_reverse_stress_matches_all_fill_and_shock_corners():
+    rng = Random(341)
+    for _ in range(25):
+        start = [rng.randint(-60, 60) for _ in range(5)]
+        changes = [rng.randint(-40, 40) or 1 for _ in start]
+        plan, orders, cash = _book(start, changes, [1]*5)
+        stress = remaining_exposure(plan, orders, cash)["sector_stress"]
+        assert not stress["trading_approved"]
+        positions = [[x+q*b for x,q,b in zip(start, changes, bits, strict=True)]
+                     for bits in product((0, 1), repeat=5)]
+        for case in stress["cases"]:
+            shocks = [(a,a,b,c,d) for a,b,c,d in product((-1,0,1), repeat=4)
+                      if sum(map(abs, (a,b,c,d))) <= case["max_sectors"]]
+            loss = max(-sum(x*y for x,y in zip(v,m,strict=True)) for v in positions for m in shocks)
+            assert case["max_loss_nav"] == (loss+1.25)/1000
+            if loss < 48.75:
+                assert case["move"] is None and case["state"] == "OUTSIDE_SHOCK_BOX"
+                continue
+            move = Fraction(case["move_fraction"])
+            assert move*loss+Fraction("1.25") == 50
+            achieved = 0
+            for row in case["witness"]:
+                sector = row["sector"]
+                ids = [i for i,k in enumerate("ABCDE") if plan["request"]["metadata"][k]["sector"] == sector]
+                net = sum(start[i]+(changes[i] if "ABCDE"[i] in row["fill_remaining"] else 0) for i in ids)
+                assert net == Fraction(row["net_usd_fraction"])
+                achieved += net if row["shock"] == "DOWN" else -net
+            assert achieved == loss
+
+
+def test_sector_offsets_unreachable_and_exact_threshold():
+    plan, orders, cash = _book([100, -100], [1,-1], [1,1])
+    for leg in orders:
+        leg.update(state="CANCELLED", attempts=0)
+    for value, expected in [("0", None), ("49.999999999999999", None), ("50", 0)]:
+        plan["metrics"]["modeled_transaction_cost"] = value
+        stress = remaining_exposure(plan, orders, cash)["sector_stress"]
+        assert [case["max_sectors"] for case in stress["cases"]] == [1]
+        assert stress["cases"][0]["move"] == expected
+        assert stress["cases"][0]["witness"] == []
+    plan["metrics"]["modeled_transaction_cost"] = "0"
+    orders[0].update(attempts=1, quantity="50")
+    item = remaining_exposure(plan, orders, cash)["sector_stress"]["cases"][0]
+    assert item["move_fraction"] == "1" and item["witness"][0]["fill_remaining"] == ["A"]

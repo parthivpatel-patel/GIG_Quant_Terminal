@@ -2068,6 +2068,18 @@
               ["Cash floor · full modeled cost", usd.format(bounds.cash_floor_usd) + " vs " +
                 usd.format(bounds.min_cash_usd) + " minimum · " + usd.format(bounds.full_cost_reserve_usd) + " costs"],
               ["Scenario assumptions", "Independent fills at original marks. No pending sale proceeds. Includes possible late fills on sent cancellations."]);
+            const stress = bounds.sector_stress;
+            if (isObject(stress)) {
+              entries.push(["Reverse stress · 5% NAV loss", stress.costs_alone ? "Full modeled costs alone reach the loss threshold" :
+                "After independent fills and full modeled costs. Uniform moves within each sector, up or down by at most 100%. Scenario only."]);
+              for (const item of stress.cases) {
+                const moves = item.witness.map(w => w.sector + " " + w.shock +
+                  (w.fill_remaining.length ? " · fill " + w.fill_remaining.join(", ") : " · no further fills"));
+                entries.push(["Up to " + item.max_sectors + (item.max_sectors === 1 ? " sector" : " sectors"),
+                  (item.move == null ? "Unreachable within bounds" : pct.format(item.move) + " move") +
+                  " · maximum loss " + pct.format(item.max_loss_nav) + (moves.length ? " · " + moves.join(" / ") : "")]);
+              }
+            }
             for (const band of bounds.rows) {
               const range = band.min_nav == null ? "peak " + pct.format(band.peak_abs_nav) :
                 pct.format(band.min_nav) + " to " + pct.format(band.max_nav);
