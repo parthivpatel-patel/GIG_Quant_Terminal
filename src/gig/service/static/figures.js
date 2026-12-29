@@ -58,6 +58,10 @@
     "feature-contribution": {"shape": "bar", "title": "Share of later-date fit", "x": "feature", "y": [["contribution", "Shared"], ["alone", "On its own"]], "y_label": "R-squared", "rows": "features"},
     "retraining-policy": {"shape": "bar", "title": "Loss above the best policy", "x": "history+refit_every", "y": [["excess_loss", "Extra loss"]], "x_label": "History kept, refit interval", "y_label": "Squared error", "rows": "policies"},
     "feature-drift": {"shape": "bar", "title": "Distance from the past", "x": "feature", "y": [["distance", "Latest stretch"], ["usual_distance", "Usual stretch"]], "y_label": "Distance", "rows": "features"},
+    "alpha-team-study": {"shape": "bar", "title": "Research weight by name", "x": "instrument", "y": [["weight", "Weight"]], "y_label": "Weight", "rows": "positions", "percent": true},
+    "alpha-team-replay": {"shape": "bar", "title": "Research weight by name", "x": "instrument", "y": [["weight", "Weight"]], "y_label": "Weight", "rows": "positions", "percent": true},
+    "alpha-team-book": {"shape": "bar", "title": "Research weight by name", "x": "instrument", "y": [["weight", "Weight"]], "y_label": "Weight", "rows": "positions", "percent": true},
+    "alpha-team-review": {"shape": "line", "title": "Value of one unit in the tracked book after costs", "y": [["net_wealth", "Value"]], "x_label": "Dates since the decision", "y_label": "Value", "rows": "path"},
   };
   // END GENERATED CALCULATOR FIGURES
   const SVG = "http://www.w3.org/2000/svg";

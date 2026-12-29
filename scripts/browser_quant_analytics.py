@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import math
+import random
 import re
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -152,6 +153,53 @@ def main():
               and studied["data"]["source"]["instruments"] == names and studied["data"]["source"]["observations"] == 219
               and "Factors that held up" in summary)
         page.screenshot(path=args.evidence_dir/"factor-discovery.png", full_page=True)
+        rng, names = random.Random(3), [f"SYN{i}" for i in range(301, 313)]
+        start, moves, closes, bars = datetime.fromisoformat("2024-01-02T21:00:00+00:00"), [], [50.]*12, []
+        for day in range(520):
+            moves.append([rng.gauss(0, .01)-(.15*sum(row[k] for row in moves[-5:]) if day > 5 else 0) for k in range(12)])
+            stamp = (start+timedelta(days=day)).isoformat()
+            for k, name in enumerate(names):
+                closes[k] *= math.exp(moves[-1][k])
+                bars.append({"instrument_id": name, "timestamp": stamp, "available_at": stamp, "open": closes[k], "high": closes[k],
+                             "low": closes[k], "close": closes[k], "volume": rng.randrange(1_000_000, 2_000_000)})
+        source, known = "authored-browser-team", (start-timedelta(days=1)).isoformat()
+        for first in range(0, len(bars), 1500):
+            response, _, _ = run("workspace-pipeline-bars", {"source": source, "classification": "SYNTHETIC", "corporate_action_policy": "RAW", "currency": "USD",
+                                            "rows": bars[first:first+1500]}, replace=True)
+            check(f"team bars from row {first} admitted", response.status == 200)
+        run("workspace-pipeline-universe", {"universe_id": source, "source": source, "effective_at": known, "available_at": known,
+            "members": [{"instrument_id": n, "symbol": n, "calendar": "XNYS", "currency": "USD"} for n in names]}, replace=True)
+        until, latest = (start+timedelta(days=400)).isoformat(), bars[-1]["timestamp"]
+        response, team, summary = run("workspace-alpha-team-study", {"request": {"source": source, "classification": "SYNTHETIC", "currency": "USD",
+            "universe_id": source, "start": start.isoformat(), "end": until, "as_of": until, "adjustment": "RAW"}, "settings": {"windows": [5, 10]}})
+        study_id = (team.get("data") or {}).get("study_id")
+        check("the alpha team proposes the planted effect and waits for a person", response.status == 200
+              and team["data"]["state"] == "WAITING_FOR_APPROVAL" and team["data"]["trading_approved"] is False
+              and all(role in summary for role in ("Skeptic", "Risk officer", "Execution researcher")) and "Nothing is traded" in summary)
+        check("the proposed book is drawn", page.locator("#analysis-figures svg").count() == 1)
+        page.locator("#workbench").screenshot(path=str(args.evidence_dir/"alpha-team-study.png"))
+        response, refused, _ = run("workspace-alpha-team-promote")
+        check("a proposal cannot be promoted before later dates confirm it", response.status == 422)
+        response, approved, _ = run("workspace-alpha-team-approve")
+        check("approval carries the study across without retyping it", response.status == 200
+              and approved["data"]["study_id"] == study_id and approved["data"]["state"] == "TRACKING")
+        response, reviewed, summary = run("workspace-alpha-team-review", {"as_of": latest})
+        check("later dates confirm the planted effect", response.status == 200 and reviewed["data"]["state"] == "CONFIRMED"
+              and reviewed["data"]["new_dates"] == 119 and "Evidence it works" in summary)
+        check("the tracked book is drawn", page.locator("#analysis-figures svg").count() == 1)
+        page.locator("#workbench").screenshot(path=str(args.evidence_dir/"alpha-team-review.png"))
+        _, promoted, _ = run("workspace-alpha-team-promote")
+        _, listed, summary = run("workspace-alpha-team-list")
+        check("the promoted study is the current signal", promoted["data"]["state"] == "PROMOTED" and listed["data"]["current"] == [study_id]
+              and study_id in summary)
+        _, book, _ = run("workspace-alpha-team-book", {"as_of": latest})
+        check("the current book uses the latest stored bar", book["data"]["as_of_bar"] == latest and len(book["data"]["positions"]) == 12)
+        _, everything, summary = run("workspace-alpha-team-review-all", {"as_of": latest})
+        check("every tracked study is reviewed in one request", everything["data"]["reviewed"] == 1 and "Not Reviewed" not in summary)
+        _, replayed, _ = run("workspace-alpha-team-replay")
+        check("the study replays from its pinned bars", replayed["data"]["replay_state"] == "REPRODUCED_FROM_PINNED_INPUTS")
+        _, withdrawn, _ = run("workspace-alpha-team-rollback")
+        check("a person can roll the signal back", withdrawn["data"]["state"] == "ROLLED_BACK")
         response, cov, _ = run("workspace-calculator-dataset", {
             "dataset_id": dataset_id, "kind": "ledoit-wolf", "instruments": ["SYN101", "SYN102"],
             "field": "return_1", "inputs": {},

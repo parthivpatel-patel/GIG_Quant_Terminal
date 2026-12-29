@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 from gig.ml.bounded import FAMILIES
-from gig.service.calculator_figures import figures
+from gig.service.calculator_figures import WORKFLOW_FIGURES, figures
 from gig.service.quant_analytics import ANALYSES
 
 STATIC = Path(__file__).resolve().parents[1]/"src/gig/service/static"
@@ -35,7 +35,7 @@ def blocks() -> dict[str, list[tuple[str, str, str]]]:
                     _table("quantAnalytics", analyses))],
         "figures.js": [("  // BEGIN GENERATED CALCULATOR FIGURES\n", "  // END GENERATED CALCULATOR FIGURES",
                         "  const calculatorFigures = {\n" + "".join(
-                            f"    {json.dumps(key)}: {json.dumps(figure, ensure_ascii=False)},\n" for key, figure in figures().items()) + "  };\n")],
+                            f"    {json.dumps(key)}: {json.dumps(figure, ensure_ascii=False)},\n" for key, figure in {**figures(), **WORKFLOW_FIGURES}.items()) + "  };\n")],
         "index.html": [("<!-- BEGIN BOUNDED FAMILIES -->", "<!-- END BOUNDED FAMILIES -->",
                         "".join(f'<option value="{PREFIX}{f.key}">{html.escape(f.label)}</option>' for f in FAMILIES.values())),
                        ("<!-- BEGIN QUANT ANALYTICS -->", "<!-- END QUANT ANALYTICS -->",

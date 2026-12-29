@@ -78,6 +78,10 @@ class CycleServices:
         from gig.service.calculator_journal import CalculatorJournalWorkspace
         return CalculatorJournalWorkspace(self.workspace.base_dir).run(payload)
 
+    def alpha_team(self, payload: dict[str, Any]) -> Contract:
+        from gig.service.alpha_team_workspace import AlphaTeamWorkspace
+        return AlphaTeamWorkspace(self.workspace.base_dir).run(payload)
+
     def research_dataset(self, payload: dict[str, Any]) -> Contract:
         return self._datasets().build(payload)
 

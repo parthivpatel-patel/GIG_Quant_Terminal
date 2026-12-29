@@ -661,7 +661,7 @@ ANALYSES = _declare(
                           {"name": "SYN-MARKET-B", "weight": 90000, "quotes": {"HOLD": {"bid": .56, "ask": .6}, "CUT": {"bid": .38, "ask": .42},
                                                                               "HIKE": {"bid": .01, "ask": .03}}}]}),
     Analysis("factor-discovery", "Factor discovery", model_search.discover_factors, ("returns",),
-             ("volumes", "windows", "horizon", "holdout", "max_selected", "correlation_limit", "replications", "seed"),
+             ("volumes", "windows", "horizon", "holdout", "max_selected", "correlation_limit", "replications", "seed", "exclude"),
              (("Factors that held up", "held_up"), ("Candidates searched", "candidates"), ("Best factor", "best_factor"),
               ("Its later rank correlation", "best_holdout_ic")),
              "Search a fixed list of price and volume factors on earlier dates and test the winners on later dates. "

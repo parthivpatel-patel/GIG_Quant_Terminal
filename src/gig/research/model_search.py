@@ -106,14 +106,43 @@ def _ranks(values: np.ndarray) -> np.ndarray:
     return (rankdata(values, axis=1)-.5)/values.shape[1]-.5
 
 
+def _compose(ranks: dict[str, np.ndarray], recipe: dict[str, Any]) -> np.ndarray:
+    parts = [ranks[name] for name in recipe["parts"]]
+    if recipe["how"] == "SINGLE":
+        return parts[0]
+    if recipe["how"] == "PRODUCT":
+        return _ranks(parts[0]*parts[1])
+    return _ranks(np.sum([sign*part for sign, part in zip(recipe["signs"], parts, strict=True)], axis=0))
+
+
+def recipe_signals(recipes: list[dict[str, Any]], returns: np.ndarray, volumes: np.ndarray | None, windows: list[int]) -> np.ndarray:
+    """Cross-sectional ranks of saved factors, high meaning good. Dates before the longest window are absent.
+
+    Row ``i`` belongs to date ``max(windows)+i`` and uses nothing after it.
+    """
+    start = max(windows)
+    found = _candidates(returns, volumes, sorted(windows))
+    ranks = {name: _ranks(found[name][start:]) for recipe in recipes for name in recipe["parts"]}
+    return np.stack([recipe["direction"]*_compose(ranks, recipe) for recipe in recipes])
+
+
+def holdout_split(periods: int, windows: list[int], horizon: int, share: float) -> int:
+    """First date of the later period, which the search never sees."""
+    return max(windows)+int((periods-horizon-max(windows))*(1-share))
+
+
 def discover_factors(returns, *, volumes=None, windows=None, horizon=1, holdout=.4, max_selected=5, correlation_limit=.7,
-                     replications=1000, seed=0) -> dict:
+                     replications=1000, seed=0, exclude=None) -> dict:
     """Search a fixed grammar of price and volume factors, then test the winners on later dates.
 
     The search period ranks every candidate and the pairwise combinations of its
     six best. Selected factors keep the sign found there. Their later rank
     correlations are tested together, allowing for having picked several.
+    ``exclude`` names factors that may not be selected again.
     """
+    barred = [] if exclude is None else exclude
+    if not isinstance(barred, list) or len(barred) > 256 or any(not isinstance(name, str) or len(name) > 200 for name in barred):
+        raise ValueError("exclude must be a short list of factor names")
     r = checks.array(returns, "returns", dimensions=2, maximum=400_000)
     periods, names = r.shape
     if not 120 <= periods <= 3000 or not 5 <= names <= 300 or r.min() <= -1:
@@ -135,7 +164,7 @@ def discover_factors(returns, *, volumes=None, windows=None, horizon=1, holdout=
     rng = np.random.default_rng(checks.integer(seed, "seed", 0, 2**32-1))
     # A signal known at t is paired with the return from t+1 to t+horizon.
     stop = periods-ahead
-    split = start+int((stop-start)*(1-share))
+    split = holdout_split(periods, spans, ahead, share)
     if split-ahead-start < 40 or stop-split < 40:
         raise ValueError("the search and holdout periods each need at least 40 dates; add history or shorten the windows")
     growth = np.vstack([np.zeros(names), np.cumsum(np.log1p(r), axis=0)])
@@ -145,6 +174,7 @@ def discover_factors(returns, *, volumes=None, windows=None, horizon=1, holdout=
     cut, search = split-start, slice(0, split-ahead-start)
     lags = max(ahead-1, round(4*((split-start)/100)**(2/9)))
     history = {name: _correlation(x, outcome) for name, x in signals.items()}
+    recipes: dict[str, dict[str, Any]] = {name: {"parts": [name], "how": "SINGLE", "signs": [1]} for name in signals}
 
     def strength(name: str) -> float:
         ic = history[name][search]
@@ -154,9 +184,10 @@ def discover_factors(returns, *, volumes=None, windows=None, horizon=1, holdout=
     best = sorted(signals, key=lambda name: (-abs(strength(name)), name))[:6]
     for i, a in enumerate(best):
         for b in best[i+1:]:
-            for label, mixed in ((f"{a} times {b}", signals[a]*signals[b]),
-                                 (f"{a} with {b}", np.sign(strength(a))*signals[a]+np.sign(strength(b))*signals[b])):
-                signals[label] = _ranks(mixed)
+            signs = [int(np.sign(strength(name))) for name in (a, b)]
+            for label, how in ((f"{a} times {b}", "PRODUCT"), (f"{a} with {b}", "SUM")):
+                recipes[label] = {"parts": [a, b], "how": how, "signs": signs}
+                signals[label] = _compose(signals, recipes[label])
                 history[label] = _correlation(signals[label], outcome)
     scores = {name: strength(name) for name in signals}
     labels = sorted(signals, key=lambda name: (-abs(scores[name]), name))
@@ -169,25 +200,26 @@ def discover_factors(returns, *, volumes=None, windows=None, horizon=1, holdout=
     chosen: list[str] = []
     for name in labels:
         overlap = [abs(float(_correlation(signals[name][search], signals[other][search]).mean())) for other in chosen]
-        if len(chosen) < most and scores[name] and max(overlap, default=0.) <= limit:
+        if len(chosen) < most and name not in barred and scores[name] and max(overlap, default=0.) <= limit:
             chosen.append(name)
     if not chosen:
         raise ValueError("no candidate varies across names and dates")
-    signs = np.array([np.sign(scores[name]) for name in chosen])
-    later = np.column_stack([history[name][cut:] for name in chosen])*signs
+    direction = np.array([np.sign(scores[name]) for name in chosen])
+    later = np.column_stack([history[name][cut:] for name in chosen])*direction
     later_error = np.array([_long_run_error(later[:, k], lags) for k in range(len(chosen))])
     later_scale = np.where(later_error > 0, later_error, np.inf)
     null = _block_means(later-later.mean(axis=0), max(ahead, math.ceil(len(later)**(1/3))), draws, rng)/later_scale
     adjusted = _stepdown(later.mean(axis=0)/later_scale, null)
     rows = []
     for k, name in enumerate(chosen):
-        before = float(signs[k]*history[name][search].mean())
-        rows.append({"factor": name, "direction": "HIGH_IS_GOOD" if signs[k] > 0 else "LOW_IS_GOOD", "search_ic": before,
+        before = float(direction[k]*history[name][search].mean())
+        rows.append({"factor": name, "direction": "HIGH_IS_GOOD" if direction[k] > 0 else "LOW_IS_GOOD", "search_ic": before,
                      "search_t": abs(scores[name]), "search_adjusted_p": float(searched[labels.index(name)]),
                      "holdout_ic": float(later[:, k].mean()), "holdout_t": float(later[:, k].mean()/later_scale[k]),
                      "holdout_adjusted_p": float(adjusted[k]), "retained_share": float(later[:, k].mean()/before) if before else None,
-                     "state": "HELD_UP" if adjusted[k] <= .05 else "NOT_CONFIRMED"})
-    blend = _ranks(np.sum([s*signals[name][cut:] for s, name in zip(signs, chosen, strict=True)], axis=0))
+                     "state": "HELD_UP" if adjusted[k] <= .05 else "NOT_CONFIRMED",
+                     "recipe": {**recipes[name], "direction": int(direction[k])}})
+    blend = _ranks(np.sum([s*signals[name][cut:] for s, name in zip(direction, chosen, strict=True)], axis=0))
     order = np.argsort(np.argsort(blend, axis=1, kind="stable"), axis=1, kind="stable")
     size = max(1, names//5)
     weights = ((order >= names-size).astype(float)-(order < size))/size
@@ -195,7 +227,7 @@ def discover_factors(returns, *, volumes=None, windows=None, horizon=1, holdout=
     turnover = float(np.abs(np.diff(book, axis=0)).sum(axis=1).mean()) if len(book) > 1 else 0.
     spread = (book*future[split:stop][::ahead]).sum(axis=1)
     return {"method": "GRAMMAR_FACTOR_SEARCH_WITH_LATER_HOLDOUT", "candidates": len(labels), "names": names,
-            "search_periods": split-ahead-start, "holdout_periods": stop-split, "purged_periods": ahead, "horizon": ahead,
+            "search_periods": split-ahead-start, "holdout_periods": stop-split, "holdout_start": split, "purged_periods": ahead, "horizon": ahead,
             "factors": rows, "held_up": sum(row["state"] == "HELD_UP" for row in rows), "best_factor": rows[0]["factor"],
             "best_holdout_ic": rows[0]["holdout_ic"],
             "blend": {"holdout_ic": float(_correlation(blend, outcome[cut:]).mean()), "long_short_mean": float(spread.mean()),
