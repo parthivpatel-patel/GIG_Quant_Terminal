@@ -1,4 +1,4 @@
-/* Working desks: alpha research inside Signals, book risk inside Risk, option structures inside Options. */
+/* Working desks: alpha research inside Signals, book risk inside Risk, option structures inside Options, funds inside Portfolio. */
 .desk-panel{margin-bottom:24px;min-width:0}
 .desk-panel .panel-header{flex-wrap:wrap;gap:12px}
 .desk-counts,.desk-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:0;margin:0;border-bottom:1px solid var(--border)}
@@ -30,9 +30,9 @@
 .desk-chosen{background:var(--row-hover)}
 .desk-open{background:none;border:0;padding:4px 0;color:var(--accent);font-weight:600;cursor:pointer;text-align:left;overflow-wrap:anywhere}
 .desk-state,.desk-verdict{white-space:nowrap;color:var(--subtle)}
-.desk-promoted,.desk-confirmed,.desk-passed,.desk-proposed,.desk-inside-limits{color:var(--green)}
+.desk-promoted,.desk-confirmed,.desk-passed,.desk-proposed,.desk-inside-limits,.desk-matched{color:var(--green)}
 .desk-waiting-for-approval,.desk-reduced{color:var(--amber)}
-.desk-rolled-back,.desk-stopped,.desk-over-limits,.desk-review{color:var(--red)}
+.desk-rolled-back,.desk-stopped,.desk-over-limits,.desk-review,.desk-breaks{color:var(--red)}
 .desk-detail{border-left:1px solid var(--border);padding:16px 18px;min-width:0;display:grid;gap:14px}
 .desk-detail h3{margin:0;font-size:15px;overflow-wrap:anywhere}
 .desk-detail .desk-facts{border-bottom:0}.desk-detail .desk-facts>div{padding:10px 12px 0 0}
@@ -57,8 +57,8 @@
 .desk-scroll th{text-transform:none;letter-spacing:0}
 .desk-scroll tbody th{color:var(--text);font-weight:500}
 .desk-scroll tbody tr:last-child>*{border-bottom:0}
-#risk-desk .desk-body,#options-desk .desk-body{grid-template-columns:minmax(0,1fr)}
-#risk-desk .desk-detail,#options-desk .desk-detail{border-left:0;border-top:1px solid var(--border)}
+#risk-desk .desk-body,#options-desk .desk-body,#fund-desk .desk-body{grid-template-columns:minmax(0,1fr)}
+#risk-desk .desk-detail,#options-desk .desk-detail,#fund-desk .desk-detail{border-left:0;border-top:1px solid var(--border)}
 .desk-blocks{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,460px),1fr));gap:22px 32px;align-items:start}
 .desk-block{display:grid;gap:8px;min-width:0;justify-items:start}
 .desk-block .desk-scroll{width:100%}
@@ -75,3 +75,12 @@
 .desk-body:empty{display:none}
 #options-desk .desk-body{margin-top:12px;border-top:1px solid var(--border)}
 @media(min-width:800px){#options-desk .desk-form>div:first-child{grid-column:span 2}}
+.desk-inline{width:min(230px,100%)}
+.desk-actions{align-items:end}
+.desk-paste{width:100%}.desk-paste[open]{display:grid;gap:12px}
+.desk-paste summary{cursor:pointer;font-weight:600;font-size:13px}
+.desk-paste label{display:block;font-size:12px;color:var(--subtle);margin-bottom:5px}
+.desk-paste textarea{width:100%;padding:8px 10px;background:var(--bg);color:var(--text);border:1px solid var(--border);font:12px/1.6 "SFMono-Regular",Consolas,monospace}
+.desk-paste button{justify-self:start;min-height:38px;padding:8px 12px}
+.desk-block .desk-form{width:100%;padding-top:4px}
+.desk-entries th.number,.desk-entries td.number{text-align:left;white-space:normal}

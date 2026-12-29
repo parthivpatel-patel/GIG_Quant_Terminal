@@ -85,7 +85,8 @@ def admit_request(payload: Any) -> dict[str, Any]:
     return value
 
 
-def _read_bars(base: Path, request: dict[str, Any]) -> list[dict[str, Any]]:
+def _read_bars(base: Path, request: dict[str, Any], *, names: list[str] | None = None) -> list[dict[str, Any]]:
+    """Every verified bar in the window. With ``names`` only those names are scanned, and only snapshots that supply a row in the window are verified."""
     path = fixed_path(base, "bars.sqlite")
     if not path.is_file():
         raise DatasetUnavailable("no admitted observations")
@@ -96,12 +97,15 @@ def _read_bars(base: Path, request: dict[str, Any]) -> list[dict[str, Any]]:
     start, end = aware_timestamp(request["start"]), aware_timestamp(request["end"])
     with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as connection:
         query = ("SELECT row_json,snapshot_hash,instrument,event,available FROM bar_revisions "
-                 "WHERE source=? AND classification=? AND adjustment='RAW' AND currency=? LIMIT ?")
-        records = connection.execute(query, (request["source"], request["classification"],
-                                            request["currency"], MAX_ARCHIVE_ROWS + 1)).fetchall()
+                 "WHERE source=? AND classification=? AND adjustment='RAW' AND currency=? "
+                 + (f"AND instrument IN ({','.join('?'*len(names))}) " if names is not None else "") + "LIMIT ?")
+        records = connection.execute(query, (request["source"], request["classification"], request["currency"],
+                                            *(names or ()), MAX_ARCHIVE_ROWS + 1)).fetchall()
         if len(records) > MAX_ARCHIVE_ROWS:
             raise ValueError("source archive exceeds declared research scan bound")
         for encoded, identity, instrument, event, available in records:
+            if names is not None and not (start <= aware_timestamp(event) <= end and aware_timestamp(available) <= cutoff):
+                continue
             if not isinstance(identity, str) or len(identity) != 64:
                 raise ValueError("invalid source snapshot identity")
             if identity not in anchors:
