@@ -515,6 +515,15 @@ def replay(corpus: FinancialCorpus, record_id: str) -> dict[str, Any]:
     again: dict[str, Any] | None
     if operation == "statements":
         again = statements(corpus, saved["document_id"], _legacy=legacy)
+    elif operation == "peer-comparison":
+        from gig.financial_intelligence.companies import peer_comparison
+
+        again = peer_comparison(corpus, [{k: c[k] for k in ("company", "document_ids")} for c in saved["companies"]],
+                                saved["period"], saved["as_of"], replay=True)
+    elif operation == "company-brief":
+        from gig.financial_intelligence.companies import company_brief
+
+        again = company_brief(corpus, saved["company"], saved["document_ids"], saved["as_of"], symbol=saved["symbol"], replay=True)
     elif operation == "guidance-history":
         from gig.financial_intelligence.guidance import guidance_history
 

@@ -6,6 +6,7 @@ they read no account, place no order and persist nothing.
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -16,7 +17,7 @@ from gig.microstructure import liquidity, spreads
 from gig.options import books, exotics
 from gig.options import models as option_models
 from gig.portfolio import allocation, construction, dynamic, fund_accounting, rebalance
-from gig.research import bootstrap, cross_section, macro, online, overfitting
+from gig.research import bootstrap, cross_section, macro, model_search, online, overfitting
 from gig.risk import analytics as risk_analytics
 from gig.risk import institutional, stress, var_models
 
@@ -77,6 +78,30 @@ _FORECASTS = [round(.01*((i*31) % 17-8)/8, 5) for i in range(160)]
 _OUTCOMES = [round(f+.02*((i*53) % 37-18)/18*(1+(i > 90)), 5) for i, f in enumerate(_FORECASTS)]
 # Fixed synthetic daily returns with slow volatility waves, for the volatility comparison only.
 _WAVES = [round(.012*(1+.5*(((i//40) % 3)-1))*((i*37) % 23-11)/7, 6) for i in range(420)]
+
+
+def _noise(seed: int, count: int) -> list[float]:
+    """Fixed pseudo-random numbers in (-1, 1) for examples only."""
+    values = []
+    for _ in range(count):
+        seed = (seed*48271) % 2147483647
+        values.append(round(2*seed/2147483647-1, 6))
+    return values
+
+
+def _reversal_panel(periods: int = 260, names: int = 12) -> list[list[float]]:
+    """Synthetic returns in which part of each name's last five days is given back."""
+    shocks = _noise(11, periods*names)
+    panel: list[list[float]] = []
+    for t in range(periods):
+        past = [math.fsum(row[j] for row in panel[-5:]) for j in range(names)]
+        panel.append([round(.012*shocks[t*names+j]-.12*past[j], 6) for j in range(names)])
+    return panel
+
+
+_FEATURES = [list(row) for row in zip(_noise(3, 240), _noise(5, 240), _noise(7, 240), strict=True)]
+_TARGET = [round(.6*row[0]-.3*row[1]+.5*e, 6) for row, e in zip(_FEATURES, _noise(13, 240), strict=True)]
+_FEATURE_NAMES = ["momentum", "reversal", "noise"]
 
 
 def _declare(*rows: Analysis) -> dict[str, Analysis]:
@@ -635,6 +660,43 @@ ANALYSES = _declare(
                                                                                "HIKE": {"bid": .02, "ask": .04}}},
                           {"name": "SYN-MARKET-B", "weight": 90000, "quotes": {"HOLD": {"bid": .56, "ask": .6}, "CUT": {"bid": .38, "ask": .42},
                                                                               "HIKE": {"bid": .01, "ask": .03}}}]}),
+    Analysis("factor-discovery", "Factor discovery", model_search.discover_factors, ("returns",),
+             ("volumes", "windows", "horizon", "holdout", "max_selected", "correlation_limit", "replications", "seed"),
+             (("Factors that held up", "held_up"), ("Candidates searched", "candidates"), ("Best factor", "best_factor"),
+              ("Its later rank correlation", "best_holdout_ic")),
+             "Search a fixed list of price and volume factors on earlier dates and test the winners on later dates. "
+             "Once you have read the later result, it is no longer untouched evidence." + RESEARCH_ONLY,
+             {"returns": _reversal_panel(), "windows": [5, 10, 20], "max_selected": 3, "replications": 400, "seed": 1}),
+    Analysis("model-tuning", "Nested model tuning", model_search.tune_model, ("features", "target"),
+             ("model", "periods", "names", "horizon", "trials", "outer_folds", "inner_folds", "seed"),
+             (("Later-date R-squared", "later_r_squared"), ("With default settings", "default_r_squared"),
+              ("Effect of tuning", "tuning_state"), ("Search optimism", "search_optimism")),
+             "Choose settings inside each training window only, then score them on the dates that follow. The scores "
+             "describe the procedure, not a promise for the suggested settings." + RESEARCH_ONLY,
+             {"features": _FEATURES, "target": _TARGET, "names": _FEATURE_NAMES, "model": "RIDGE", "trials": 12, "seed": 2}),
+    Analysis("feature-contribution", "Feature contribution", model_search.feature_contribution, ("features", "target"),
+             ("periods", "names", "horizon", "folds", "alpha"),
+             (("Top feature", "top_feature"), ("Its share of fit", "top_contribution"), ("Later-date R-squared", "later_r_squared"),
+              ("Helpful features", "helpful_features")),
+             "Divide a ridge model's fit on later dates among its features exactly, by refitting every subset. This "
+             "shows association, not cause." + RESEARCH_ONLY,
+             {"features": _FEATURES, "target": _TARGET, "names": _FEATURE_NAMES}),
+    Analysis("retraining-policy", "Retraining policy", model_search.retraining_policy, ("features", "target"),
+             ("periods", "names", "horizon", "windows", "intervals", "alpha", "refit_cost", "replications", "seed"),
+             (("Refit every", "suggested_refit_every"), ("History kept", "suggested_history"), ("Does refitting help", "retraining_state"),
+              ("Gain over never refitting", "gain_over_never")),
+             "Compare how often to refit and how much history to keep on the same later dates. The suggestion is the "
+             "least refitting that is not clearly worse than the best." + RESEARCH_ONLY,
+             {"features": _FEATURES, "target": [round(y if i < 120 else y-1.1*row[0], 6) for i, (y, row) in
+                                                enumerate(zip(_TARGET, _FEATURES, strict=True))],
+              "names": _FEATURE_NAMES, "windows": [None, 60], "intervals": [5, 20], "replications": 400}),
+    Analysis("feature-drift", "Feature drift", model_search.feature_drift, ("features", "recent_periods"), ("periods", "names"),
+             (("Features that drifted", "drifted"), ("Most changed", "most_changed"), ("Chance under past variation", "most_changed_chance"),
+              ("State", "drift_state")),
+             "Compare the latest stretch of each feature with every earlier stretch of the same length. Drift in "
+             "inputs does not prove worse predictions." + RESEARCH_ONLY,
+             {"features": [[a, b, round(c+(1.2 if i >= 225 else 0), 6)] for i, (a, b, c) in enumerate(_FEATURES)],
+              "names": ["momentum", "reversal", "volatility"], "recent_periods": 15}),
 )
 
 
