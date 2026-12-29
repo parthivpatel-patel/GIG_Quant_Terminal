@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import math
 import sqlite3
+from bisect import bisect_left
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -39,6 +40,9 @@ DATASET_BINDINGS = {
     "pareto-tail": ("returns", frozenset({"return_1"}), "series"),
     "volatility-premium": ("returns", frozenset({"return_1"}), "series"),
     "factor-discovery": ("returns", frozenset({"return_1"}), "panel"),
+    "event-study-panel": ("returns", frozenset({"return_1"}), "panel"),
+    "event-drift": ("returns", frozenset({"return_1"}), "panel"),
+    "cointegrated-basket": ("returns", frozenset({"return_1"}), "panel"),
     "model-tuning": ("features", frozenset({"features"}), "examples"),
     "feature-contribution": ("features", frozenset({"features"}), "examples"),
     "retraining-policy": ("features", frozenset({"features"}), "examples"),
@@ -174,6 +178,38 @@ def dated_examples(document: dict[str, Any], instrument_ids: Any) -> dict[str, A
     rows.sort(key=lambda row: (stamps[row["timestamp"]], row["instrument_id"]))
     return {"features": [[row["features"][name] for name in names] for row in rows], "target": [row["target"] for row in rows],
             "periods": [stamps[row["timestamp"]] for row in rows], "names": names, "horizon": document["request"]["horizon"]}
+
+
+def dated_events(panel: dict[str, Any], events: Any) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Place each event on the first bar at or after it, so an event after the close belongs to the next bar.
+
+    Events for other instruments, outside the window, or on a dropped date are left out and counted.
+    """
+    if not isinstance(events, list) or not 1 <= len(events) <= 1000:
+        raise ValueError("events must list 1 to 1000 records")
+    kept = [(aware_timestamp(stamp), place) for place, stamp in enumerate(panel["timestamps"])]
+    grid: list[tuple[Any, int | None]] = sorted([*kept, *((aware_timestamp(stamp), None) for stamp in panel["dropped_timestamps"])], key=lambda row: row[0])
+    opens = aware_timestamp(panel["request"]["start"])
+    found: list[dict[str, Any]] = []
+    left_out = {"other_instrument": 0, "outside_window": 0, "on_dropped_date": 0}
+    for event in events:
+        if not isinstance(event, dict) or not {"instrument_id", "timestamp"} <= set(event) <= {"instrument_id", "timestamp", "surprise"}:
+            raise ValueError("each stored-bar event needs instrument_id and timestamp, with surprise optional")
+        at = aware_timestamp(event["timestamp"])
+        if event["instrument_id"] not in panel["instruments"]:
+            left_out["other_instrument"] += 1
+            continue
+        place = bisect_left(grid, at, key=lambda row: row[0])
+        if at <= opens or place == len(grid):
+            left_out["outside_window"] += 1
+            continue
+        period = grid[place][1]
+        if period is None:
+            left_out["on_dropped_date"] += 1
+            continue
+        found.append({"period": period, "asset": panel["instruments"].index(event["instrument_id"]),
+                      **({"surprise": event["surprise"]} if "surprise" in event else {})})
+    return found, left_out
 
 
 def _saved_panel_betas(parent: dict[str, Any], dataset: dict[str, Any], instruments: list[str],
@@ -411,7 +447,7 @@ class CalculatorJournalWorkspace:
         return self.journal.save(kind, {**inputs, argument: matrix}, source=source)
 
     def _from_bars(self, payload: dict[str, Any]) -> dict[str, Any]:
-        fields = _fields(payload, {"operation", "kind", "request", "inputs"}, {"operation", "kind", "request", "inputs"})
+        fields = _fields(payload, {"operation", "kind", "request", "inputs", "instruments"}, {"operation", "kind", "request", "inputs"})
         kind, inputs = fields["kind"], fields["inputs"]
         if not isinstance(kind, str) or DATASET_BINDINGS.get(kind, ("", (), ""))[2] != "panel":
             raise ValueError("calculator cannot be bound to a stored bar panel")
@@ -419,7 +455,17 @@ class CalculatorJournalWorkspace:
         if not isinstance(inputs, dict) or {argument, "volumes"} & set(inputs):
             raise ValueError("calculator inputs must leave the panel arguments unbound")
         panel = bar_return_panel(self.directory, fields["request"])
+        if "instruments" in fields:
+            chosen = fields["instruments"]
+            if (not isinstance(chosen, list) or len(chosen) < 2 or any(name not in panel["instruments"] for name in chosen)
+                    or len(set(chosen)) != len(chosen)):
+                raise ValueError("instruments must be two or more distinct names available in the stored panel")
+            columns = [panel["instruments"].index(name) for name in chosen]
+            panel = {**panel, "instruments": chosen, **{key: [[row[k] for k in columns] for row in panel[key]] for key in ("returns", "volumes")}}
         bound = {argument: panel["returns"]}
+        left_out: dict[str, int] | None = None
+        if kind in ("event-study-panel", "event-drift"):
+            bound["events"], left_out = dated_events(panel, inputs.get("events"))
         if kind == "factor-discovery":
             bound["volumes"] = panel["volumes"]
         source = {**{k: panel[k] for k in ("request", "instruments", "excluded_members", "dropped_dates", "universe_sha256", "source_snapshot_sha256")},
@@ -427,6 +473,8 @@ class CalculatorJournalWorkspace:
                   "observations": len(panel["returns"]), "first": panel["timestamps"][0], "last": panel["timestamps"][-1],
                   "membership": "UNIVERSE_KNOWN_AT_START", "revisions": "LATEST_KNOWN_AT_CUTOFF",
                   "extraction": "ALIGNED_BAR_ARCHIVE_NO_IMPUTATION"}
+        if left_out is not None:
+            source["events_left_out"] = left_out
         return self.journal.save(kind, {**inputs, **bound}, source=source)
 
     def _from_record(self, payload: dict[str, Any]) -> dict[str, Any]:

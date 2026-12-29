@@ -112,6 +112,16 @@ _FIGURES: dict[str, dict[str, Any]] = {
                                  x_label="History kept, refit interval", y_label="Squared error"),
     "feature-drift": _figure("bar", "Distance from the past", "feature", (("distance", "Latest stretch"), ("usual_distance", "Usual stretch")),
                              rows="features", y_label="Distance"),
+    "event-study-panel": _figure("line", "Average abnormal return and the range chance alone gives", "offset", (
+        ("cumulative", "Average"), ("chance_low", "Chance, low"), ("chance_high", "Chance, high")), rows="path",
+        x_label="Periods from the event", y_label="Cumulative return", percent=True),
+    "event-drift": _figure("line", "Value of one unit on later events after costs", "period", (("value", "Value"),), rows="book",
+                           x_label="Period", y_label="Value"),
+    "cointegrated-basket": _figure("line", "Basket distance from its mean on later dates", "period", (("z", "Deviations"), ("position", "Position")), rows="path",
+                                   x_label="Period", y_label="Standard deviations"),
+    "volume-profile": _figure("bar", "Volume at each price", "price", (("volume", "Volume"),), rows="levels", x_label="Price", y_label="Volume"),
+    "lead-lag": _figure("line", "Correlation by time shift", "lag", (("correlation", "Correlation"),), rows="curve",
+                        x_label="Lag, positive when the first series leads", y_label="Correlation"),
 }
 
 _BOOK = _figure("bar", "Research weight by name", "instrument", (("weight", "Weight"),), rows="positions", y_label="Weight", percent=True)

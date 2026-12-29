@@ -13,11 +13,19 @@ from typing import Any
 
 from gig.data import bars
 from gig.execution import adaptive, schedule
-from gig.microstructure import liquidity, spreads
+from gig.microstructure import liquidity, profile, spreads
 from gig.options import books, exotics
 from gig.options import models as option_models
 from gig.portfolio import allocation, construction, dynamic, fund_accounting, rebalance
-from gig.research import bootstrap, cross_section, macro, model_search, online, overfitting
+from gig.research import (
+    bootstrap,
+    cross_section,
+    event_driven,
+    macro,
+    model_search,
+    online,
+    overfitting,
+)
 from gig.risk import analytics as risk_analytics
 from gig.risk import institutional, stress, var_models
 
@@ -89,6 +97,39 @@ def _noise(seed: int, count: int) -> list[float]:
     return values
 
 
+def _event_panel() -> dict[str, Any]:
+    """Fixed synthetic names with a jump and a five-day drift in the direction of each surprise."""
+    noise = [_noise(11+2*k, 260) for k in range(6)]
+    rows = [[.01*noise[0][t]*(.6+.2*k)+.008*noise[k][t] for k in range(6)] for t in range(260)]
+    events: list[dict[str, Any]] = []
+    for i in range(29):
+        side = -1 if (i*i+i//3) % 2 else 1
+        events.append({"period": 45+7*i, "asset": (i*5) % 6, "surprise": side*(1+(i*3) % 4)/2})
+        for day in range(6):
+            rows[45+7*i+day][(i*5) % 6] += side*(.004 if day else .02)
+    return {"returns": [[round(x, 6) for x in row] for row in rows], "events": events}
+
+
+def _basket_panel() -> list[list[float]]:
+    """Fixed synthetic names, the third held near the average of the first two."""
+    a, b, c, gap, rows = _noise(13, 420), _noise(17, 420), _noise(19, 420), 0., []
+    for t in range(420):
+        before, gap = gap, .85*gap+.008*c[t]
+        rows.append([round(.01*a[t], 6), round(.01*b[t], 6), round(.005*a[t]+.005*b[t]+gap-before, 6)])
+    return rows
+
+
+def _lead_pair() -> dict[str, Any]:
+    """One fixed synthetic path seen at uneven times, the second series two seconds late."""
+    steps, own, path, other = _noise(23, 1300), _noise(29, 1300), [0.], [0.]
+    for t in range(1300):
+        path.append(path[-1]+.0004*steps[t])
+        other.append(other[-1]+.0001*own[t])
+    first, second = [t for t in range(10, 1300) if t*t % 7 in (1, 2)], [t for t in range(10, 1300) if t*t % 11 in (3, 5)]
+    return {"first_times": first, "first_prices": [round(100*math.exp(path[t]), 5) for t in first],
+            "second_times": second, "second_prices": [round(50*math.exp(path[t-2]+other[t]), 5) for t in second]}
+
+
 def _reversal_panel(periods: int = 260, names: int = 12) -> list[list[float]]:
     """Synthetic returns in which part of each name's last five days is given back."""
     shocks = _noise(11, periods*names)
@@ -102,6 +143,7 @@ def _reversal_panel(periods: int = 260, names: int = 12) -> list[list[float]]:
 _FEATURES = [list(row) for row in zip(_noise(3, 240), _noise(5, 240), _noise(7, 240), strict=True)]
 _TARGET = [round(.6*row[0]-.3*row[1]+.5*e, 6) for row, e in zip(_FEATURES, _noise(13, 240), strict=True)]
 _FEATURE_NAMES = ["momentum", "reversal", "noise"]
+_EVENTS = _event_panel()
 
 
 def _declare(*rows: Analysis) -> dict[str, Analysis]:
@@ -697,6 +739,40 @@ ANALYSES = _declare(
              "inputs does not prove worse predictions." + RESEARCH_ONLY,
              {"features": [[a, b, round(c+(1.2 if i >= 225 else 0), 6)] for i, (a, b, c) in enumerate(_FEATURES)],
               "names": ["momentum", "reversal", "volatility"], "recent_periods": 15}),
+    Analysis("event-study-panel", "Event study across names", event_driven.event_study_panel, ("returns", "events"),
+             ("market", "before", "after", "estimation", "replications", "seed"),
+             (("Return on the event date", "event_return"), ("Chance without a link", "event_chance"), ("Return after the event", "after_return"),
+              ("Chance after the event", "after_chance")),
+             "Average abnormal return around many events, signed by surprise when given. Chance comes from moving whole event "
+             "dates to other dates. This shows association, not cause." + RESEARCH_ONLY,
+             {**_EVENTS, "before": 3, "after": 8, "estimation": 40, "replications": 400}),
+    Analysis("event-drift", "Post-event drift strategy", event_driven.event_drift, ("returns", "events"),
+             ("market", "holds", "delay", "estimation", "cost_bps", "holdout", "replications", "seed"),
+             (("Drift on later events", "state"), ("Chosen holding period", "chosen_hold"), ("Mean later trade after costs", "later_mean"),
+              ("Chance without drift", "later_chance")),
+             "Trade in the direction of each surprise with a market hedge. The holding period is chosen on earlier events and "
+             "scored on later ones after costs." + RESEARCH_ONLY,
+             {**_EVENTS, "holds": [1, 5, 10], "estimation": 40, "replications": 400}),
+    Analysis("cointegrated-basket", "Cointegrated basket", event_driven.cointegrated_basket, ("returns",),
+             ("holdout", "entry", "leave", "stop", "cost_bps", "max_half_life", "simulations", "seed"),
+             (("Is the basket established", "state"), ("Chance without a link", "chance"), ("Half-life in periods", "half_life"),
+              ("Later return after costs", "later_return")),
+             "Fit the most mean-reverting basket of 2 to 8 names on earlier dates and trade it unchanged on later ones. "
+             "Trying many baskets raises the chance of a false find." + RESEARCH_ONLY,
+             {"returns": _basket_panel(), "simulations": 400}),
+    Analysis("volume-profile", "Volume profile", profile.volume_profile, ("prices", "sizes", "tick"), ("value_share",),
+             (("Price with most volume", "peak_price"), ("Value area low", "value_low"), ("Value area high", "value_high"),
+              ("Last price", "last_price_state")),
+             "Volume traded at each price and the narrowest run around the peak that holds most of it. It describes past "
+             "trades and is not a forecast." + RESEARCH_ONLY,
+             {"prices": _PRINTS, "sizes": _SIZES, "tick": .01}),
+    Analysis("lead-lag", "Lead and lag between two series", profile.lead_lag, ("first_times", "first_prices", "second_times", "second_prices", "lags"),
+             ("replications", "seed"),
+             (("Which moves first", "leader"), ("Lag with the strongest link", "best_lag"), ("Correlation there", "best_correlation"),
+              ("Chance the order is random", "direction_chance")),
+             "Correlate two unevenly timed price series at a range of time shifts without filling gaps. A positive lag means the "
+             "first series moves first. A lead may be too short to trade." + RESEARCH_ONLY,
+             {**_lead_pair(), "lags": [-6, -4, -2, 0, 2, 4, 6], "replications": 200}),
 )
 
 

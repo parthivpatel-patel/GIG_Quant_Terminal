@@ -200,6 +200,22 @@ def main():
         check("the study replays from its pinned bars", replayed["data"]["replay_state"] == "REPRODUCED_FROM_PINNED_INPUTS")
         _, withdrawn, _ = run("workspace-alpha-team-rollback")
         check("a person can roll the signal back", withdrawn["data"]["state"] == "ROLLED_BACK")
+        window = {"source": source, "classification": "SYNTHETIC", "currency": "USD", "universe_id": source, "start": start.isoformat(),
+                  "end": latest, "as_of": latest, "adjustment": "RAW"}
+        events = [{"instrument_id": names[i*5 % 12], "timestamp": (start+timedelta(days=80+13*i, hours=1)).isoformat(), "surprise": (-1)**i*.1}
+                  for i in range(32)]
+        for kind, analysis, more, label in (
+                ("events", "event-study-panel", {"inputs": {"events": [*events, {**events[0], "instrument_id": "SYN999"}], "replications": 200}},
+                 "Chance after the event"),
+                ("event-drift", "event-drift", {"inputs": {"events": events, "holds": [1, 5], "replications": 200}}, "Chosen holding period"),
+                ("basket", "cointegrated-basket", {"inputs": {"simulations": 200}, "instruments": names[:3]}, "Is the basket established")):
+            response, studied, summary = run("workspace-calculator-"+kind, {"request": window, **more})
+            data = studied.get("data") or {}
+            check(kind+" reads the stored bars and is drawn", response.status == 200 and data.get("kind") == analysis and label in summary
+                  and data["source"]["dataset_classification"] == "SYNTHETIC" and page.locator("#analysis-figures svg").count() == 1)
+            if kind == "events":
+                check("an event after the close is placed on the next bar and an unknown name is counted",
+                      data["inputs"]["events"][0]["period"] == 80 and data["source"]["events_left_out"]["other_instrument"] == 1)
         response, cov, _ = run("workspace-calculator-dataset", {
             "dataset_id": dataset_id, "kind": "ledoit-wolf", "instruments": ["SYN101", "SYN102"],
             "field": "return_1", "inputs": {},
@@ -268,6 +284,9 @@ def main():
         check("local volatility record replays from its pinned grid", response.status == 200
               and replay["data"]["record_id"] == record["record_id"]
               and replay["data"]["replay_state"] == "REPRODUCED_FROM_PINNED_INPUTS")
+        for kind in ("event-study-panel", "cointegrated-basket", "volume-profile", "lead-lag"):
+            run(kind)
+            page.locator("#analysis-summary").screenshot(path=str(args.evidence_dir/(kind+".png")))
         run("performance-attribution")
         page.locator("#analysis-figures summary").first.click()
         for theme in ("dark", "light"):
