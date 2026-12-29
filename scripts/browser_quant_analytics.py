@@ -297,6 +297,50 @@ def main():
                      "term-structure-carry", "variance-carry", "smile-outliers"):
             run(kind)
             page.locator("#analysis-summary").screenshot(path=str(args.evidence_dir/(kind+".png")))
+        form = page.locator("#calculator-form")
+        changed = []
+        for kind in page.locator("#analytics-kind option").evaluate_all("options=>options.map(option=>option.value)"):
+            page.locator("#analytics-kind").select_option(kind)
+            before = page.locator("#analytics-input").input_value()
+            again = page.evaluate("()=>window.GigCalculatorForm.reread()")
+            if not again["same"] or page.locator("#analytics-input").input_value() != before or not form.locator("input,textarea,select").count():
+                changed.append(kind)
+        check("every menu entry has a form that reads back exactly the same request " + ",".join(changed), not changed)
+
+        def sent():
+            return json.loads(page.locator("#analytics-input").input_value())
+
+        page.locator("#analytics-kind").select_option("option-strategy")
+        form.get_by_label("Strike, row 2").fill("115")
+        form.get_by_label("Kind, row 1").select_option("PUT")
+        form.get_by_role("button", name="Add a row").click()
+        check("rows are edited, chosen from fixed options and added", [leg["strike"] for leg in sent()["legs"]] == [100, 115, 115] and sent()["legs"][0]["kind"] == "PUT")
+        form.get_by_label("Premium, row 1").fill("five")
+        before = len(posts)
+        page.locator("#run-analysis").click()
+        check("an unreadable number is explained and stops the run", len(posts) == before and "not a number" in form.inner_text()
+              and page.evaluate("document.activeElement.getAttribute('aria-label')") == "Premium, row 1" and sent()["legs"][0]["premium"] == 5)
+        page.locator("#workbench").screenshot(path=str(args.evidence_dir/"form-problem.png"))
+        form.get_by_label("Premium, row 1").fill("5.5")
+        with page.expect_response(lambda response: "/api/v1/analytics/option-strategy" in response.url) as exchange:
+            page.locator("#run-analysis").click()
+        check("the form's request is the one that is sent", exchange.value.status == 200 and json.loads(exchange.value.request.post_data)["legs"][0]["premium"] == 5.5)
+        page.locator("#analytics-kind").select_option("minimum-cvar")
+        table = "date,SYN1,SYN2\n" + "\n".join(f"2026-01-{day:02},{day % 5/100-.02:.3f},{day % 3/100-.01:.3f}" for day in range(1, 29))
+        form.locator("input[type=file]").first.set_input_files({"name": "returns.csv", "mimeType": "text/csv", "buffer": table.encode()})
+        page.wait_for_function("document.getElementById('calculator-form').innerText.includes('28 rows')")
+        loaded = sent()
+        check("a spreadsheet of returns loads without its dates and headings", len(loaded["scenarios"]) == 28 and loaded["scenarios"][0] == [-.01, 0]
+              and "Left out the heading row and the first column" in form.inner_text())
+        page.locator("#analytics-kind").select_option("order-replay")
+        form.get_by_label("Add an optional setting").select_option("levels")
+        check("an optional setting is added with its usual value", sent()["levels"] == 5)
+        form.get_by_role("button", name="Remove levels").click()
+        check("and can be removed again", "levels" not in sent())
+        page.locator("#analytics-input").fill('{"timestamp_ns": 1700000000000000001}')
+        check("numbers too long for the browser are left to the text", "too long" in form.inner_text() and "0000001" in page.locator("#analytics-input").input_value())
+        page.locator("#analytics-kind").select_option("greek-hedge")
+        page.locator("#workbench").screenshot(path=str(args.evidence_dir/"form-greek-hedge.png"))
         run("performance-attribution")
         page.locator("#analysis-figures summary").first.click()
         for theme in ("dark", "light"):

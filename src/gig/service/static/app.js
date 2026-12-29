@@ -1494,6 +1494,7 @@
     if (kind === "workspace-offline-dispatch" && workflowReferences.prepared_allocation_id) example.allocation_id = workflowReferences.prepared_allocation_id;
     if (kind === "workspace-offline-fill" && workflowReferences.prepared_client_ids.length) example.client_id = workflowReferences.prepared_client_ids[0];
     $("analytics-input").value = JSON.stringify(example, null, 2);
+    window.GigCalculatorForm?.sync();
     $("run-analysis").textContent = workspaceActions[kind] ? (kind === "workspace-simulate" ? "Run offline simulation" : kind === "workspace-research" ? "Run and save research" : "Admit and save locally") : "Run local calculation";
     if (kind === "workspace-train-sequence") $("run-analysis").textContent = "Train CPU research model";
     if (kind === "workspace-predict-sequence") $("run-analysis").textContent = "Run saved model inference";
