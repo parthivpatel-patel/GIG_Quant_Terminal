@@ -17,7 +17,7 @@ from typing import Any
 from gig.data.validated import CLASSIFICATIONS
 from gig.portfolio.fund_accounting import _text, fund_returns
 from gig.portfolio.fund_book import NotValued, admit_entry, admit_terms, rebuild, reconcile, report
-from gig.research.persisted_data import DatasetUnavailable, _read_bars, admit_request, digest
+from gig.research.persisted_data import digest, named_bars
 from gig.service.contracts import Contract, State
 from gig.service.event_ledger import EventLedger
 from gig.service.serialization import dumps, loads, public_error
@@ -91,27 +91,14 @@ class FundWorkspace:
 
     def _stored(self, fund: dict[str, Any], names: dict[str, str], start: date, moment: datetime) -> dict[str, dict[str, str]]:
         """The newest known raw close of each name on each date since ``start``."""
-        found: dict[str, dict[str, tuple[Any, Any, str]]] = {}
         if fund["source"] is None:
             return {}
+        found: dict[str, dict[str, str]] = {}
         for code in sorted(set(names.values())):
-            wanted = sorted(name for name, its in names.items() if its == code)
-            begin = datetime(start.year, start.month, start.day, tzinfo=UTC)
-            if begin >= moment:
-                continue
-            request = admit_request({"source": fund["source"], "classification": fund["classification"], "currency": code, "universe_id": "fund", "start": begin.isoformat(),
-                                     "end": moment.isoformat(), "as_of": moment.isoformat(), "decision_delay_seconds": 0, "horizon": 1, "lookback": 2, "adjustment": "RAW"})
-            try:
-                rows = _read_bars(self.directory.absolute(), request, names=wanted)
-            except DatasetUnavailable:
-                continue
-            for row in rows:
-                at, known = aware_timestamp(row["timestamp"]), aware_timestamp(row["available_at"])
-                days = found.setdefault(row["instrument_id"], {})
-                key = at.date().isoformat()
-                if key not in days or (at, known) > days[key][:2]:
-                    days[key] = (at, known, format(Decimal(str(row["close"])), "f"))
-        return {name: {day: price for day, (_, _, price) in sorted(rows.items())} for name, rows in found.items()}
+            rows = named_bars(self.directory, source=fund["source"], classification=fund["classification"], currency=code, names=[name for name, its in names.items() if its == code],
+                              start=datetime(start.year, start.month, start.day, tzinfo=UTC), moment=moment)
+            found.update({name: {day: format(Decimal(str(row["close"])), "f") for day, row in days.items()} for name, days in rows.items()})
+        return found
 
     def _frozen(self, row: dict[str, Any]) -> dict[str, dict[str, str]]:
         closes: dict[str, dict[str, str]] = {}

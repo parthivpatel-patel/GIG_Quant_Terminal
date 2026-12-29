@@ -292,6 +292,26 @@ def bar_return_panel(base_dir: Path, payload: Any, *, members: list[str] | None 
             "universe_sha256": universe["source_sha256"] if members is None else None, "source_snapshot_sha256": sorted(source_hashes)}
 
 
+def named_bars(base_dir: Path, *, source: str, classification: str, currency: str, names: list[str], start: Any, moment: Any) -> dict[str, dict[str, dict[str, Any]]]:
+    """The newest raw bar known at ``moment`` for each name on each UTC date since ``start``. Names without bars are absent."""
+    begin, cutoff = aware_timestamp(start), aware_timestamp(moment)
+    if begin >= cutoff or not names:
+        return {}
+    request = admit_request({"source": source, "classification": classification, "currency": currency, "universe_id": "named", "start": begin.isoformat(), "end": cutoff.isoformat(),
+                             "as_of": cutoff.isoformat(), "decision_delay_seconds": 0, "horizon": 1, "lookback": 2, "adjustment": "RAW"})
+    try:
+        rows = _read_bars(Path(base_dir).absolute(), request, names=sorted(set(names)))
+    except DatasetUnavailable:
+        return {}
+    found: dict[str, dict[str, tuple[Any, Any, dict[str, Any]]]] = {}
+    for row in rows:
+        at, known = aware_timestamp(row["timestamp"]), aware_timestamp(row["available_at"])
+        days, key = found.setdefault(row["instrument_id"], {}), at.date().isoformat()
+        if key not in days or (at, known) > days[key][:2]:
+            days[key] = (at, known, row)
+    return {name: {day: row for day, (_, _, row) in sorted(rows_.items())} for name, rows_ in found.items()}
+
+
 def stored_catalog(base_dir: Path) -> dict[str, Any]:
     """What the archive holds: each bar source with its names and dates, and the newest revision of each universe."""
     base = Path(base_dir).absolute()
