@@ -2975,8 +2975,8 @@
       if (data.typical_dates_to_confirm) entries.push(["Typical dates to confirm", data.typical_dates_to_confirm], ["Typical dates to notice a failure", data.typical_dates_to_notice_failure]);
       if (data.operation === "alpha-team-review") {
         entries.push(["Later dates scored", data.new_dates]);
-        if (data.new_dates) entries.push(["Known before approval", data.dates_known_before_approval], ["Mean / expected rank correlation", `${data.mean_ic.toFixed(3)} / ${data.expected_ic.toFixed(3)}`],
-          ["Evidence it works / it fails", `${data.evidence_it_works.toPrecision(3)} / ${data.evidence_it_fails.toPrecision(3)} · ${data.evidence_needed} needed`],
+        if (data.new_dates) entries.push(["Dates already known when approved", data.dates_known_before_approval], ["Mean / expected rank correlation", `${data.mean_ic.toFixed(3)} / ${data.expected_ic.toFixed(3)}`],
+          ["Evidence it works / it fails", `${[data.evidence_it_works, data.evidence_it_fails].map(value => value.toLocaleString("en-US", { maximumSignificantDigits: 3 })).join(" / ")} · ${data.evidence_needed} needed`],
           ["Return after costs", percent(data.net_return)], ["Largest fall", percent(data.largest_fall)]);
       }
       if (Array.isArray(data.studies)) entries.push(["Studies", data.studies.length], ["Waiting for approval", data.waiting_for_approval], ["Current signals", data.current.join("\n") || "None"]);
