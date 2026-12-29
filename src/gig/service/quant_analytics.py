@@ -6,6 +6,7 @@ they read no account, place no order and persist nothing.
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -93,7 +94,7 @@ def _reversal_panel(periods: int = 260, names: int = 12) -> list[list[float]]:
     shocks = _noise(11, periods*names)
     panel: list[list[float]] = []
     for t in range(periods):
-        past = [sum(row[j] for row in panel[-5:]) for j in range(names)]
+        past = [math.fsum(row[j] for row in panel[-5:]) for j in range(names)]
         panel.append([round(.012*shocks[t*names+j]-.12*past[j], 6) for j in range(names)])
     return panel
 
