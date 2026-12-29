@@ -25,6 +25,7 @@ from gig.research import (
     model_search,
     online,
     overfitting,
+    volatility_strategies,
 )
 from gig.risk import analytics as risk_analytics
 from gig.risk import institutional, stress, var_models
@@ -130,6 +131,42 @@ def _lead_pair() -> dict[str, Any]:
             "second_times": second, "second_prices": [round(50*math.exp(path[t-2]+other[t]), 5) for t in second]}
 
 
+def _member_panel() -> list[list[float]]:
+    """Fixed synthetic index members that share one market move."""
+    market, own = _noise(31, 300), [_noise(37+2*k, 300) for k in range(5)]
+    return [[round((.008+.001*k)*market[t]+(.012+.002*k)*own[k][t], 6) for k in range(5)] for t in range(300)]
+
+
+def _volatility_waves(count: int = 700) -> dict[str, Any]:
+    """Fixed synthetic returns with slow swings in volatility, and quotes a little above the volatility then in force."""
+    noise = _noise(41, count)
+    level = [.014+.008*(((t//35)*5) % 7-3)/3 for t in range(count)]
+    return {"returns": [round(level[t]*noise[t], 6) for t in range(count)],
+            "implied": [round(level[t]*.5774*15.875*(1.12+.05*(((t//21)*3) % 5-2)/2), 6) for t in range(count)]}
+
+
+def _futures_curve(count: int = 500) -> dict[str, Any]:
+    """Fixed synthetic volatility index with two futures that sit above it when it is calm."""
+    noise, spot, rows = _noise(43, count), 17., []
+    for t in range(count):
+        spot = max(9., spot+.05*(17-spot)+1.4*noise[t])
+        days = 21-t % 21
+        front, second = (spot+(18.5-spot)*d/(d+25)+.035*d for d in (days, days+21))
+        rows.append((round(spot, 4), round(front, 4), round(second, 4), days))
+    spots, fronts, seconds, left = (list(column) for column in zip(*rows, strict=True))
+    return {"spot": spots, "front": fronts, "second": seconds, "days_to_expiry": left}
+
+
+def _smile_quotes() -> list[dict[str, Any]]:
+    """Two fixed synthetic smiles. One quote on each is moved away from its neighbours."""
+    strikes, slices = [round(-.3+.05*i, 2) for i in range(13)], []
+    for ttm, base, odd, shift in ((.25, .2, 4, .015), (.5, .21, 8, -.012)):
+        middle = [base-.12*k+.35*k*k+(shift if i == odd else .0004*((i*7) % 5-2)) for i, k in enumerate(strikes)]
+        slices.append({"ttm": ttm, "log_moneyness": strikes, "bid_volatilities": [round(v-.002, 6) for v in middle],
+                       "ask_volatilities": [round(v+.002, 6) for v in middle]})
+    return slices
+
+
 def _reversal_panel(periods: int = 260, names: int = 12) -> list[list[float]]:
     """Synthetic returns in which part of each name's last five days is given back."""
     shocks = _noise(11, periods*names)
@@ -144,6 +181,7 @@ _FEATURES = [list(row) for row in zip(_noise(3, 240), _noise(5, 240), _noise(7, 
 _TARGET = [round(.6*row[0]-.3*row[1]+.5*e, 6) for row, e in zip(_FEATURES, _noise(13, 240), strict=True)]
 _FEATURE_NAMES = ["momentum", "reversal", "noise"]
 _EVENTS = _event_panel()
+_WAVED = _volatility_waves()
 
 
 def _declare(*rows: Analysis) -> dict[str, Analysis]:
@@ -773,6 +811,41 @@ ANALYSES = _declare(
              "Correlate two unevenly timed price series at a range of time shifts without filling gaps. A positive lag means the "
              "first series moves first. A lead may be too short to trade." + RESEARCH_ONLY,
              {**_lead_pair(), "lags": [-6, -4, -2, 0, 2, 4, 6], "replications": 200}),
+    Analysis("dispersion-trade", "Index against member volatility", volatility_strategies.dispersion_trade,
+             ("returns", "weights", "implied_volatilities", "index_volatility"), ("horizon", "vega", "cost_points", "annualization"),
+             (("Which side is dear", "state"), ("Implied correlation", "implied_correlation"), ("Forecast correlation", "forecast_correlation"),
+              ("Gap needed after error and cost", "gap_needed")),
+             "Compare the correlation implied by index and member volatility with a forecast tested on later dates, and size both sides so "
+             "a proportional move in every volatility nets to zero." + RESEARCH_ONLY,
+             {"returns": _member_panel(), "weights": [.3, .25, .2, .15, .1], "implied_volatilities": [.12, .14, .16, .18, .2],
+              "index_volatility": .125, "horizon": 10, "cost_points": .002}),
+    Analysis("volatility-target", "Volatility target", volatility_strategies.volatility_target, ("returns",),
+             ("target", "half_lives", "max_exposure", "band", "cost_bps", "holdout", "replications", "seed", "annualization"),
+             (("Later volatility", "later_volatility"), ("Against a constant share", "state"), ("Gain in Sharpe ratio", "sharpe_gain"),
+              ("Latest exposure", "latest_exposure")),
+             "Scale exposure to hold volatility near a target. The memory of the forecast is chosen on earlier dates, and later dates are "
+             "compared with a constant share after costs." + RESEARCH_ONLY,
+             {"returns": _WAVED["returns"], "target": .1, "replications": 400}),
+    Analysis("term-structure-carry", "Volatility futures carry", volatility_strategies.term_structure_carry,
+             ("spot", "front", "second", "days_to_expiry"),
+             ("thresholds", "cost_points", "spike", "loss_limit", "holdout", "replications", "seed", "annualization"),
+             (("Result on later dates", "state"), ("Chance without an edge", "later_chance"), ("Largest later fall", "largest_fall"),
+              ("Latest signal", "latest_signal")),
+             "Trade volatility-index futures against the slope of their curve, sized by a stated spike. The threshold is chosen on earlier "
+             "dates and scored on later ones after costs." + RESEARCH_ONLY,
+             {**_futures_curve(), "replications": 400}),
+    Analysis("variance-carry", "Selling variance against a forecast", volatility_strategies.variance_carry, ("returns", "implied"),
+             ("days", "margins", "cost_points", "stress_multiple", "loss_limit", "holdout", "replications", "seed", "annualization"),
+             (("Result on later dates", "state"), ("Chance without an edge", "later_chance"), ("Mean of the worst tenth", "worst_tenth_mean"),
+              ("Latest signal", "latest_signal")),
+             "Sell variance only when the quote is dear against a forecast made from past data, in separate periods sized by a stated "
+             "stress. The later record must also absorb the worst period in the history." + RESEARCH_ONLY,
+             {**_WAVED, "replications": 400}),
+    Analysis("smile-outliers", "Option quotes out of line", volatility_strategies.smile_outliers, ("slices",), ("tolerance", "minimum_edge"),
+             (("Quotes out of line", "outliers"), ("Largest is", "best"), ("Its log moneyness", "best_log_moneyness"), ("Its edge in volatility", "best_edge")),
+             "Fit each expiry without one strike at a time and flag bids above or asks below the fit. Stale quotes also look out of "
+             "line." + RESEARCH_ONLY,
+             {"slices": _smile_quotes()}),
 )
 
 

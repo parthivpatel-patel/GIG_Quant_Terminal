@@ -122,6 +122,16 @@ _FIGURES: dict[str, dict[str, Any]] = {
     "volume-profile": _figure("bar", "Volume at each price", "price", (("volume", "Volume"),), rows="levels", x_label="Price", y_label="Volume"),
     "lead-lag": _figure("line", "Correlation by time shift", "lag", (("correlation", "Correlation"),), rows="curve",
                         x_label="Lag, positive when the first series leads", y_label="Correlation"),
+    "dispersion-trade": _figure("line", "Correlation among members and the level implied today", "period", (
+        ("correlation", "Realized"), ("implied", "Implied today")), rows="history", x_label="Period", y_label="Correlation"),
+    "volatility-target": _figure("line", "Value of one unit on later dates", "period", (
+        ("value", "Volatility target"), ("constant_value", "Constant share")), rows="path", x_label="Period", y_label="Value"),
+    "term-structure-carry": _figure("line", "Value of one unit on later dates after costs", "period", (("value", "Value"),), rows="path",
+                                    x_label="Period", y_label="Value"),
+    "variance-carry": _figure("line", "Quoted and later realized volatility", "period", (
+        ("implied", "Quoted"), ("realized", "Realized"), ("forecast", "Forecast")), rows="path", x_label="Period", y_label="Volatility", percent=True),
+    "smile-outliers": _figure("line", "Quotes and the smile fitted without them", "log_moneyness", (
+        ("bid", "Bid"), ("ask", "Ask"), ("fitted", "Fitted")), rows="smile", x_label="Log forward moneyness", y_label="Volatility", percent=True),
 }
 
 _BOOK = _figure("bar", "Research weight by name", "instrument", (("weight", "Weight"),), rows="positions", y_label="Weight", percent=True)

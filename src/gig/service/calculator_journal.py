@@ -43,6 +43,8 @@ DATASET_BINDINGS = {
     "event-study-panel": ("returns", frozenset({"return_1"}), "panel"),
     "event-drift": ("returns", frozenset({"return_1"}), "panel"),
     "cointegrated-basket": ("returns", frozenset({"return_1"}), "panel"),
+    "dispersion-trade": ("returns", frozenset({"return_1"}), "panel"),
+    "volatility-target": ("returns", frozenset({"return_1"}), "series"),
     "model-tuning": ("features", frozenset({"features"}), "examples"),
     "feature-contribution": ("features", frozenset({"features"}), "examples"),
     "retraining-policy": ("features", frozenset({"features"}), "examples"),
