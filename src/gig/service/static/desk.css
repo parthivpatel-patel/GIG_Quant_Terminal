@@ -58,7 +58,7 @@
 .desk-scroll tbody th{color:var(--text);font-weight:500}
 .desk-scroll tbody tr:last-child>*{border-bottom:0}
 #risk-desk .desk-body,#options-desk .desk-body,#fund-desk .desk-body,#execution-desk .desk-body,#command-desk .desk-body{grid-template-columns:minmax(0,1fr)}
-#command-desk .desk-scroll th:first-child{min-width:0}
+#command-desk .desk-scroll th:first-child,#scores-desk .desk-body .desk-scroll th:first-child{min-width:0}
 #risk-desk .desk-detail,#options-desk .desk-detail,#fund-desk .desk-detail,#execution-desk .desk-detail{border-left:0;border-top:1px solid var(--border)}
 .desk-blocks{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,460px),1fr));gap:22px 32px;align-items:start}
 .desk-block{display:grid;gap:8px;min-width:0;justify-items:start}

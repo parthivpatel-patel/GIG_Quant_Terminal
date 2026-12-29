@@ -93,7 +93,7 @@
     form.append(names, bind("risk-name", "Book name", input("text", { maxLength: 64 }), draft, "name"), bind("risk-stored", "Stored bars", select(usable.map((item) => [sourceKey(item), sourceLabel(item)])), draft, "stored"),
       bind("risk-adjustment", "Price adjustment", select(["RAW", "SPLIT_ADJUSTED", "TOTAL_RETURN_ADJUSTED"].map((value) => [value, words(value)])), draft, "adjustment"),
       bind("risk-cash", `Cash, ${bars.currency} (negative if borrowed)`, input("number", { step: "any" }), draft, "cash"));
-    form.querySelector("#risk-stored").addEventListener("change", () => render());
+    form.querySelector("#risk-stored").addEventListener("change", (event) => { draft.stored = event.target.value; render(); });
     if (state.studies.length) {
       const group = el("fieldset"), row = el("div", "desk-limits"), use = button("Fill holdings from this signal", fill); use.id = "risk-fill";
       if (!draft.study) draft.study = state.studies[0].study_id;
@@ -194,6 +194,8 @@
   }
 
   function render() {
+    const opened = root.querySelector("details.desk-new");
+    if (opened) draft.open = opened.open;
     root.classList.toggle("hidden", !visible());
     if (!visible()) return;
     const held = document.activeElement && root.contains(document.activeElement) ? document.activeElement.id : "";

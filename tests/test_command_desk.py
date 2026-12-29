@@ -28,7 +28,7 @@ class CommandDeskTests(unittest.TestCase):
         self.assertEqual(found["sources"], 0)
         self.assertTrue(found["broker_connectivity_disabled"])
         self.assertEqual([row["desk"] for row in found["desks"]],
-                         ["Markets", "Statistical arbitrage", "Models", "Research", "News", "Alpha team",
+                         ["Markets", "Statistical arbitrage", "Models", "Scores", "Research", "News", "Alpha team",
                           "Book risk", "Options", "Fund", "Execution"])
         self.assertTrue(all(row["latest"] == "None saved" for row in found["desks"]))
 

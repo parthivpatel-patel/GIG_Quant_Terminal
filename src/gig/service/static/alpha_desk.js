@@ -162,7 +162,7 @@
     }
     const form = el("form", "desk-form");
     const add = (key, label, control) => { control.required = true; const cell = field(`desk-${key}`, label, control); control.value = draft[key]; control.addEventListener("input", () => { draft[key] = control.value; }); form.append(cell); return control; };
-    add("stored", "Stored bars", select(usable.map((item) => [sourceKey(item), sourceLabel(item)]))).addEventListener("change", () => { draft.start = draft.end = ""; render(); });
+    add("stored", "Stored bars", select(usable.map((item) => [sourceKey(item), sourceLabel(item)]))).addEventListener("change", (event) => { draft.stored = event.target.value; draft.start = draft.end = ""; render(); });
     add("universe_id", "Universe", select(fitting.map((item) => [item.universe_id, `${item.universe_id} · ${item.members.length} names, known from ${day(item.known_from)}`])));
     const dates = { min: day(source.first), max: day(source.last) };
     add("start", "First date", input("date", dates)); add("end", "Last date", input("date", dates));
@@ -184,6 +184,8 @@
   }
 
   function render() {
+    const opened = root.querySelector("details.desk-new");
+    if (opened) draft.open = opened.open;
     root.classList.toggle("hidden", !visible());
     if (!visible()) return;
     const held = document.activeElement && root.contains(document.activeElement) ? document.activeElement.id : "";

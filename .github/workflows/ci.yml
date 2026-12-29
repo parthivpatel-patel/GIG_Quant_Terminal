@@ -201,6 +201,8 @@ jobs:
         run: python scripts/browser_operations_desk.py --evidence-dir /tmp/ci-browser-operations-desk --axe /tmp/axe/package/axe.min.js
       - name: Chromium command desk for saved research counts
         run: python scripts/browser_command_desk.py --evidence-dir /tmp/ci-browser-command-desk --axe /tmp/axe/package/axe.min.js
+      - name: Chromium scores desk from a saved dataset to factor ranks
+        run: python scripts/browser_scores_desk.py --evidence-dir /tmp/ci-browser-scores-desk --axe /tmp/axe/package/axe.min.js
       - name: Chromium registry calculators
         run: python scripts/browser_quant_analytics.py --evidence-dir /tmp/ci-browser-quant-analytics --axe /tmp/axe/package/axe.min.js
       - uses: actions/upload-artifact@v4
@@ -241,4 +243,5 @@ jobs:
             /tmp/ci-browser-research-desk
             /tmp/ci-browser-operations-desk
             /tmp/ci-browser-command-desk
+            /tmp/ci-browser-scores-desk
             /tmp/ci-browser-quant-analytics

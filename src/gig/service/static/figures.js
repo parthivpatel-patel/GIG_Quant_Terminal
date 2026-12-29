@@ -77,6 +77,7 @@
     "models-desk-path": {"shape": "line", "title": "Later-date score and the return that followed", "y": [["prediction", "Score"], ["target", "Later return"]], "x_label": "Later date", "y_label": "Return", "rows": "path"},
     "markets-desk-close": {"shape": "line", "title": "Stored close", "y": [["close", "Close"]], "x_label": "Day", "y_label": "Close", "rows": "path"},
     "research-desk-weights": {"shape": "bar", "title": "Research weight by name", "x": "instrument", "y": [["weight", "Weight"]], "x_label": "Name", "y_label": "Weight", "rows": "ranking"},
+    "scores-desk-ranks": {"shape": "bar", "title": "Research score by name", "x": "instrument", "y": [["score", "Score"]], "x_label": "Name", "y_label": "Score", "rows": "scores"},
     "fund-unit-price": {"shape": "line", "title": "Value of one unit", "y": [["unit_price", "Unit value"]], "x_label": "Priced day", "y_label": "Unit value", "rows": "path"},
     "fund-profit": {"shape": "bar", "title": "Profit by source", "x": "source", "y": [["profit", "Profit"]], "y_label": "Profit", "rows": "profit_by_source"},
     "options-desk-price": {"shape": "line", "title": "Profit by underlying price", "x": "price", "y": [["today", "Today"], ["halfway", "Halfway to the first expiry"], ["first_expiry", "At the first expiry"]], "x_label": "Underlying price", "y_label": "Profit", "rows": "path"},

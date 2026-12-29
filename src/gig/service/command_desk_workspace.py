@@ -19,6 +19,7 @@ from gig.service.operations_desk_workspace import OperationsDeskWorkspace
 from gig.service.options_desk_workspace import OptionsDeskWorkspace
 from gig.service.pairs_desk_workspace import PairsDeskWorkspace
 from gig.service.research_desk_workspace import ResearchDeskWorkspace
+from gig.service.scores_desk_workspace import ScoresDeskWorkspace
 from gig.service.serialization import public_error
 from gig.service.workspace import _fields
 
@@ -56,6 +57,7 @@ class CommandDeskWorkspace:
         markets = self._data(MarketsDeskWorkspace(self.directory))
         pairs = self._data(PairsDeskWorkspace(self.directory))
         models = self._data(ModelsDeskWorkspace(self.directory))
+        scores = self._data(ScoresDeskWorkspace(self.directory))
         research = self._data(ResearchDeskWorkspace(self.directory))
         news = self._data(NewsDeskWorkspace(self.directory))
         alpha = self._data(AlphaTeamWorkspace(self.directory))
@@ -68,6 +70,7 @@ class CommandDeskWorkspace:
             self._row("Markets", "markets", len(markets["bars"]), markets["bars"][0]["source"] if markets["bars"] else None),
             self._row("Statistical arbitrage", "stat-arb", len(pairs["runs"]), pairs["runs"][0]["source"] if pairs["runs"] else None),
             self._row("Models", "models", len(models["runs"]), models["runs"][0]["model"] if models["runs"] else None),
+            self._row("Scores", "signals", len(scores["scores"]), scores["scores"][0]["source"] if scores["scores"] else None),
             self._row("Research", "research", len(research["screens"]), research["screens"][0]["source"] if research["screens"] else None),
             self._row("News", "news", len(news["documents"]), news["documents"][0]["title"] if news["documents"] else None),
             self._row("Alpha team", "signals", len(alpha["studies"]), alpha["studies"][0]["study_id"] if alpha["studies"] else None),

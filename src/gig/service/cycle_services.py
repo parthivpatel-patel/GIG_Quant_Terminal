@@ -114,6 +114,10 @@ class CycleServices:
         from gig.service.command_desk_workspace import CommandDeskWorkspace
         return CommandDeskWorkspace(self.workspace.base_dir).run(payload)
 
+    def scores_desk(self, payload: dict[str, Any]) -> Contract:
+        from gig.service.scores_desk_workspace import ScoresDeskWorkspace
+        return ScoresDeskWorkspace(self.workspace.base_dir).run(payload)
+
     def fund(self, payload: dict[str, Any]) -> Contract:
         from gig.service.fund_workspace import FundWorkspace
         return FundWorkspace(self.workspace.base_dir).run(payload)

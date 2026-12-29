@@ -49,7 +49,7 @@ def main():
         page.goto(url + "/#command-center", wait_until="networkidle")
         shown = settled()
         check("the saved research is read", "Saved research read" in shown and "could not be read" not in shown)
-        check("every desk is listed", desk.get_by_role("region", name="Saved desks", exact=True).locator("tbody tr").count() == 10 and "Markets" in shown and "Execution" in shown)
+        check("every desk is listed", desk.get_by_role("region", name="Saved desks", exact=True).locator("tbody tr").count() == 11 and "Markets" in shown and "Scores" in shown and "Execution" in shown)
         check("the broker stays disabled", "Disabled" in shown and "broker connectivity stays disabled" in shown)
         page.locator("#skip-link").evaluate("node => { node.style.visibility = 'hidden'; }")
         desk.screenshot(path=str(args.evidence_dir/"command-desk-empty.png"))
