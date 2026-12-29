@@ -1,0 +1,24 @@
+/* Workbench request form. */
+.calculator-form{margin:14px 0;min-width:0}
+.form-fields{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:14px;align-items:start}
+.form-field{min-width:0;margin:0;padding:0;border:0}
+.form-wide{grid-column:1/-1}
+.form-head{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;margin-bottom:5px}
+.calculator-form .form-head label,.form-optional label,.calculator-form legend{margin:0;padding:0;font-size:12px;color:var(--subtle)}
+.calculator-form legend{margin-bottom:6px}
+.calculator-form input,.calculator-form select,.calculator-form textarea{display:block;width:100%;min-width:0;min-height:38px;height:auto;margin:0;padding:8px 10px;background:var(--bg);color:var(--text);border:1px solid var(--border);font-size:12px;line-height:1.5}
+.calculator-form textarea{font-family:"SFMono-Regular",Consolas,monospace;resize:vertical;min-height:52px}
+.calculator-form .sr-only{width:1px;min-height:0;height:1px;padding:0;border:0}
+.calculator-form [aria-invalid="true"]{border-color:var(--red)}
+.form-size{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.calculator-form label.form-file{margin-left:auto;color:var(--accent);cursor:pointer;position:relative}
+.form-file:focus-within{outline:2px solid var(--accent);outline-offset:3px}
+.form-note{margin:4px 0 0;font-size:12px;color:var(--muted);line-height:1.5}.form-note:empty{display:none}
+.form-note.form-problem{color:var(--red)}
+.form-scroll{overflow-x:auto;border:1px solid var(--border)}
+.form-scroll table{width:100%;border-collapse:collapse}
+.form-scroll th{padding:8px 10px;text-align:left;font-size:12px;font-weight:500;letter-spacing:0;text-transform:none;white-space:nowrap;color:var(--subtle);border-bottom:1px solid var(--border)}
+.form-scroll td{padding:3px;vertical-align:middle;min-width:92px;max-width:none}.form-scroll td.form-list{min-width:260px}
+.form-table>.text-button{margin-top:6px;min-height:32px}
+.form-optional{border-top:1px solid var(--border);padding-top:12px}.form-optional select{margin-top:5px}
+@media(max-width:640px){.calculator-form input,.calculator-form select{min-height:44px}}
