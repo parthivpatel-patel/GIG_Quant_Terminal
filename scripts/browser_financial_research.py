@@ -228,6 +228,25 @@ def main():
               and "14" in summary and "15" in summary and not disputed["data"]["derived"]
               and disputed["data"]["conflicts"][0]["first_passage_id"] != disputed["data"]["conflicts"][0]["later_passage_id"])
         page.locator("#analysis-summary").screenshot(path=str(args.evidence_dir / "conflicting-revenue.png"))
+        status, first, _ = run("html", {"source_id": "northwind-for-peers"})
+        status, second, _ = run("peer-admit")
+        request = select("peers")
+        check("both companies are handed to the comparison",
+              [c["document_ids"] for c in request["companies"]] == [[first["data"]["document_id"]], [second["data"]["document_id"]]])
+        status, peers, summary = run("peers")
+        ranked = {row["metric"]: row["values"][0]["company"] for row in peers["data"]["rows"]}
+        check("companies are ranked with cited values", status == 200 and ranked["gross_margin"] == "Eastgate Synthetic"
+              and ranked["revenue_growth"] == "Northwind Synthetic" and "highest value, not the best" in summary
+              and not peers["data"]["trading_approved"])
+        page.locator("#analysis-summary").screenshot(path=str(args.evidence_dir / "peer-comparison.png"))
+        status, brief, summary = run("brief", {"company": "Eastgate Synthetic"})
+        check("company brief shows flags and open questions", status == 200
+              and "NEGATIVE_FREE_CASH_FLOW" in {f["flag"] for f in brief["data"]["flags"]} and "Warning flags" in summary)
+        page.locator("#analysis-summary").screenshot(path=str(args.evidence_dir / "company-brief.png"))
+        check("open questions are handed to an investigation",
+              select("investigate")["questions"] == brief["data"]["suggested_questions"])
+        status, replayed, _ = run("record-replay", {"record_id": brief["data"]["record_id"]})
+        check("company brief replays exactly", status == 200 and replayed["data"]["flags"] == brief["data"]["flags"])
         status, document, _ = run("supply-document")
         check("supplier review receives the admitted authored document", status == 200
               and select("supply-claims")["document_ids"] == [document["data"]["document_id"]])

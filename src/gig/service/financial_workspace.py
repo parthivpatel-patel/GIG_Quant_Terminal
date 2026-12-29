@@ -17,6 +17,8 @@ from gig.service.serialization import public_error
 from gig.service.workspace import TerminalWorkspace, _fields
 
 RESEARCH = {
+    "peer-comparison": ({"companies", "period", "as_of"}, set(), "Peer comparison from cited statements; labels, not verified issuers"),
+    "company-brief": ({"company", "document_ids", "as_of"}, {"symbol"}, "Cited company brief; parsed mentions, not verified facts"),
     "xbrl-trailing-ratio": ({"instance_id", "annual_id", "prior_id", "current_id", "numerator", "denominator",
                              "unit", "as_of"}, set(), "Annual to trailing margin"),
     "xbrl-trailing-flow": ({"instance_id", "annual_id", "prior_id", "current_id", "concept", "unit", "as_of"},
@@ -156,7 +158,15 @@ class FinancialIntelligenceWorkspace:
         _fields(payload, {"operation", *required, *optional}, {"operation", *required})
         options = {k: payload[k] for k in optional if k in payload}
         try:
-            if operation == "statements":
+            if operation == "peer-comparison":
+                from gig.financial_intelligence.companies import peer_comparison
+
+                data = peer_comparison(self.corpus, payload["companies"], payload["period"], payload["as_of"])
+            elif operation == "company-brief":
+                from gig.financial_intelligence.companies import company_brief
+
+                data = company_brief(self.corpus, payload["company"], payload["document_ids"], payload["as_of"], **options)
+            elif operation == "statements":
                 data = research.statements(self.corpus, payload["document_id"])
             elif operation == "xbrl-instance":
                 from gig.financial_intelligence.xbrl import instance
