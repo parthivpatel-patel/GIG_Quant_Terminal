@@ -51,6 +51,7 @@ def main():
         check("the saved research is read", "Saved research read" in shown and "could not be read" not in shown)
         check("every desk is listed", desk.get_by_role("region", name="Saved desks", exact=True).locator("tbody tr").count() == 10 and "Markets" in shown and "Execution" in shown)
         check("the broker stays disabled", "Disabled" in shown and "broker connectivity stays disabled" in shown)
+        page.locator("#skip-link").evaluate("node => { node.style.visibility = 'hidden'; }")
         desk.screenshot(path=str(args.evidence_dir/"command-desk-empty.png"))
         desk.get_by_role("button", name="Markets", exact=True).click()
         page.wait_for_function("location.hash==='#markets' && document.getElementById('command-desk').classList.contains('hidden')")
