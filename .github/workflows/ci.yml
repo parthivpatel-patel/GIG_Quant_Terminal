@@ -193,6 +193,8 @@ jobs:
         run: python scripts/browser_models_desk.py --evidence-dir /tmp/ci-browser-models-desk --axe /tmp/axe/package/axe.min.js
       - name: Chromium news desk from authored text to a cited brief
         run: python scripts/browser_news_desk.py --evidence-dir /tmp/ci-browser-news-desk --axe /tmp/axe/package/axe.min.js
+      - name: Chromium markets desk from saved closes to one name's path
+        run: python scripts/browser_markets_desk.py --evidence-dir /tmp/ci-browser-markets-desk --axe /tmp/axe/package/axe.min.js
       - name: Chromium registry calculators
         run: python scripts/browser_quant_analytics.py --evidence-dir /tmp/ci-browser-quant-analytics --axe /tmp/axe/package/axe.min.js
       - uses: actions/upload-artifact@v4
@@ -229,4 +231,5 @@ jobs:
             /tmp/ci-browser-pairs-desk
             /tmp/ci-browser-models-desk
             /tmp/ci-browser-news-desk
+            /tmp/ci-browser-markets-desk
             /tmp/ci-browser-quant-analytics

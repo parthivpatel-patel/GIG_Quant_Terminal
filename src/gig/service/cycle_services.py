@@ -98,6 +98,10 @@ class CycleServices:
         from gig.service.news_desk_workspace import NewsDeskWorkspace
         return NewsDeskWorkspace(self.workspace.base_dir).run(payload)
 
+    def markets_desk(self, payload: dict[str, Any]) -> Contract:
+        from gig.service.markets_desk_workspace import MarketsDeskWorkspace
+        return MarketsDeskWorkspace(self.workspace.base_dir).run(payload)
+
     def fund(self, payload: dict[str, Any]) -> Contract:
         from gig.service.fund_workspace import FundWorkspace
         return FundWorkspace(self.workspace.base_dir).run(payload)
