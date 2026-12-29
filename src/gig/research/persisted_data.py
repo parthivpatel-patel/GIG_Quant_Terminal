@@ -9,7 +9,9 @@ from __future__ import annotations
 import hashlib
 import math
 import sqlite3
+from contextlib import closing
 from dataclasses import asdict
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -85,6 +87,10 @@ def admit_request(payload: Any) -> dict[str, Any]:
     return value
 
 
+# A named read over months may cross one snapshot for each day it was fed; the byte bound still applies.
+MAX_NAMED_SNAPSHOTS = 1024
+
+
 def _read_bars(base: Path, request: dict[str, Any], *, names: list[str] | None = None) -> list[dict[str, Any]]:
     """Every verified bar in the window. With ``names`` only those names are scanned, and only snapshots that supply a row in the window are verified."""
     path = fixed_path(base, "bars.sqlite")
@@ -114,7 +120,7 @@ def _read_bars(base: Path, request: dict[str, Any], *, names: list[str] | None =
                 if found is None or not isinstance(found[0], bytes):
                     raise ValueError("source snapshot evidence missing")
                 evidence_bytes += len(found[0])
-                if evidence_bytes > 32 * 1024 * 1024 or len(anchors) >= 64:
+                if evidence_bytes > 32 * 1024 * 1024 or len(anchors) >= (64 if names is None else MAX_NAMED_SNAPSHOTS):
                     raise ValueError("source evidence exceeds research verification bound")
                 original = DataSnapshot(found[0], identity).as_dict()
                 checked = admit_bars([{**r, "volume": int(r["volume"])} for r in original["rows"]],
@@ -290,6 +296,38 @@ def bar_return_panel(base_dir: Path, payload: Any, *, members: list[str] | None 
                                       for name in kept],
             "request": {k: request[k] for k in ("source", "classification", "currency", "universe_id", "start", "end", "as_of", "adjustment")},
             "universe_sha256": universe["source_sha256"] if members is None else None, "source_snapshot_sha256": sorted(source_hashes)}
+
+
+def named_bars(base_dir: Path, *, source: str, classification: str, currency: str, names: list[str], start: Any, moment: Any, end: Any = None) -> dict[str, dict[str, dict[str, Any]]]:
+    """The newest raw bar known at ``moment`` for each name on each UTC date from ``start`` to ``end``. Names without bars are absent."""
+    begin, cutoff = aware_timestamp(start), aware_timestamp(moment)
+    last = cutoff if end is None else min(aware_timestamp(end), cutoff)
+    if begin >= last or not names:
+        return {}
+    request = admit_request({"source": source, "classification": classification, "currency": currency, "universe_id": "named", "start": begin.isoformat(), "end": last.isoformat(),
+                             "as_of": cutoff.isoformat(), "decision_delay_seconds": 0, "horizon": 1, "lookback": 2, "adjustment": "RAW"})
+    try:
+        rows = _read_bars(Path(base_dir).absolute(), request, names=sorted(set(names)))
+    except DatasetUnavailable:
+        return {}
+    found: dict[str, dict[str, tuple[Any, Any, dict[str, Any]]]] = {}
+    for row in rows:
+        at, known = aware_timestamp(row["timestamp"]), aware_timestamp(row["available_at"])
+        days, key = found.setdefault(row["instrument_id"], {}), at.date().isoformat()
+        if key not in days or (at, known) > days[key][:2]:
+            days[key] = (at, known, row)
+    return {name: {day: row for day, (_, _, row) in sorted(rows_.items())} for name, rows_ in found.items()}
+
+
+def newest_bar(base_dir: Path, *, source: str, classification: str, currency: str, names: list[str], moment: Any) -> datetime | None:
+    """When the newest raw bar known at ``moment`` for any of these names was observed."""
+    path, cutoff = fixed_path(Path(base_dir).absolute(), "bars.sqlite"), aware_timestamp(moment)
+    if not path.is_file() or not names:
+        return None
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as connection:
+        found = connection.execute("SELECT event,available FROM bar_revisions WHERE source=? AND classification=? AND adjustment='RAW' AND currency=? "
+                                   f"AND instrument IN ({','.join('?'*len(names))})", (source, classification, currency, *names)).fetchall()
+    return max((at for event, available in found if (at := aware_timestamp(event)) <= cutoff and aware_timestamp(available) <= cutoff), default=None)
 
 
 def stored_catalog(base_dir: Path) -> dict[str, Any]:
