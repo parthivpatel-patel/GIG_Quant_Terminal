@@ -131,7 +131,7 @@
   }
   const describe = (row) => KINDS[row.kind][1].filter(([key]) => !(key === "multiplier" && row[key] === "1") && !(key === "style" && row[key] === "CASH") && !(key === "fee" && row[key] === "0")).map(([key]) => key === "style" ? "future" : key === "fee" ? `fee ${row[key]}` : key === "multiplier" ? `× ${row[key]}` : key === "price" && row.kind === "TRADE" ? `at ${row[key]}` : key === "reason" ? words(row[key]).toLowerCase() : row[key]).join(" ");
   function entries(data) {
-    const wrap = table("Entries", ["Date", "Entry", "Detail", "State"], data.entries.map((row) => [row.date, KINDS[row.kind][0], describe(row), row.closed ? "Closed" : ""])); wrap.classList.add("desk-chain");
+    const wrap = table("Entries", ["Date", "Entry", "Detail", "State"], data.entries.map((row) => [row.date, KINDS[row.kind][0], describe(row), row.closed ? "Closed" : ""])); wrap.classList.add("desk-chain", "desk-entries");
     wrap.querySelectorAll("tbody tr").forEach((line, place) => { const row = data.entries[place]; if (row.closed) return; const node = button("Remove", () => remove(row), "desk-add"); node.setAttribute("aria-label", `Remove ${KINDS[row.kind][0].toLowerCase()} of ${row.date}: ${describe(row)}`); line.children[3].append(node); });
     return block(`Entries${data.entry_count > data.entries.length ? `, the newest ${data.entries.length} of ${data.entry_count}` : ""}`, wrap);
   }
@@ -157,7 +157,7 @@
     if (old.length) parts.push(el("p", "desk-note desk-problem", `Older prices are used for ${old.map((row) => `${row.instrument_id} (${row.priced_on})`).join(", ")}.`));
     if (!last) return parts;
     parts.push(facts([["Long", amount(now.long)], ["Short", amount(now.short)], ["Units", amount(now.units, 2)], ["Profit so far", amount(String(Object.values(now.profit).reduce((sum, text) => sum + Number(text), 0)))], ["Return between official NAVs", percent(data.performance?.time_weighted_return)],
-      ["Return on investors' money, a year", percent(data.performance?.annual_money_weighted_return)], ...(now.margin ? [["Margin needed", amount(now.margin.required)], ["Left over", amount(now.margin.excess)]] : [])]));
+      ...(data.performance?.days >= 365 ? [["Return on investors' money, a year", percent(data.performance.annual_money_weighted_return)]] : []), ...(now.margin ? [["Margin needed", amount(now.margin.required)], ["Left over", amount(now.margin.excess)]] : [])]));
     if (now.path.length > 1) blocks.append(...drawn("fund-unit-price", now));
     blocks.append(...drawn("fund-profit", now));
     if (now.positions.length) blocks.append(block("Positions", table("Positions", ["Name", "Quantity", "Price", "Exposure", "Of NAV", "Profit", "From currency"], now.positions.map((row) => [`${row.instrument_id}, ${row.strategy}`, amount(row.quantity, 4), row.price === null ? "—" : `${amount(row.price, 4)} ${row.currency}`, amount(row.exposure), percent(row.exposure_share), amount(row.profit), amount(row.currency_part)]))));

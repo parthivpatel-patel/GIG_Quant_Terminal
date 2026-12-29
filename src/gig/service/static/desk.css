@@ -83,3 +83,4 @@
 .desk-paste textarea{width:100%;padding:8px 10px;background:var(--bg);color:var(--text);border:1px solid var(--border);font:12px/1.6 "SFMono-Regular",Consolas,monospace}
 .desk-paste button{justify-self:start;min-height:38px;padding:8px 12px}
 .desk-block .desk-form{width:100%;padding-top:4px}
+.desk-entries th.number,.desk-entries td.number{text-align:left;white-space:normal}
