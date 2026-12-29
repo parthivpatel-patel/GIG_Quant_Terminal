@@ -70,6 +70,8 @@
     "variance-carry": {"shape": "line", "title": "Quoted and later realized volatility", "x": "period", "y": [["implied", "Quoted"], ["realized", "Realized"], ["forecast", "Forecast"]], "x_label": "Period", "y_label": "Volatility", "rows": "path", "percent": true},
     "book-risk": {"shape": "bar", "title": "Loss on the worst days by position", "x": "name", "y": [["loss_contribution", "Loss"]], "y_label": "Loss", "rows": "by_position"},
     "smile-outliers": {"shape": "line", "title": "Quotes and the smile fitted without them", "x": "log_moneyness", "y": [["bid", "Bid"], ["ask", "Ask"], ["fitted", "Fitted"]], "x_label": "Log forward moneyness", "y_label": "Volatility", "rows": "smile", "percent": true},
+    "execution-remaining": {"shape": "line", "title": "Share of the program left to trade", "x": "day", "y": [["chosen", "Chosen"], ["fastest", "Fastest allowed"], ["even", "Even"]], "x_label": "Day", "y_label": "Share left", "rows": "remaining", "percent": true},
+    "execution-causes": {"shape": "bar", "title": "Where the shortfall came from", "x": "cause", "y": [["amount", "Cost"]], "y_label": "Cost", "rows": "causes"},
     "fund-unit-price": {"shape": "line", "title": "Value of one unit", "y": [["unit_price", "Unit value"]], "x_label": "Priced day", "y_label": "Unit value", "rows": "path"},
     "fund-profit": {"shape": "bar", "title": "Profit by source", "x": "source", "y": [["profit", "Profit"]], "y_label": "Profit", "rows": "profit_by_source"},
     "options-desk-price": {"shape": "line", "title": "Profit by underlying price", "x": "price", "y": [["today", "Today"], ["halfway", "Halfway to the first expiry"], ["first_expiry", "At the first expiry"]], "x_label": "Underlying price", "y_label": "Profit", "rows": "path"},

@@ -6,15 +6,15 @@ from __future__ import annotations
 
 import argparse
 import json
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 from gig.data.validated import CLASSIFICATIONS
-from gig.execution.program import LIMITS, STYLES, orders_from, plan, terms_from, work
+from gig.execution.program import LIMITS, MAX_ORDERS, STYLES, orders_from, plan, terms_from, work
 from gig.portfolio.fund_book import currency
-from gig.research.persisted_data import digest, named_bars
+from gig.research.persisted_data import digest, named_bars, newest_bar
 from gig.service.contracts import Contract, State
 from gig.service.event_ledger import EventLedger
 from gig.service.serialization import dumps, public_error
@@ -22,7 +22,7 @@ from gig.service.workspace import _fields
 from gig.timestamps import aware_timestamp
 
 IMPLEMENTATION = "gig.execution-programs.v1"
-MAX_OPEN, HISTORY_DAYS, PATIENCE = 32, 260, 5
+MAX_KEPT, HISTORY_DAYS, PATIENCE = 32, 260, 5
 SOURCE = {"source", "classification", "currency"}
 
 
@@ -36,9 +36,10 @@ def standing(events: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     for event in events:
         kind, name = event["event"], event["name"]
         if kind == "program":
-            found[name] = {**{key: event[key] for key in ("name", "market", "decision", "plan")}, "started_at": event["at"], "days": [], "results": None, "posted": 0, "posts": [], "canceled": False}
-        elif kind == "day":
-            found[name]["days"].append(event["panel_sha256"])
+            found[name] = {**{key: event[key] for key in ("name", "market", "decision", "plan")}, "id": event["event_id"], "started_at": event["at"], "panels": [], "fills": [], "results": None, "posted": 0, "posts": [], "canceled": False}
+        elif kind == "days":
+            found[name]["panels"].append(event["panel_sha256"])
+            found[name]["fills"] += event["fills"]
             found[name]["results"] = event["results"]
         elif kind == "posted":
             found[name]["posted"] = event["through"]
@@ -59,6 +60,19 @@ def state_of(row: dict[str, Any]) -> str:
     if result and result["days"] >= row["plan"]["terms"]["days"]:
         return "PARTLY_FILLED"
     return "WORKING" if result else "WAITING"
+
+
+def is_open(row: dict[str, Any]) -> bool:
+    """Whether later days still matter. The other two schedules run on after the chosen one is filled, so that all three can be compared."""
+    results = row["results"]
+    return not row["canceled"] and (results is None or (results["CHOSEN"]["days"] < row["plan"]["terms"]["days"] and not all(found["complete"] for found in results.values())))
+
+
+def _results(planned: dict[str, Any], used: list[dict[str, Any]]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """The outcome of each schedule on these days, and the fills of the chosen one."""
+    found = {style: work(planned, style, used) for style in STYLES}
+    fills = found["CHOSEN"].pop("fills")
+    return {style: result if style == "CHOSEN" else {key: result[key] for key in ("shortfall", "costs", "filled_share", "complete")} for style, result in found.items()}, fills
 
 
 class ExecutionDeskWorkspace:
@@ -91,8 +105,8 @@ class ExecutionDeskWorkspace:
             raise FileNotFoundError("saved program unavailable")
         return events, programs[name]
 
-    def _bars(self, market: dict[str, str], names: list[str], start: date, moment: datetime) -> dict[str, dict[str, dict[str, Any]]]:
-        return named_bars(self.directory, **market, names=names, start=datetime(start.year, start.month, start.day, tzinfo=UTC), moment=moment)
+    def _bars(self, market: dict[str, Any], names: list[str], start: date, moment: datetime, end: date | None = None) -> dict[str, dict[str, dict[str, Any]]]:
+        return named_bars(self.directory, **market, names=names, start=datetime.combine(start, time(), UTC), moment=moment, end=None if end is None else datetime.combine(end, time.max, UTC))
 
     # Planning
 
@@ -125,6 +139,8 @@ class ExecutionDeskWorkspace:
                     held[row["instrument_id"]] = held.get(row["instrument_id"], Decimal(0))+Decimal(row["quantity"])
         gaps = {name: wanted.get(name, 0)-int(held.get(name, 0)) for name in sorted({*wanted, *held})}
         orders = [{"instrument_id": name, "shares": gap} for name, gap in gaps.items() if gap]
+        if len(orders) > MAX_ORDERS:
+            return {"orders": [], "market": market, "reason": f"This needs {len(orders)} orders and a program takes {MAX_ORDERS}."}
         return {"orders": orders, "market": market, "reason": None if orders else "The fund already holds the target."}
 
     def _planned(self, fields: dict[str, Any]) -> tuple[dict[str, str], str, dict[str, Any]]:
@@ -135,19 +151,19 @@ class ExecutionDeskWorkspace:
         orders, terms = orders_from(fields["orders"]), terms_from(fields.get("terms"))
         names = [row["instrument_id"] for row in orders]
         moment = aware_timestamp(datetime.now(UTC) if fields.get("as_of") is None else fields["as_of"])
-        rows = self._bars(market, names, date(1990, 1, 1) if moment.year < 2000 else moment.date()-timedelta(days=3600), moment)
+        last = newest_bar(self.directory, **market, names=names, moment=moment)
+        if last is None:
+            raise NotPlanned("no bars are stored for these names at the cutoff")
+        rows = self._bars(market, names, last.date()-timedelta(days=HISTORY_DAYS), moment)
         missing = [name for name in names if name not in rows]
         if missing:
             raise NotPlanned(f"no stored bars for {', '.join(missing[:10])}")
         shared = sorted(set.intersection(*(set(days) for days in rows.values())))
         newest = max(max(days) for days in rows.values())
         if len(shared) < 21:
-            raise NotPlanned(f"the names share {len(shared)} stored dates and a plan needs 21")
+            raise NotPlanned(f"the names share {len(shared)} recent stored dates and a plan needs 21")
         if shared[-1] != newest:
             raise NotPlanned(f"some names have no bar on {newest}, the newest stored date")
-        shared = [day for day in shared if day >= (date.fromisoformat(newest)-timedelta(days=HISTORY_DAYS)).isoformat()]
-        if len(shared) < 21:
-            raise NotPlanned(f"the names share {len(shared)} recent stored dates and a plan needs 21")
         history = {name: {"closes": [rows[name][day]["close"] for day in shared], "volumes": [float(rows[name][day]["volume"]) for day in shared]} for name in names}
         try:
             return market, newest, plan(orders, history, terms)
@@ -169,7 +185,7 @@ class ExecutionDeskWorkspace:
             raise ValueError("a name must be printable text of 1 to 64 characters without spaces at either end")
         events = self.ledger.events()
         programs = standing(events)
-        if name in programs or len(programs) >= MAX_OPEN:
+        if name in programs or len(programs) >= MAX_KEPT:
             raise ValueError("this name is in use, or too many programs are kept; remove one first")
         try:
             market, decision, planned = self._planned(fields)
@@ -181,39 +197,36 @@ class ExecutionDeskWorkspace:
     # Working
 
     def _worked(self, row: dict[str, Any]) -> list[dict[str, Any]]:
-        return [self.ledger.panel(identity) for identity in row["days"]]
+        return [day for identity in row["panels"] for day in self.ledger.panel(identity)["days"]]
 
     def _progress(self, name: Any, as_of: Any) -> tuple[dict[str, Any], int]:
         """Work every complete day since the last one. A day waits for each unfinished name, but no longer than five days."""
         events, row = self._held(name)
-        if state_of(row) not in {"WAITING", "WORKING"}:
+        if not is_open(row):
             return row, 0
         moment = aware_timestamp(datetime.now(UTC) if as_of is None else as_of)
         used = self._worked(row)
-        last = used[-1]["date"] if used else row["decision"]
+        before, days = len(used), int(row["plan"]["terms"]["days"])
+        start = date.fromisoformat(used[-1]["date"] if used else row["decision"])+timedelta(days=1)
         names = [item["instrument_id"] for item in row["plan"]["orders"]]
-        bars = self._bars(row["market"], names, date.fromisoformat(last)+timedelta(days=1), moment)
-        grid = sorted({day for days in bars.values() for day in days})
-        before, added = len(used), 0
+        # Read a bounded stretch first; an archive with a longer hole in it is read to the cutoff.
+        bars = self._bars(row["market"], names, start, moment, start+timedelta(days=30+10*(days-before))) or self._bars(row["market"], names, start, moment)
+        grid = sorted({day for its in bars.values() for day in its})
+        results, fills = _results(row["plan"], used)
         for day in grid:
-            if len(used) >= row["plan"]["terms"]["days"]:
+            if len(used) >= days or all(found["complete"] for found in results.values()):
                 break
-            finished = {item["instrument_id"] for item in row["results"]["CHOSEN"]["orders"] if not item["left"]} if row["results"] else set()
-            late = [item for item in names if item not in finished and max(bars.get(item, {}), default="") < day]
-            if late and (date.fromisoformat(grid[-1])-date.fromisoformat(day)).days <= PATIENCE:
+            late = [item["instrument_id"] for item in results["CHOSEN"]["orders"] if item["left"] and max(bars.get(item["instrument_id"], {}), default="") < day]
+            if late and (moment.date()-date.fromisoformat(day)).days <= PATIENCE:
                 break
-            panel = {"date": day, "bars": {item: {**{key: bars[item][day][key] for key in ("open", "high", "low", "close")}, "volume": float(bars[item][day]["volume"])}
-                                           for item in names if day in bars.get(item, {})}}
-            used.append(panel)
-            results = {style: work(row["plan"], style, used) for style in STYLES}
-            saved = self.ledger.append({"event": "day", "name": row["name"], "date": day, "as_of": moment.isoformat(), "panel_sha256": digest(panel), "results": results},
-                                       after=events[-1]["event_id"], panel=panel)
-            events.append(saved)
-            row = standing(events)[row["name"]]
-            added = len(used)-before
-            if state_of(row) == "FILLED":
-                break
-        return row, added
+            used.append({"date": day, "bars": {item: {key: float(bars[item][day][key]) for key in ("open", "high", "low", "close", "volume")} for item in names if day in bars.get(item, {})}})
+            results, fills = _results(row["plan"], used)
+        if len(used) == before:
+            return row, 0
+        panel = {"days": used[before:]}
+        saved = self.ledger.append({"event": "days", "name": row["name"], "as_of": moment.isoformat(), "panel_sha256": digest(panel), "fills": fills[len(row["fills"]):], "results": results},
+                                   after=events[-1]["event_id"], panel=panel)
+        return standing([*events, saved])[row["name"]], len(used)-before
 
     def _shown(self, row: dict[str, Any]) -> dict[str, Any]:
         results, planned = row["results"], row["plan"]
@@ -223,7 +236,7 @@ class ExecutionDeskWorkspace:
                    "costs": results[item["style"]]["costs"] if results else None, "filled_share": results[item["style"]]["filled_share"] if results else 0.} for item in planned["styles"]]
         return {"name": row["name"], "state": state_of(row), "started_at": row["started_at"], "market": row["market"], "decision": row["decision"], "plan": planned, "result": chosen,
                 "surprise": (chosen["shortfall"]-expected["expected_cost"])/expected["risk"] if chosen and expected["risk"] > 0 else None, "comparison": styles,
-                "to_post": len(chosen["fills"])-row["posted"] if chosen else 0, "posts": row["posts"]}
+                "to_post": len(row["fills"])-row["posted"], "fills": row["fills"], "open": is_open(row), "posts": row["posts"]}
 
     def _list(self, payload: dict[str, Any]) -> dict[str, Any]:
         _fields(payload, {"operation"}, {"operation"})
@@ -232,7 +245,7 @@ class ExecutionDeskWorkspace:
             result = row["results"]["CHOSEN"] if row["results"] else None
             rows.append({"name": name, "state": state_of(row), "orders": len(row["plan"]["orders"]), "value": row["plan"]["total_value"], "currency": row["market"]["currency"], "decision": row["decision"],
                          "filled_share": result["filled_share"] if result else 0., "shortfall_bps": result["shortfall_bps"] if result else None, "days": result["days"] if result else 0,
-                         "of_days": row["plan"]["terms"]["days"], "to_post": len(result["fills"])-row["posted"] if result else 0})
+                         "of_days": row["plan"]["terms"]["days"], "to_post": len(row["fills"])-row["posted"], "open": is_open(row)})
         return {"programs": rows}
 
     def _show(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -248,7 +261,7 @@ class ExecutionDeskWorkspace:
         fields = _fields(payload, {"operation", "as_of"}, {"operation"})
         rows: list[dict[str, Any]] = []
         for name, before in sorted(standing(self.ledger.events()).items()):
-            if state_of(before) not in {"WAITING", "WORKING"}:
+            if not is_open(before):
                 continue
             try:
                 row, added = self._progress(name, fields.get("as_of"))
@@ -261,7 +274,7 @@ class ExecutionDeskWorkspace:
         """Fill the saved schedules again from the saved bars."""
         _, row = self._held(_fields(payload, {"operation", "name"}, {"operation", "name"})["name"])
         used = self._worked(row)
-        if used and dumps({style: work(row["plan"], style, used) for style in STYLES}) != dumps(row["results"]):
+        if used and dumps(list(_results(row["plan"], used))) != dumps([row["results"], row["fills"]]):
             raise ValueError("execution program replay changed")
         return {**self._shown(row), "replay_state": "REPRODUCED_FROM_SAVED_BARS" if used else "NOTHING_FILLED_YET"}
 
@@ -270,26 +283,31 @@ class ExecutionDeskWorkspace:
     def _post(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Record the fills not yet posted as trades of a simulated fund, with their costs as the fee."""
         from gig.service.fund_workspace import FundWorkspace
+        from gig.service.fund_workspace import standing as standing_funds
 
         fields = _fields(payload, {"operation", "name", "fund", "strategy"}, {"operation", "name", "fund", "strategy"})
         events, row = self._held(fields["name"])
-        fills = row["results"]["CHOSEN"]["fills"][row["posted"]:] if row["results"] else []
-        if not fills:
-            return {**self._shown(row), "refused": "every fill has been posted already" if row["posted"] else "nothing has been filled yet"}
         funds = FundWorkspace(self.directory)
-        fund = funds._held(fields["fund"])[1]
-        trades = [{"kind": "TRADE", "date": fill["date"], "strategy": fields["strategy"], "instrument_id": fill["instrument_id"], "currency": row["market"]["currency"], "style": "CASH", "multiplier": "1",
+
+        def note(through: int, fund: str, strategy: str) -> None:
+            events.append(self.ledger.append({"event": "posted", "name": fields["name"], "fund": fund, "strategy": strategy, "fills": through-row["posted"], "through": through}, after=events[-1]["event_id"]))
+
+        # A post interrupted after the fund was written is known to the fund, so the same fills are never booked twice.
+        for name, held in standing_funds(funds.ledger.events()).items():
+            known = held["posted"].get(row["id"])
+            if known and known["through"] > row["posted"]:
+                note(known["through"], name, known["strategy"])
+                row = standing(events)[fields["name"]]
+        fills = row["fills"][row["posted"]:]
+        if not fills:
+            return {**self._shown(row), "refused": "every fill so far has been posted" if row["posted"] else "nothing has been filled yet"}
+        trades = [{"kind": "TRADE", "date": fill["date"], "strategy": fields["strategy"], "instrument_id": fill["instrument_id"], "currency": row["market"]["currency"],
                    "quantity": str(fill["shares"]), "price": format(Decimal(str(round(fill["price"], 6))), "f"), "fee": format(Decimal(str(round(fill["cost"], 2))), "f")} for fill in fills]
-        # A post interrupted after the fund was written must not book the same fills twice.
-        known = [{key: item[key] for key in trades[0]} for item in fund["entries"] if item["kind"] == "TRADE"]
-        new = [trade for trade in trades if trade not in known]
-        if new:
-            found = funds._record({"operation": "record", "name": fields["fund"], "entries": new})
-            if found["refused"]:
-                return {**self._shown(row), "refused": found["refused"]}
-        saved = self.ledger.append({"event": "posted", "name": row["name"], "fund": fields["fund"], "strategy": fields["strategy"], "fills": len(fills), "through": row["posted"]+len(fills)},
-                                   after=events[-1]["event_id"])
-        return {**self._shown(standing([*events, saved])[row["name"]]), "refused": None}
+        found = funds._record({"operation": "record", "name": fields["fund"], "entries": trades}, program={"id": row["id"], "through": len(row["fills"]), "strategy": fields["strategy"]})
+        if found["refused"]:
+            return {**self._shown(row), "refused": found["refused"]}
+        note(len(row["fills"]), fields["fund"], fields["strategy"])
+        return {**self._shown(standing(events)[row["name"]]), "refused": None}
 
     def _cancel(self, payload: dict[str, Any]) -> dict[str, Any]:
         events, row = self._held(_fields(payload, {"operation", "name"}, {"operation", "name"})["name"])

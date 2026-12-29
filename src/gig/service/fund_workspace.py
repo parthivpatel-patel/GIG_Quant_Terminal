@@ -42,9 +42,11 @@ def standing(events: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     for event in events:
         kind, name = event["event"], event["name"]
         if kind == "fund":
-            funds[name] = {"name": name, "opened_at": event["at"], "fund": event["fund"], "entries": [], "strikes": [], "checks": []}
+            funds[name] = {"name": name, "opened_at": event["at"], "fund": event["fund"], "entries": [], "strikes": [], "checks": [], "posted": {}}
         elif kind == "entries":
             funds[name]["entries"] += [{**row, "entry_id": f"{event['event_id'][:16]}-{place}"} for place, row in enumerate(event["rows"])]
+            if "program" in event:
+                funds[name]["posted"][event["program"]["id"]] = event["program"]
         elif kind == "void":
             gone = set(event["entry_ids"])
             funds[name]["entries"] = [row for row in funds[name]["entries"] if row["entry_id"] not in gone]
@@ -177,7 +179,8 @@ class FundWorkspace:
             return str(problem)
         return None
 
-    def _record(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def _record(self, payload: dict[str, Any], *, program: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Add entries together or not at all. ``program`` says which execution program they came from and how many of its fills are now here."""
         fields = _fields(payload, {"operation", "name", "entries"}, {"operation", "name", "entries"})
         events, row = self._held(fields["name"])
         if not isinstance(fields["entries"], list) or not 1 <= len(fields["entries"]) <= MAX_BATCH or len(row["entries"])+len(fields["entries"]) > MAX_ENTRIES:
@@ -197,7 +200,7 @@ class FundWorkspace:
         problem = self._fits(row, [*row["entries"], *rows])
         if problem:
             return {"name": row["name"], "recorded": 0, "refused": problem}
-        self.ledger.append({"event": "entries", "name": row["name"], "rows": rows}, after=events[-1]["event_id"])
+        self.ledger.append({"event": "entries", "name": row["name"], "rows": rows, **({"program": program} if program else {})}, after=events[-1]["event_id"])
         return {"name": row["name"], "recorded": len(rows), "refused": None}
 
     def _void(self, payload: dict[str, Any]) -> dict[str, Any]:
