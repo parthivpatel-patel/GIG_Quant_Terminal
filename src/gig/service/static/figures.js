@@ -72,6 +72,7 @@
     "alpha-team-replay": {"shape": "bar", "title": "Research weight by name", "x": "instrument", "y": [["weight", "Weight"]], "y_label": "Weight", "rows": "positions", "percent": true},
     "alpha-team-book": {"shape": "bar", "title": "Research weight by name", "x": "instrument", "y": [["weight", "Weight"]], "y_label": "Weight", "rows": "positions", "percent": true},
     "alpha-team-review": {"shape": "line", "title": "Value of one unit in the tracked book after costs", "y": [["net_wealth", "Value"]], "x_label": "Dates since the decision", "y_label": "Value", "rows": "path"},
+    "alpha-team-simulate": {"shape": "line", "title": "Simulated account value", "y": [["value", "After costs"], ["without_costs", "Free and instant trading"]], "x_label": "Bars since the decision", "y_label": "Value", "rows": "path"},
   };
   // END GENERATED CALCULATOR FIGURES
   const SVG = "http://www.w3.org/2000/svg";

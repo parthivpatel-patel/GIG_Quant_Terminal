@@ -221,13 +221,14 @@ def _prices(rows: list[dict[str, Any]], actions: list[dict[str, Any]], cutoff: p
     return [r["adjusted_close"] for r in result["rows"]], known, digest(relevant)
 
 
-def bar_return_panel(base_dir: Path, payload: Any, *, members: list[str] | None = None) -> dict[str, Any]:
+def bar_return_panel(base_dir: Path, payload: Any, *, members: list[str] | None = None, prices: bool = False) -> dict[str, Any]:
     """Aligned returns and volumes straight from the bar archive, for histories longer than a dataset holds.
 
     Names are the universe members known at the start, so later winners cannot
     be picked in. A name missing more than a tenth of the dates is left out and
     listed. Remaining dates with a gap in any name are dropped, never filled.
     ``members`` keeps the names of an earlier study even if some have since stopped trading.
+    ``prices`` adds adjusted closes, each bar's average price and its traded value.
     """
     if not isinstance(payload, dict) or {"decision_delay_seconds", "horizon", "lookback"} & set(payload):
         raise ValueError("bar panel requires source, classification, currency, universe_id, start, end, as_of and adjustment")
@@ -269,7 +270,14 @@ def bar_return_panel(base_dir: Path, payload: Any, *, members: list[str] | None 
         columns.append(dict(zip(sorted(newest[name]), closes, strict=True)))
         source_hashes.update(row["source_sha256"] for row in rows)
     dates = [i for i in range(1, len(grid)) if all(grid[i] in c and grid[i-1] in c for c in columns)]
-    return {"instruments": kept, "excluded_members": [name for name in candidates if name not in kept],
+    extra: dict[str, Any] = {}
+    if prices:
+        stored = [[newest[name][grid[i]] for name in kept] for i in dates]
+        priced = [[c[grid[i]] for c in columns] for i in dates]
+        extra = {"closes": priced, "dollar_volumes": [[row["close"]*float(row["volume"]) for row in line] for line in stored],
+                 "fills": [[(row["open"]+row["high"]+row["low"]+row["close"])/4*close/row["close"] for row, close in zip(line, adjusted, strict=True)]
+                           for line, adjusted in zip(stored, priced, strict=True)]}
+    return {**extra, "instruments": kept, "excluded_members": [name for name in candidates if name not in kept],
             "timestamps": [grid[i].isoformat() for i in dates], "dropped_dates": len(grid)-1-len(dates),
             "dropped_timestamps": [grid[i].isoformat() for i in sorted(set(range(1, len(grid)))-set(dates))],
             "returns": [[c[grid[i]]/c[grid[i-1]]-1 for c in columns] for i in dates],

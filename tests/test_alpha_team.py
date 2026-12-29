@@ -190,6 +190,42 @@ class AlphaTeamWorkspaceTests(unittest.TestCase):
         self.assertEqual((replayed["replay_state"], replayed["state"]), ("REPRODUCED_FROM_PINNED_INPUTS", "ROLLED_BACK"))
         self.assertEqual(replayed["positions"], found["positions"])
 
+    def test_simulated_trading_is_saved_carried_forward_and_guards_promotion(self):
+        closes, volumes = market(.15, 560)
+        self.ingest(closes, volumes, 0, 401)
+        found = self.study(400)
+        identity = found["study_id"]
+        with self.assertRaisesRegex(ValueError, "WAITING_FOR_APPROVAL"):
+            self.call("simulate", study_id=identity)
+        self.call("approve", study_id=identity)
+        waiting = self.call("simulate", study_id=identity, as_of=stamp(400))
+        self.assertEqual((waiting["state"], waiting["days"], self.call("list")["events"]), ("WAITING", 0, 2))
+        self.ingest(closes, volumes, 401, 500)
+        self.assertEqual(self.call("review", study_id=identity, as_of=stamp(499))["state"], "CONFIRMED")
+        dear = self.call("simulate", study_id=identity, as_of=stamp(499), terms={"spread_bps": 300})
+        self.assertIn(dear["state"], ("STOPPED_AT_LOSS_LIMIT", "COSTS_TOOK_THE_PROFIT"))
+        with self.assertRaisesRegex(ValueError, dear["state"]):
+            self.call("promote", study_id=identity)
+        fair = self.call("simulate", study_id=identity, as_of=stamp(499))
+        self.assertEqual((fair["state"], fair["days"], fair["days_known_before_approval"], fair["trading_approved"]), ("RUNNING", 99, 99, False))
+        figure = WORKFLOW_FIGURES[fair["operation"]]
+        self.assertTrue(all(isinstance(row[key], float) for row in fair[figure["rows"]] for key, _ in figure["y"]))
+        events = self.call("list")["events"]
+        self.call("simulate", study_id=identity, as_of=stamp(499))
+        listed = self.call("list")
+        self.assertEqual((listed["events"], listed["studies"][0]["simulated"]), (events, "RUNNING"))
+        self.assertEqual(self.call("promote", study_id=identity)["state"], "PROMOTED")
+
+        self.ingest(closes, volumes, 500, 520)
+        row = self.call("review-all", as_of=stamp(519))["reviews"][0]
+        self.assertEqual((row["state"], row["simulated"]), ("PROMOTED", "RUNNING"))
+        saved = self.call("replay", study_id=identity)
+        self.assertEqual(saved["last_simulation"]["last_date"], stamp(519))
+        self.assertEqual(row["simulated_profit"], saved["last_simulation"]["profit"])
+        # Bars that arrive later, or revise earlier ones, do not disturb the replay.
+        self.ingest(closes, volumes, 520, 530)
+        self.assertEqual(self.call("replay", study_id=identity)["last_simulation"], saved["last_simulation"])
+
     def test_studies_that_reuse_later_dates_are_counted_and_failed_factors_skipped(self):
         closes, volumes = market(0., 401, seed=5)
         self.ingest(closes, volumes, 0, 401)

@@ -6,6 +6,9 @@ a proposal waits for approval, is tracked on dates after its decision, and can
 be promoted only by an explicit request after those dates confirm it. A failed
 review rolls it back at once and restores the promoted study it replaced.
 
+A tracked study can also be traded in simulation. One whose latest simulation hit
+its loss limit, or lost its profit to costs, cannot be promoted.
+
 Promotion marks which research signal is current. It never prepares or sends an order.
 """
 from __future__ import annotations
@@ -22,7 +25,7 @@ from typing import Any
 
 from gig.research.model_search import holdout_split
 from gig.research.persisted_data import DatasetUnavailable, bar_return_panel, digest
-from gig.research_org import alpha_team
+from gig.research_org import alpha_team, alpha_trading
 from gig.service.contracts import Contract, State
 from gig.service.serialization import dumps, loads, public_error
 from gig.service.workspace import TerminalWorkspace, _fields
@@ -31,6 +34,7 @@ from gig.timestamps import aware_timestamp
 IMPLEMENTATION = "gig.alpha-team.v1"
 MAX_STUDIES = 128
 MAX_EVENTS = 5000
+BLOCKS_PROMOTION = ("STOPPED_AT_LOSS_LIMIT", "COSTS_TOOK_THE_PROFIT")
 WATCHED = ("TRACKING", "CONFIRMED", "PROMOTED", "SUPERSEDED")
 LIMITS = ("REVIEWS_USE_THE_LATEST_BAR_REVISIONS_KNOWN_AT_THEIR_CUTOFF. FILLS_AT_THE_CLOSE_WITH_A_FIXED_COST. BORROW_AND_FINANCING_NOT_MODELED. "
           "DATES_ALREADY_KNOWN_WHEN_APPROVED_ARE_COUNTED_SEPARATELY")
@@ -101,7 +105,7 @@ def standing(events: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     for event in events:
         kind = event["event"]
         if kind == "study":
-            studies[event["event_id"]] = {**event, "study_id": event["event_id"], "approved_at": None, "watch_from": None, "last_review": None,
+            studies[event["event_id"]] = {**event, "study_id": event["event_id"], "approved_at": None, "watch_from": None, "last_review": None, "last_simulation": None,
                                           "state": "WAITING_FOR_APPROVAL" if event["result"]["verdict"] == "PROPOSED" else "CLOSED"}
             continue
         row = studies[event["study_id"]]
@@ -114,6 +118,8 @@ def standing(events: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
             row["last_review"] = event["review"]
             if event["review"]["state"] == "CONFIRMED" and row["state"] == "TRACKING":
                 row["state"], row["watch_from"] = "CONFIRMED", event["review"]["last_date"]
+        elif kind == "simulation":
+            row["last_simulation"] = {**event["simulation"], "request": event["request"], "panel_sha256": event["panel_sha256"]}
         elif kind == "promote":
             line.append(event["study_id"])
         if kind == "rollback" or (kind == "review" and event["review"]["state"] == "FAILED"):
@@ -130,7 +136,7 @@ class AlphaTeamWorkspace:
         self.directory, self.ledger = directory, AlphaTeamLedger(directory)
 
     def run(self, payload: dict[str, Any]) -> Contract:
-        operations = {"study": self._study, "list": self._list, "review": self._review, "review-all": self._review_all, "book": self._book,
+        operations = {"study": self._study, "list": self._list, "review": self._review, "review-all": self._review_all, "book": self._book, "simulate": self._simulate,
                       "replay": self._replay, **dict.fromkeys(("approve", "reject", "promote", "rollback"), self._decide)}
         operation = payload.get("operation") if isinstance(payload, dict) else None
         if not isinstance(operation, str) or operation not in operations:
@@ -139,7 +145,7 @@ class AlphaTeamWorkspace:
             data = operations[operation](payload)
         except (DatasetUnavailable, FileNotFoundError):
             return self._contract(None, State.UNAVAILABLE)
-        return self._contract({**data, "operation": "alpha-team-"+operation, "assumption_limits": LIMITS, "trading_approved": False,
+        return self._contract({"assumption_limits": LIMITS, **data, "operation": "alpha-team-"+operation, "trading_approved": False,
                                "classification": "MODEL_ESTIMATE"}, State.AVAILABLE)
 
     @staticmethod
@@ -159,7 +165,7 @@ class AlphaTeamWorkspace:
     def _shown(row: dict[str, Any]) -> dict[str, Any]:
         return {"study_id": row["study_id"], "state": row["state"], "saved_at": row["at"], "instruments": row["instruments"],
                 "request": row["request"], "panel_sha256": row["panel_sha256"], "dataset_classification": row["request"]["classification"],
-                "last_review": row["last_review"], **row["result"]}
+                "last_review": row["last_review"], "last_simulation": row["last_simulation"], **row["result"]}
 
     def _study(self, payload: dict[str, Any]) -> dict[str, Any]:
         fields = _fields(payload, {"operation", "request", "settings"}, {"operation", "request"})
@@ -192,7 +198,8 @@ class AlphaTeamWorkspace:
         rows = [{"study_id": row["study_id"], "state": row["state"], "saved_at": row["at"], "universe": row["request"]["universe_id"],
                  "data_ends": row["request"]["end"], "names": len(row["instruments"]), "verdict": row["result"]["verdict"],
                  "factors": ", ".join(item["factor"] for item in row["result"].get("survivors", [])) or None,
-                 "reviewed_through": (row["last_review"] or {}).get("last_date")} for row in standing(events).values()]
+                 "reviewed_through": (row["last_review"] or {}).get("last_date"), "simulated": (row["last_simulation"] or {}).get("state"),
+                 "simulated_profit": (row["last_simulation"] or {}).get("profit")} for row in standing(events).values()]
         return {"studies": rows[::-1], "current": [row["study_id"] for row in rows if row["state"] == "PROMOTED"], "events": len(events),
                 "waiting_for_approval": sum(row["state"] == "WAITING_FOR_APPROVAL" for row in rows)}
 
@@ -205,6 +212,8 @@ class AlphaTeamWorkspace:
         allowed = {"approve": ("WAITING_FOR_APPROVAL",), "reject": ("WAITING_FOR_APPROVAL",), "promote": ("CONFIRMED",), "rollback": WATCHED}[action]
         if row["state"] not in allowed:
             raise ValueError(f"a study in state {row['state']} cannot take this decision")
+        if action == "promote" and row["last_simulation"] and row["last_simulation"]["state"] in BLOCKS_PROMOTION:
+            raise ValueError(f"its latest simulated trading ended as {row['last_simulation']['state']}; simulate it on other terms or later dates first")
         saved = self.ledger.append({"event": action, "study_id": row["study_id"], "note": note}, after=events[-1]["event_id"])
         now = standing([*events, saved])
         return {"study_id": row["study_id"], "decision": action, "previous_state": row["state"], "state": now[row["study_id"]]["state"],
@@ -240,8 +249,39 @@ class AlphaTeamWorkspace:
         fields = _fields(payload, {"operation", "study_id", "as_of"}, {"operation", "study_id"})
         return self._score(fields["study_id"], fields.get("as_of"))
 
+    def _simulate(self, payload: dict[str, Any]) -> dict[str, Any]:
+        fields = _fields(payload, {"operation", "study_id", "terms", "as_of"}, {"operation", "study_id"})
+        return self._trade(fields["study_id"], alpha_trading.terms_from(fields.get("terms")), fields.get("as_of"))
+
+    def _trade(self, identity: Any, terms: dict[str, float], as_of: Any) -> dict[str, Any]:
+        """Trade a tracked study in simulation from its decision to the latest stored bar."""
+        events, _, row = self._open(identity)
+        if row["state"] not in WATCHED:
+            raise ValueError(f"a study in state {row['state']} is not traded in simulation")
+        moment = aware_timestamp(datetime.now(UTC) if as_of is None else as_of).isoformat()
+        known = self.ledger.panel(row["panel_sha256"])["timestamps"]
+        # Enough earlier bars for the covariance and the longest factor window on the decision date.
+        first = known[max(0, len(known)-252-max(row["result"]["settings"]["windows"]))]
+        request = {**row["request"], "start": first, "end": moment, "as_of": moment}
+        panel = bar_return_panel(self.directory, request, members=row["instruments"], prices=True)
+        found = alpha_trading.trade(row["result"], panel, terms)
+        shown = {"study_id": row["study_id"], "study_state": row["state"], **found}
+        if not found["days"]:
+            return shown
+        approved, last = aware_timestamp(row["approved_at"]), row["last_simulation"]
+        shown["days_known_before_approval"] = sum(aware_timestamp(line["date"]) < approved for line in found["path"][1:])
+        # Repeating a simulation on the same terms and bars changes nothing, so it is not saved again.
+        if last is None or (last["terms"], last["last_date"], last["ending_value"]) != (terms, found["last_date"], found["ending_value"]):
+            kept = {key: value for key, value in found.items() if key not in ("path", "blotter", "holdings", "assumption_limits")}
+            self.ledger.append({"event": "simulation", "study_id": row["study_id"], "request": request, "panel_sha256": digest(panel), "simulation": kept},
+                               after=events[-1]["event_id"])
+        return shown
+
     def _review_all(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Review every tracked study. One that cannot be reviewed is reported and does not stop the rest."""
+        """Review every tracked study, and carry forward those already traded in simulation.
+
+        One that cannot be reviewed is reported and does not stop the rest.
+        """
         fields = _fields(payload, {"operation", "as_of"}, {"operation"})
         rows: list[dict[str, Any]] = []
         for identity, row in standing(self.ledger.events()).items():
@@ -251,7 +291,13 @@ class AlphaTeamWorkspace:
                 found = self._score(identity, fields.get("as_of"))
                 rows.append({key: found.get(key) for key in ("study_id", "previous_state", "state", "result", "reason", "new_dates", "mean_ic", "net_return",
                                                              "restored_study")})
+                if row["last_simulation"] and found["state"] in WATCHED:
+                    traded = self._trade(identity, row["last_simulation"]["terms"], fields.get("as_of"))
+                    rows[-1].update(simulated=traded["state"], simulated_profit=traded.get("profit"))
             except (ValueError, FileNotFoundError) as problem:
+                if rows and rows[-1]["study_id"] == identity:
+                    rows[-1].update(simulated="NOT_SIMULATED", reason=str(problem)[:300])
+                    continue
                 rows.append({"study_id": identity, "previous_state": row["state"], "state": row["state"], "result": "NOT_REVIEWED", "reason": str(problem)[:300],
                              "new_dates": None, "mean_ic": None, "net_return": None, "restored_study": None})
         return {"reviews": rows, "reviewed": sum(row["result"] != "NOT_REVIEWED" for row in rows),
@@ -282,6 +328,14 @@ class AlphaTeamWorkspace:
                                  refuted=saved["refuted_factors_skipped"])
         if dumps(again) != dumps(saved):
             raise ValueError("alpha team replay changed")
+        traded = row["last_simulation"]
+        if traded is not None:
+            # The archive keeps every revision, so the same cutoff must return the same bars.
+            bars = bar_return_panel(self.directory, traded["request"], members=row["instruments"], prices=True)
+            once_more = alpha_trading.trade(saved, bars, traded["terms"])
+            if digest(bars) != traded["panel_sha256"] or any(
+                    dumps(once_more[key]) != dumps(value) for key, value in traded.items() if key not in ("request", "panel_sha256")):
+                raise ValueError("alpha team simulation replay changed")
         return {**self._shown(row), "replay_state": "REPRODUCED_FROM_PINNED_INPUTS"}
 
 

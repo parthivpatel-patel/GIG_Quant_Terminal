@@ -453,7 +453,7 @@ for (const kind of ["calculator-save", "calculator-replay", "calculator-dataset"
   await get("run-analysis").dispatch("click"); await settle();
   checked(`${kind} uses the local calculator journal`, () => assert.equal(calls.at(-1).url, "/api/v1/workspace/calculator-journal"));
 }
-for (const step of ["study", "list", "approve", "reject", "review", "review-all", "promote", "rollback", "book", "replay"]) {
+for (const step of ["study", "list", "approve", "reject", "review", "review-all", "promote", "rollback", "book", "simulate", "replay"]) {
   get("analytics-kind").value = "workspace-alpha-team-" + step;
   const before = calls.length;
   await get("analytics-kind").dispatch("change"); await settle();

@@ -194,6 +194,13 @@ def main():
               and study_id in summary)
         _, book, _ = run("workspace-alpha-team-book", {"as_of": latest})
         check("the current book uses the latest stored bar", book["data"]["as_of_bar"] == latest and len(book["data"]["positions"]) == 12)
+        response, traded, summary = run("workspace-alpha-team-simulate", {"as_of": latest})
+        account = traded.get("data") or {}
+        lost = sum(row["amount"] for row in account.get("shortfall", []))
+        check("a tracked study is traded in simulation and every lost dollar has a cause", response.status == 200 and account["days"] > 0
+              and abs(account["profit_without_costs"]-account["profit"]-lost) < .01 and "Account Value" in summary.title()
+              and page.locator("#analysis-figures svg").count() == 1)
+        page.locator("#workbench").screenshot(path=str(args.evidence_dir/"alpha-team-simulate.png"))
         _, everything, summary = run("workspace-alpha-team-review-all", {"as_of": latest})
         check("every tracked study is reviewed in one request", everything["data"]["reviewed"] == 1 and "Not Reviewed" not in summary)
         _, replayed, _ = run("workspace-alpha-team-replay")

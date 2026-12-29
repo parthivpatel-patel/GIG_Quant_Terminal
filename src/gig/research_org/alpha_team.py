@@ -115,8 +115,11 @@ def combined_signal(recipes: list[dict[str, Any]], returns: np.ndarray, volumes:
 
 
 def size_book(survivors: list[dict[str, Any]], skill: float, panel: dict[str, Any], settings: dict[str, Any],
-              findings: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], str, str]:
-    """Portfolio, risk and execution roles for the latest date. Returns positions, or none with the reason."""
+              findings: list[dict[str, Any]], *, current: list[float] | None = None) -> tuple[list[dict[str, Any]], str, str]:
+    """Portfolio, risk and execution roles for the latest date. Returns positions, or none with the reason.
+
+    ``current`` holds the weights already owned, so that only changes pay costs.
+    """
     returns, volumes, names = np.array(panel["returns"]), np.array(panel["volumes"]), panel["instruments"]
     ahead = settings["horizon"]
     signal = combined_signal([row["recipe"] for row in survivors], returns, volumes, settings["windows"])[-1]
@@ -126,7 +129,7 @@ def size_book(survivors: list[dict[str, Any]], skill: float, panel: dict[str, An
     recent = returns[-250:]
     covariance = ahead*np.array(ledoit_wolf(recent)["covariance"])
     alpha = skill*np.sqrt(np.diag(covariance))*(signal-signal.mean())/spread
-    built = market_neutral(alpha.tolist(), covariance.tolist(), linear_costs=[settings["cost_bps"]/1e4]*len(names), max_gross=settings["max_gross"],
+    built = market_neutral(alpha.tolist(), covariance.tolist(), linear_costs=[settings["cost_bps"]/1e4]*len(names), current_weights=current, max_gross=settings["max_gross"],
                            max_name=settings["max_name"], risk_aversion=settings["risk_aversion"])
     weights = np.array(built["weights"])
     findings.append(_finding("Portfolio researcher", "PASSED" if np.any(weights) else "STOPPED",
