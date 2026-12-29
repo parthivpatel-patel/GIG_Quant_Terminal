@@ -86,6 +86,10 @@ class CycleServices:
         from gig.service.execution_desk_workspace import ExecutionDeskWorkspace
         return ExecutionDeskWorkspace(self.workspace.base_dir).run(payload)
 
+    def pairs_desk(self, payload: dict[str, Any]) -> Contract:
+        from gig.service.pairs_desk_workspace import PairsDeskWorkspace
+        return PairsDeskWorkspace(self.workspace.base_dir).run(payload)
+
     def fund(self, payload: dict[str, Any]) -> Contract:
         from gig.service.fund_workspace import FundWorkspace
         return FundWorkspace(self.workspace.base_dir).run(payload)

@@ -72,6 +72,8 @@
     "smile-outliers": {"shape": "line", "title": "Quotes and the smile fitted without them", "x": "log_moneyness", "y": [["bid", "Bid"], ["ask", "Ask"], ["fitted", "Fitted"]], "x_label": "Log forward moneyness", "y_label": "Volatility", "rows": "smile", "percent": true},
     "execution-remaining": {"shape": "line", "title": "Share of the program left to trade", "x": "day", "y": [["chosen", "Chosen"], ["fastest", "Fastest allowed"], ["even", "Even"]], "x_label": "Day", "y_label": "Share left", "rows": "remaining", "percent": true},
     "execution-causes": {"shape": "bar", "title": "Where the shortfall came from", "x": "cause", "y": [["amount", "Cost"]], "y_label": "Cost", "rows": "causes"},
+    "pairs-desk-value": {"shape": "line", "title": "Value of one unit after costs", "y": [["value", "After costs"]], "x_label": "Later date", "y_label": "Value", "rows": "path"},
+    "pairs-desk-z": {"shape": "line", "title": "Average spread deviation", "y": [["z", "Deviation"]], "x_label": "Later date", "y_label": "Deviations", "rows": "path"},
     "fund-unit-price": {"shape": "line", "title": "Value of one unit", "y": [["unit_price", "Unit value"]], "x_label": "Priced day", "y_label": "Unit value", "rows": "path"},
     "fund-profit": {"shape": "bar", "title": "Profit by source", "x": "source", "y": [["profit", "Profit"]], "y_label": "Profit", "rows": "profit_by_source"},
     "options-desk-price": {"shape": "line", "title": "Profit by underlying price", "x": "price", "y": [["today", "Today"], ["halfway", "Halfway to the first expiry"], ["first_expiry", "At the first expiry"]], "x_label": "Underlying price", "y_label": "Profit", "rows": "path"},
