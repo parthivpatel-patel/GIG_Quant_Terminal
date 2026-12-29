@@ -14,7 +14,30 @@ from pathlib import Path
 
 import numpy as np
 
+from gig.microstructure import order_replay
+from gig.microstructure.order_flow import authored_flow, match
 from gig.native import rolling_stats
+
+
+def replay_report(instructions: int) -> dict:
+    """Time the order replay on authored flow after checking that both backends return the same integers."""
+    known, rows = {}, []
+    for time_, kind, identity, *rest in match(authored_flow(instructions, seed=5))[0]:
+        if kind == "ADD":
+            known[identity] = order_replay.SIDES[rest[0]], rest[1]
+        rows.append((time_, order_replay.KINDS[kind], identity, *known[identity], rest[-1]))
+    columns = [np.array(column) for column in zip(*rows, strict=True)]
+    settings = {"every": 200_000, "horizon": 100_000, "quantity": 300}
+    results, seconds = {}, {}
+    for backend in ("python", "native"):
+        started = time.perf_counter()
+        results[backend] = order_replay.replay(*columns, **settings, backend=backend)
+        seconds[backend] = time.perf_counter()-started
+    for expected, actual in zip(results["python"], results["native"], strict=True):
+        np.testing.assert_array_equal(expected, actual)
+    return {"messages": len(rows), "hypothetical_orders": len(results["native"][0]), "identical_integers": True,
+            "messages_per_second": {backend: len(rows)/value for backend, value in seconds.items()},
+            "speed_ratio_python_over_native": seconds["python"]/seconds["native"]}
 
 
 def main():
@@ -58,6 +81,7 @@ def main():
             "tracked_peak_bytes": peak,
             "kernel_heap_allocations": 0 if backend == "native" else "unmeasured",
             "raw_latency_ms": timings}
+    report["order_replay"] = replay_report(args.samples)
     report["process_peak_rss_bytes"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
     report["p50_speed_ratio_numpy_over_native"] = (
         report["backends"]["numpy"]["p50_ms"] / report["backends"]["native"]["p50_ms"])

@@ -13,7 +13,8 @@ from typing import Any
 
 from gig.data import bars
 from gig.execution import adaptive, schedule
-from gig.microstructure import liquidity, profile, spreads
+from gig.microstructure import liquidity, order_replay, profile, spreads
+from gig.microstructure.order_flow import authored_flow, match
 from gig.options import books, exotics
 from gig.options import models as option_models
 from gig.portfolio import allocation, construction, dynamic, fund_accounting, rebalance
@@ -804,6 +805,13 @@ ANALYSES = _declare(
              "Volume traded at each price and the narrowest run around the peak that holds most of it. It describes past "
              "trades and is not a forecast." + RESEARCH_ONLY,
              {"prices": _PRINTS, "sizes": _SIZES, "tick": .01}),
+    Analysis("order-replay", "Order book replay", order_replay.order_replay, ("messages", "every", "horizon", "quantity"), ("warmup", "levels"),
+             (("Which cost less", "verdict"), ("Ticks saved by waiting", "saving_ticks"), ("Lowest plausible saving", "saving_low"),
+              ("Highest plausible saving", "saving_high"), ("Orders filled in full", "fill_rate"), ("Price move after a fill", "move_after_fill")),
+             "Rebuild the book order by order and place a hypothetical buy and sell at the back of the best queues at regular times. "
+             "Compares waiting, then crossing for the rest, with crossing at once. Assumes nobody reacts to the order. Fees, "
+             "rebates, delays and hidden orders are left out, and crossing is priced at the best quote." + RESEARCH_ONLY,
+             {"messages": match(authored_flow(700, seed=4))[0], "every": 20_000, "horizon": 15_000, "quantity": 100, "warmup": 150_000}),
     Analysis("lead-lag", "Lead and lag between two series", profile.lead_lag, ("first_times", "first_prices", "second_times", "second_prices", "lags"),
              ("replications", "seed"),
              (("Which moves first", "leader"), ("Lag with the strongest link", "best_lag"), ("Correlation there", "best_correlation"),

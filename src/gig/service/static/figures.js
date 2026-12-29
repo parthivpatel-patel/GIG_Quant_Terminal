@@ -62,6 +62,7 @@
     "event-drift": {"shape": "line", "title": "Value of one unit on later events after costs", "x": "period", "y": [["value", "Value"]], "x_label": "Period", "y_label": "Value", "rows": "book"},
     "cointegrated-basket": {"shape": "line", "title": "Basket distance from its mean on later dates", "x": "period", "y": [["z", "Deviations"], ["position", "Position"]], "x_label": "Period", "y_label": "Standard deviations", "rows": "path"},
     "volume-profile": {"shape": "bar", "title": "Volume at each price", "x": "price", "y": [["volume", "Volume"]], "x_label": "Price", "y_label": "Volume", "rows": "levels"},
+    "order-replay": {"shape": "bar", "title": "Orders filled in full, by queue length when joining", "x": "group", "y": [["fill_rate", "Filled in full"]], "y_label": "Share of orders", "rows": "by_queue", "percent": true},
     "lead-lag": {"shape": "line", "title": "Correlation by time shift", "x": "lag", "y": [["correlation", "Correlation"]], "x_label": "Lag, positive when the first series leads", "y_label": "Correlation", "rows": "curve"},
     "dispersion-trade": {"shape": "line", "title": "Correlation among members and the level implied today", "x": "period", "y": [["correlation", "Realized"], ["implied", "Implied today"]], "x_label": "Period", "y_label": "Correlation", "rows": "history"},
     "volatility-target": {"shape": "line", "title": "Value of one unit on later dates", "x": "period", "y": [["value", "Volatility target"], ["constant_value", "Constant share"]], "x_label": "Period", "y_label": "Value", "rows": "path"},

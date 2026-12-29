@@ -46,9 +46,9 @@ jobs:
         run: |
           pip install 'torch>=2.2' --index-url https://download.pytorch.org/whl/cpu
           pip install -e ".[web,research,calendar,sequence,boosting,dev]" pyflakes
-      - name: Build optional C++20 rolling kernel
+      - name: Build optional C++20 kernels
         run: CXX=g++ python scripts/build_native.py
-      - name: Installed wheel includes both native kernels
+      - name: Installed wheel includes every native kernel
         run: |
           CXX=g++ CC=gcc python setup.py bdist_wheel --dist-dir /tmp/gig-ci-wheels
           python -m pip install --no-deps --target /tmp/gig-ci-installed /tmp/gig-ci-wheels/*.whl
@@ -63,8 +63,10 @@ jobs:
           assert Path(gig.__file__).is_relative_to(root)
           assert Path(gig._speed.__file__).is_relative_to(root)
           assert available(), 'installed wheel omitted the rolling C ABI kernel'
+          from gig.microstructure import order_replay
+          assert order_replay.available(), 'installed wheel omitted the order replay kernel'
           PY
-          python -m pytest -p no:cacheprovider --import-mode=importlib -rs "$GITHUB_WORKSPACE/tests/test_native_neutralize.py" "$GITHUB_WORKSPACE/tests/test_native_operations.py" "$GITHUB_WORKSPACE/tests/test_native_wheel_paths.py"
+          python -m pytest -p no:cacheprovider --import-mode=importlib -rs "$GITHUB_WORKSPACE/tests/test_native_neutralize.py" "$GITHUB_WORKSPACE/tests/test_native_operations.py" "$GITHUB_WORKSPACE/tests/test_native_wheel_paths.py" "$GITHUB_WORKSPACE/tests/test_order_replay.py"
           python "$GITHUB_WORKSPACE/scripts/installed_workspace_recovery.py" --installed-prefix /tmp/gig-ci-installed --evidence-dir /tmp/gig-ci-process-recovery
       - name: Ruff
         run: ruff check src tests scripts/build_native.py
