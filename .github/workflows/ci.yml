@@ -189,6 +189,8 @@ jobs:
         run: python scripts/browser_execution_desk.py --evidence-dir /tmp/ci-browser-execution-desk --axe /tmp/axe/package/axe.min.js
       - name: Chromium pairs desk from stored bars to a scored study
         run: python scripts/browser_pairs_desk.py --evidence-dir /tmp/ci-browser-pairs-desk --axe /tmp/axe/package/axe.min.js
+      - name: Chromium models desk from a saved dataset to later-date scores
+        run: python scripts/browser_models_desk.py --evidence-dir /tmp/ci-browser-models-desk --axe /tmp/axe/package/axe.min.js
       - name: Chromium registry calculators
         run: python scripts/browser_quant_analytics.py --evidence-dir /tmp/ci-browser-quant-analytics --axe /tmp/axe/package/axe.min.js
       - uses: actions/upload-artifact@v4
@@ -223,4 +225,5 @@ jobs:
             /tmp/ci-browser-fund-desk
             /tmp/ci-browser-execution-desk
             /tmp/ci-browser-pairs-desk
+            /tmp/ci-browser-models-desk
             /tmp/ci-browser-quant-analytics
