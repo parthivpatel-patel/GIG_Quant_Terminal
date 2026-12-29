@@ -264,6 +264,8 @@ def bar_return_panel(base_dir: Path, payload: Any) -> dict[str, Any]:
             "timestamps": [grid[i].isoformat() for i in dates], "dropped_dates": len(grid)-1-len(dates),
             "returns": [[c[grid[i]]/c[grid[i-1]]-1 for c in columns] for i in dates],
             "volumes": [[float(newest[name][grid[i]]["volume"]) for name in kept] for i in dates],
+            "average_dollar_volume": [float(np.mean([newest[name][grid[i]]["close"]*float(newest[name][grid[i]]["volume"]) for i in dates[-20:]]))
+                                      for name in kept],
             "request": {k: request[k] for k in ("source", "classification", "currency", "universe_id", "start", "end", "as_of", "adjustment")},
             "universe_sha256": universe["source_sha256"], "source_snapshot_sha256": sorted(source_hashes)}
 
