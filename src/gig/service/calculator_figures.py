@@ -21,6 +21,7 @@ def _weights(title: str = "Weight by asset", *more: tuple[str, str]) -> dict[str
     return _figure("bar", title, None, (("weights", "Weight"), *more), y_label="Weight", percent=True)
 
 
+_LOSS_BY_NAME = _figure("bar", "Loss on the worst days by position", "name", (("loss_contribution", "Loss"),), rows="by_position", y_label="Loss")
 _FIGURES: dict[str, dict[str, Any]] = {
     "ledoit-wolf": _figure("correlation", "Correlations implied by the shrunk covariance", None, (("covariance", "Correlation"),)),
     "hierarchical-risk-parity": _weights("Weight and share of risk", ("risk_contributions", "Risk contribution")),
@@ -132,13 +133,17 @@ _FIGURES: dict[str, dict[str, Any]] = {
                                     x_label="Period", y_label="Value"),
     "variance-carry": _figure("line", "Quoted and later realized volatility", "period", (
         ("implied", "Quoted"), ("realized", "Realized"), ("forecast", "Forecast")), rows="path", x_label="Period", y_label="Volatility", percent=True),
+    "book-risk": _LOSS_BY_NAME,
     "smile-outliers": _figure("line", "Quotes and the smile fitted without them", "log_moneyness", (
         ("bid", "Bid"), ("ask", "Ask"), ("fitted", "Fitted")), rows="smile", x_label="Log forward moneyness", y_label="Volatility", percent=True),
 }
 
 _BOOK = _figure("bar", "Research weight by name", "instrument", (("weight", "Weight"),), rows="positions", y_label="Weight", percent=True)
-# Results of the alpha research team, keyed by the operation they carry.
+# Results of the alpha research team and of saved books, keyed by the operation they carry.
 WORKFLOW_FIGURES: dict[str, dict[str, Any]] = {
+    "book-risk-check": _LOSS_BY_NAME, "book-risk-replay": _LOSS_BY_NAME,
+    "book-risk-history": _figure("line", "Average loss on the worst days at each check", None, (("shortfall_share", "Share of book value"),), rows="history",
+                                 x_label="Check", y_label="Share of book value", percent=True),
     "alpha-team-study": _BOOK, "alpha-team-show": _BOOK, "alpha-team-replay": _BOOK, "alpha-team-book": _BOOK,
     "alpha-team-review": _figure("line", "Value of one unit in the tracked book after costs", None, (("net_wealth", "Value"),), rows="path",
                                  x_label="Dates since the decision", y_label="Value"),

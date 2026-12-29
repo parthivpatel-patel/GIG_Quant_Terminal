@@ -234,10 +234,10 @@ def bar_return_panel(base_dir: Path, payload: Any, *, members: list[str] | None 
         raise ValueError("bar panel requires source, classification, currency, universe_id, start, end, as_of and adjustment")
     request = admit_request({**payload, "decision_delay_seconds": 0, "horizon": 1, "lookback": 2})
     base = Path(base_dir).absolute()
-    bars, universes, actions = _read_bars(base, request), _read_universes(base, request), _read_actions(base, request)
+    bars, actions = _read_bars(base, request), _read_actions(base, request)
     start, cutoff = aware_timestamp(request["start"]), aware_timestamp(request["as_of"])
     if members is None:
-        known = [u for u in universes if max(aware_timestamp(u["effective_at"]), aware_timestamp(u["available_at"])) <= start]
+        known = [u for u in _read_universes(base, request) if max(aware_timestamp(u["effective_at"]), aware_timestamp(u["available_at"])) <= start]
         if not known:
             raise DatasetUnavailable("no universe revision was known at the start of the window")
         universe = max(known, key=lambda u: (aware_timestamp(u["effective_at"]), aware_timestamp(u["available_at"])))
@@ -257,7 +257,7 @@ def bar_return_panel(base_dir: Path, payload: Any, *, members: list[str] | None 
         candidates = kept = list(members)
         if any(name not in newest for name in kept):
             raise DatasetUnavailable("a pinned name has no bars in this window")
-    if len(kept) < 2:
+    if members is None and len(kept) < 2:
         raise ValueError("fewer than two universe members have bars on nine tenths of the dates")
     bound = MAX_BAR_PANEL if members is None else MAX_REVIEW_PANEL
     if len(kept)*len(grid) > bound:
@@ -286,6 +286,36 @@ def bar_return_panel(base_dir: Path, payload: Any, *, members: list[str] | None 
                                       for name in kept],
             "request": {k: request[k] for k in ("source", "classification", "currency", "universe_id", "start", "end", "as_of", "adjustment")},
             "universe_sha256": universe["source_sha256"] if members is None else None, "source_snapshot_sha256": sorted(source_hashes)}
+
+
+def stored_catalog(base_dir: Path) -> dict[str, Any]:
+    """What the archive holds: each bar source with its names and dates, and the newest revision of each universe."""
+    base = Path(base_dir).absolute()
+    bars: list[dict[str, Any]] = []
+    path = fixed_path(base, "bars.sqlite")
+    if path.is_file():
+        with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as connection:
+            groups = connection.execute("SELECT source,classification,currency,COUNT(*),MIN(event),MAX(event) FROM bar_revisions WHERE adjustment='RAW' "
+                                        "GROUP BY source,classification,currency ORDER BY source,classification,currency LIMIT 201").fetchall()
+            for source, classification, currency, rows, first, last in groups[:200]:
+                names = connection.execute("SELECT instrument,MIN(event),MAX(event) FROM bar_revisions WHERE source=? AND classification=? AND currency=? "
+                                           "AND adjustment='RAW' GROUP BY instrument ORDER BY instrument LIMIT 501", (source, classification, currency)).fetchall()
+                bars.append({"source": source, "classification": classification, "currency": currency, "rows": rows, "first": first, "last": last,
+                             "names": [{"instrument_id": name, "first": start, "last": end} for name, start, end in names[:500]],
+                             "more_names": len(names) > 500, "readable": rows <= MAX_ARCHIVE_ROWS})
+    universes: dict[str, dict[str, Any]] = {}
+    path = fixed_path(base, "universe.sqlite")
+    if path.is_file():
+        with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as connection:
+            for universe, effective, available, sha, encoded in connection.execute(
+                    "SELECT universe,effective,available,digest,payload FROM universe_revisions ORDER BY universe,effective,available LIMIT 2000"):
+                if not isinstance(encoded, bytes) or hashlib.sha256(encoded).hexdigest() != sha:
+                    raise ValueError("universe source evidence failed integrity verification")
+                row = loads(encoded)
+                found = universes.setdefault(universe, {"universe_id": universe, "known_from": max(effective, available), "revisions": 0})
+                found.update(known_from=min(found["known_from"], max(effective, available)), revisions=found["revisions"]+1,
+                             members=[member["instrument_id"] for member in row["members"]])
+    return {"bars": bars, "universes": list(universes.values())}
 
 
 def build_document(base_dir: Path, payload: Any) -> dict[str, Any]:

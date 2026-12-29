@@ -82,6 +82,8 @@ def main():
 
         page.goto(url + "/#signals", wait_until="networkidle")
         check("an empty ledger says so and offers nothing to review", "No studies are saved yet" in settled() and page.locator("#desk-review-all").is_disabled())
+        desk.locator(".desk-new summary").click()
+        check("an empty archive is explained instead of asking for names", "No bars are stored yet" in desk.locator(".desk-new").inner_text() and page.locator("#desk-run").count() == 0)
         bars = authored_bars(520)
         for first in range(0, len(bars), 1500):
             admit("bars", {"source": SOURCE, "classification": "SYNTHETIC", "corporate_action_policy": "RAW", "currency": "USD", "rows": bars[first:first+1500]})
@@ -89,14 +91,18 @@ def main():
         admit("universe", {"universe_id": SOURCE, "source": SOURCE, "effective_at": known, "available_at": known,
                            "members": [{"instrument_id": n, "symbol": n, "calendar": "XNYS", "currency": "USD"} for n in NAMES]})
 
-        desk.locator(".desk-new summary").click()
-        until = (START+timedelta(days=400)).date().isoformat()
-        for field, value in (("source", SOURCE), ("universe_id", "not-a-universe"), ("start", START.date().isoformat()), ("end", until)):
-            page.locator("#desk-"+field).fill(value)
+        with page.expect_response(lambda response: response.url.endswith("/api/v1/workspace/stored-data")):
+            page.locator("#desk-refresh").click()
+        settled()
+        first, last = START.date().isoformat(), (START+timedelta(days=519)).date().isoformat()
+        check("stored bars, universe and dates are offered", SOURCE in page.locator("#desk-stored option").inner_text() and page.locator("#desk-universe_id").input_value() == SOURCE
+              and page.locator("#desk-start").input_value() == first and page.locator("#desk-end").input_value() == last)
+        early, until = (START+timedelta(days=20)).date().isoformat(), (START+timedelta(days=400)).date().isoformat()
+        page.locator("#desk-end").fill(early)
         shown = press("#desk-run")
         check("a refused study is explained and the form keeps its values", desk.locator(".desk-problem").count() == 1
-              and page.locator("#desk-source").input_value() == SOURCE and page.locator("#desk-end").input_value() == until)
-        page.locator("#desk-universe_id").fill(SOURCE)
+              and page.locator("#desk-start").input_value() == first and page.locator("#desk-end").input_value() == early)
+        page.locator("#desk-end").fill(until)
         shown = press("#desk-run")
         check("the study opens with every role's finding and waits for a person", desk.locator(".desk-findings li").count() == 7
               and "Waiting for approval" in desk.locator(".desk-scroll tbody").inner_text() and offered() == ["approve", "reject", "replay"])

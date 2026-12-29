@@ -14,11 +14,7 @@ Promotion marks which research signal is current. It never prepares or sends an 
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
-import sqlite3
-import zlib
-from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -27,75 +23,22 @@ from gig.research.model_search import holdout_split
 from gig.research.persisted_data import DatasetUnavailable, bar_return_panel, digest
 from gig.research_org import alpha_team, alpha_trading
 from gig.service.contracts import Contract, State
-from gig.service.serialization import dumps, loads, public_error
-from gig.service.workspace import TerminalWorkspace, _fields
+from gig.service.event_ledger import EventLedger
+from gig.service.serialization import dumps, public_error
+from gig.service.workspace import _fields
 from gig.timestamps import aware_timestamp
 
 IMPLEMENTATION = "gig.alpha-team.v1"
 MAX_STUDIES = 128
-MAX_EVENTS = 5000
 BLOCKS_PROMOTION = ("STOPPED_AT_LOSS_LIMIT", "COSTS_TOOK_THE_PROFIT")
 WATCHED = ("TRACKING", "CONFIRMED", "PROMOTED", "SUPERSEDED")
 LIMITS = ("REVIEWS_USE_THE_LATEST_BAR_REVISIONS_KNOWN_AT_THEIR_CUTOFF. FILLS_AT_THE_CLOSE_WITH_A_FIXED_COST. BORROW_AND_FINANCING_NOT_MODELED. "
           "DATES_ALREADY_KNOWN_WHEN_APPROVED_ARE_COUNTED_SEPARATELY")
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS panels(id TEXT PRIMARY KEY, body BLOB NOT NULL);
-CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, previous TEXT NOT NULL, body TEXT NOT NULL);
-CREATE TRIGGER IF NOT EXISTS events_kept BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT, 'events are never removed'); END;
-CREATE TRIGGER IF NOT EXISTS events_fixed BEFORE UPDATE ON events BEGIN SELECT RAISE(ABORT, 'events are never changed'); END;
-"""
 
 
-class AlphaTeamLedger:
+class AlphaTeamLedger(EventLedger):
     def __init__(self, directory: Path):
-        self.path = TerminalWorkspace(directory)._path("alpha-team")/"ledger.sqlite"
-
-    def events(self) -> list[dict[str, Any]]:
-        if not self.path.exists():
-            return []
-        with closing(sqlite3.connect(self.path.as_uri()+"?mode=ro", uri=True)) as db:
-            rows = db.execute("SELECT seq,id,previous,body FROM events ORDER BY seq").fetchall()
-        found, previous = [], ""
-        for place, (seq, identity, before, body) in enumerate(rows, 1):
-            if seq != place or before != previous or hashlib.sha256((before+body).encode()).hexdigest() != identity:
-                raise ValueError("alpha team ledger integrity failed")
-            found.append({**loads(body), "event_id": identity})
-            previous = identity
-        return found
-
-    def append(self, event: dict[str, Any], *, after: str, panel: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Add one event, unless something else was saved since the caller read the ledger."""
-        body = dumps({"implementation": IMPLEMENTATION, "at": datetime.now(UTC).isoformat(), **event})
-        identity = hashlib.sha256((after+body).encode()).hexdigest()
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with closing(sqlite3.connect(self.path)) as db:
-            db.execute("PRAGMA synchronous=FULL")
-            db.executescript(SCHEMA)
-            db.execute("BEGIN IMMEDIATE")
-            try:
-                last = db.execute("SELECT seq,id FROM events ORDER BY seq DESC LIMIT 1").fetchone() or (0, "")
-                if last[1] != after:
-                    raise ValueError("another change was saved first; run this again")
-                if last[0] >= MAX_EVENTS:
-                    raise ValueError("alpha team ledger capacity exhausted")
-                if panel is not None:
-                    db.execute("INSERT OR IGNORE INTO panels VALUES(?,?)", (event["panel_sha256"], zlib.compress(dumps(panel).encode())))
-                db.execute("INSERT INTO events VALUES(?,?,?,?)", (last[0]+1, identity, after, body))
-                db.execute("COMMIT")
-            except Exception:
-                db.execute("ROLLBACK")
-                raise
-        return {**loads(body), "event_id": identity}
-
-    def panel(self, identity: str) -> dict[str, Any]:
-        with closing(sqlite3.connect(self.path.as_uri()+"?mode=ro", uri=True)) as db:
-            row = db.execute("SELECT body FROM panels WHERE id=?", (identity,)).fetchone()
-        if row is None:
-            raise ValueError("alpha team panel is missing")
-        value = loads(zlib.decompress(row[0]).decode())
-        if digest(value) != identity:
-            raise ValueError("alpha team panel integrity failed")
-        return value
+        super().__init__(directory, "alpha-team", IMPLEMENTATION)
 
 
 def standing(events: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
