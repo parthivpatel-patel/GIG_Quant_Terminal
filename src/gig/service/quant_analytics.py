@@ -15,10 +15,10 @@ from gig.execution import schedule
 from gig.microstructure import spreads
 from gig.options import exotics
 from gig.options import models as option_models
-from gig.portfolio import allocation, construction, rebalance
+from gig.portfolio import allocation, construction, dynamic, rebalance
 from gig.research import bootstrap, cross_section, overfitting
 from gig.risk import analytics as risk_analytics
-from gig.risk import stress, var_models
+from gig.risk import institutional, stress, var_models
 
 
 @dataclass(frozen=True)
@@ -64,6 +64,8 @@ _BARS = [{"timestamp_ns": 86_400_000_000_000*d, "open": o, "high": h, "low": low
          for d, o, h, low, c, v in ((1, 100, 101, 99.5, 100.5, 1000), (2, 100.5, 102, 100, 101.5, 1200),
                                     (3, 101.5, 101.8, 100.9, 101, 900), (4, 101, 103, 100.8, 102.6, 1500),
                                     (5, 102.6, 102.9, 99, 99.4, 0), (8, 99.4, 100.2, 104, 100, 1100))]
+# Fixed synthetic daily losses with occasional large moves, for the tail example only.
+_TAIL = [round(.004*((i*37) % 101-50)/50*(1+4*(i % 23 == 0)+9*(i % 61 == 0)), 6) for i in range(1, 251)]
 
 
 def _declare(*rows: Analysis) -> dict[str, Analysis]:
@@ -336,6 +338,93 @@ ANALYSES = _declare(
              "Drawdown of compounded wealth from arithmetic returns, starting from wealth one. A return below "
              "-100 percent is refused. This is path accounting, not a forecast." + RESEARCH_ONLY,
              {"returns": [.1, -.2, .05]}),
+    Analysis("multi-period-allocation", "Multi-period allocation", dynamic.multi_period_allocation,
+             ("expected_returns", "covariance", "linear_costs", "horizon"),
+             ("current_weights", "half_life", "risk_aversion", "lower_bounds", "upper_bounds", "max_gross", "max_net"),
+             (("Path utility", "utility"), ("Gain over one-period planning", "planning_gain"),
+              ("Total trading cost", "total_cost"), ("First-period turnover", "first_period_turnover")),
+             "Plan up to 24 periods of weights while expected returns decay, risk is penalized and every trade pays "
+             "a linear cost. Horizon times assets is at most 192." + RESEARCH_ONLY,
+             {"expected_returns": [.012, .009, .004, -.002], "covariance": [[v/12 for v in row] for row in _COV],
+              "linear_costs": [.002, .003, .001, .001], "horizon": 6, "half_life": 3, "risk_aversion": 4,
+              "current_weights": [0, .2, .3, .1], "lower_bounds": [-.3]*4, "upper_bounds": [.5]*4}),
+    Analysis("market-neutral", "Long-short market-neutral allocation", dynamic.market_neutral,
+             ("expected_returns", "covariance"),
+             ("factor_exposures", "linear_costs", "current_weights", "lower_bounds", "upper_bounds", "max_gross",
+              "max_name", "net_exposure", "risk_aversion"),
+             (("Expected return", "expected_return"), ("Volatility", "volatility"), ("Gross exposure", "gross"),
+              ("Neutrality error", "max_absolute_neutrality_error")),
+             "Long and short weights with exact net and factor exposure under gross and name limits. Stock borrow "
+             "availability and fees are not modelled." + RESEARCH_ONLY,
+             {"expected_returns": [.06, -.02, .03, -.04], "covariance": _COV,
+              "factor_exposures": [[1.1], [1.3], [.8], [.6]], "linear_costs": [.001]*4, "max_gross": 1.5,
+              "max_name": .5, "risk_aversion": 5}),
+    Analysis("robust-allocation", "Robust allocation under estimation error", dynamic.robust_allocation,
+             ("expected_returns", "covariance", "observations"), ("confidence", "risk_aversion", "max_weight"),
+             (("Worst-case utility", "worst_case_utility"), ("Nominal weights, worst-case utility", "nominal_worst_case_utility"),
+              ("Expected return", "expected_return"), ("Volatility", "volatility")),
+             "Long-only weights with the best risk-adjusted return at the worst mean inside the confidence region implied by the number of "
+             "observations. Covariance error is not covered." + RESEARCH_ONLY,
+             {"expected_returns": [.08, .1, .05, .03], "covariance": _COV, "observations": 60, "confidence": .9,
+              "risk_aversion": 3, "max_weight": .7}),
+    Analysis("hedge-overlay", "Minimum-variance hedge overlay", dynamic.hedge_overlay,
+             ("exposures", "covariance", "hedge_exposures"), ("hedge_costs", "max_units", "risk_aversion"),
+             (("Variance removed", "variance_removed"), ("Hedged volatility", "hedged_volatility"),
+              ("Unhedged volatility", "unhedged_volatility"), ("Hedge cost", "hedge_cost")),
+             "Units of each hedge that minimize residual variance, within unit limits and optionally net of cost. "
+             "Exposures are linear; gamma and basis risk are outside the model." + RESEARCH_ONLY,
+             {"exposures": [400000, 250000, -100000, 50000], "covariance": _COV,
+              "hedge_exposures": [[25000, 25000, 0, 0], [0, 0, 10000, 10000]], "max_units": [20, 10]}),
+    Analysis("strategy-capital", "Strategy capital with capacity decay", dynamic.capital_allocation,
+             ("expected_returns", "covariance", "capital", "breakeven_capital"), ("max_capital", "risk_aversion"),
+             (("Expected profit", "expected_profit"), ("Idle capital", "idle_capital"),
+              ("Marginal value of capital", "marginal_value_of_capital"), ("Volatility", "volatility")),
+             "Split capital across strategies whose return falls linearly to zero at a stated capacity. Capital may "
+             "stay idle." + RESEARCH_ONLY,
+             {"expected_returns": [.12, .09, .06, -.01], "covariance": _COV, "capital": 100000000,
+              "breakeven_capital": [60000000, 200000000, 500000000, 100000000], "risk_aversion": 2}),
+    Analysis("pareto-tail", "Extreme-value tail risk", institutional.generalized_pareto_tail, ("returns",),
+             ("threshold_quantile", "confidence"),
+             (("Value at risk", "var"), ("Expected shortfall", "expected_shortfall"), ("Historical VaR", "historical_var"),
+              ("Tail shape", "shape")),
+             "Fit a generalized Pareto tail to losses above a threshold (100-5,000 returns). Volatility clustering is "
+             "not modelled, and the result says when it extrapolates past the sample." + RESEARCH_ONLY,
+             {"returns": _TAIL, "threshold_quantile": .9, "confidence": .99}),
+    Analysis("reverse-stress", "Reverse stress test", institutional.reverse_stress,
+             ("weights", "covariance", "target_loss"), ("gamma",),
+             (("Distance (standard deviations)", "mahalanobis_distance"), ("Loss reached", "achieved_loss")),
+             "The most plausible joint asset move that causes a stated loss, with optional second-order exposure. "
+             "Correlations may break in a real stress." + RESEARCH_ONLY,
+             {"weights": [.5, .4, .3, -.2], "covariance": _COV, "target_loss": .25}),
+    Analysis("counterparty-exposure", "Counterparty exposure and CVA", institutional.counterparty_exposure,
+             ("netting_sets", "horizon"), ("steps", "recovery", "discount_rate", "confidence"),
+             (("Current exposure", "current_exposure"), ("Sum of peak exposures", "sum_of_peak_exposures"),
+              ("CVA", "cva"), ("Largest counterparty share", "largest_counterparty_share")),
+             "Netted exposure, potential future exposure and unilateral CVA per counterparty. Wrong-way risk and "
+             "margin calls are not modelled." + RESEARCH_ONLY,
+             {"netting_sets": [{"counterparty": "DEALER-A", "trade_values": [1200000, -450000, 300000],
+                                "annual_volatility": 900000, "hazard_rate": .015, "collateral": 500000, "haircut": .02},
+                               {"counterparty": "DEALER-B", "trade_values": [-200000, 350000],
+                                "annual_volatility": 400000, "hazard_rate": .03}], "horizon": 2, "steps": 8}),
+    Analysis("scenario-margin", "Scenario portfolio margin", institutional.scenario_margin, ("positions",),
+             ("price_scan", "volatility_scan", "short_option_minimum", "rate"),
+             (("Margin", "margin"), ("Gross value", "gross_value"), ("Margin to gross", "margin_to_gross")),
+             "Worst repriced loss over sixteen price and volatility scenarios per underlying. This is not an exchange "
+             "or broker margin." + RESEARCH_ONLY,
+             {"positions": [{"underlying": "SYN101", "kind": "UNDERLYING", "quantity": 500, "spot": 100},
+                            {"underlying": "SYN101", "kind": "PUT", "quantity": 5, "spot": 100, "strike": 95,
+                             "volatility": .28, "ttm": .25},
+                            {"underlying": "SYN102", "kind": "CALL", "quantity": -3, "spot": 50, "strike": 55,
+                             "volatility": .35, "ttm": .1}]}),
+    Analysis("margin-call", "Margin call and liquidation", institutional.margin_call, ("assets", "loan"),
+             ("cash", "shocks"),
+             (("Deficit", "deficit"), ("Liquidation cost", "liquidation_cost"), ("Fastest cure (days)", "fastest_cure_days"),
+              ("Uniform decline to a call", "uniform_decline_to_margin_call")),
+             "Lending value after a shock, the cheapest sales that cure a deficit and the fewest days they could take. "
+             "Selling has no further price impact here." + RESEARCH_ONLY,
+             {"assets": [{"name": "SYN101", "value": 6000000, "haircut": .25, "daily_sale_value": 900000, "sale_cost": .002},
+                         {"name": "SYN102", "value": 3000000, "haircut": .5, "daily_sale_value": 200000, "sale_cost": .01}],
+              "loan": 5500000, "cash": 100000, "shocks": {"SYN101": -.1, "SYN102": -.25}}),
 )
 
 

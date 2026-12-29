@@ -373,6 +373,99 @@ class DatasetBindingTests(unittest.TestCase):
                 "regime_short_bars": 20,
             })
 
+    def seeded_screen(self):
+        from gig.service.persisted_research import PersistedResearchWorkspace
+        from gig.service.research_screen import ResearchScreenWorkspace
+        from gig.service.signal_workspace import SignalWorkspace
+        from test_persisted_flow_http import seed_flow
+
+        request = seed_flow(self.root)
+        dataset = PersistedDatasetWorkspace(self.root).build(request).to_dict()["data"]
+        run = PersistedResearchWorkspace(self.root).run({
+            "dataset_id": dataset["dataset_id"], "model": "lightgbm",
+            "min_train": 30, "test_size": 12, "embargo": 1, "seed": 17}).to_dict()["data"]
+        signal = SignalWorkspace(self.root).run({
+            "run_ids": [run["run_id"]], "now": request["as_of"],
+            "lookback": 20, "min_ic_observations": 5}).to_dict()["data"]
+        scores = sorted(row["prediction"] for row in signal["rows"])
+        middle = (scores[0]+scores[-1])/2
+        thresholds = {"buy_threshold": max(middle, 0.0), "sell_threshold": min(middle, -1e-9)}
+        screen = ResearchScreenWorkspace(self.root).run(
+            {"signal_id": signal["signal_id"], **thresholds}).to_dict()["data"]
+        covariance = self.workspace.run({
+            "operation": "from-dataset", "dataset_id": dataset["dataset_id"], "kind": "ledoit-wolf",
+            "instruments": [row["instrument_id"] for row in screen["rows"]],
+            "field": "return_1", "inputs": {}}).to_dict()["data"]
+        return request, screen, covariance
+
+    def test_screen_alphas_become_neutral_weights_that_sizing_keeps(self):
+        from gig.service.research_strategy import ResearchStrategyWorkspace
+        request, screen, covariance = self.seeded_screen()
+        stances = {row["instrument_id"]: row["stance"] for row in screen["rows"]}
+        self.assertLessEqual({"RESEARCH_BUY", "RESEARCH_SELL"}, set(stances.values()))
+        payload = {"operation": "from-screen", "screen_id": screen["screen_id"], "record_id": covariance["record_id"],
+                   "kind": "market-neutral", "alpha_scale": .05, "inputs": {"max_name": .3, "risk_aversion": 5}}
+        saved = self.workspace.run(payload).to_dict()["data"]
+        weights = dict(zip(saved["source"]["instruments"], saved["result"]["weights"], strict=True))
+        self.assertAlmostEqual(sum(weights.values()), 0., places=9)
+        self.assertGreater(saved["result"]["gross"], .1)
+        for name, weight in weights.items():
+            sign = {"RESEARCH_BUY": 1, "RESEARCH_SELL": -1}.get(stances[name], 0)
+            self.assertGreaterEqual(weight*sign, 0.)
+            self.assertTrue(sign or weight == 0)
+        self.assertEqual(saved["source"]["alpha_calibration"], "UNCALIBRATED_RESEARCH_WEIGHTS")
+        self.assertEqual(self.workspace.journal.replay(saved["record_id"])["result"], saved["result"])
+
+        sized = ResearchStrategyWorkspace(self.root).size({
+            "screen_id": screen["screen_id"], "now": request["as_of"], "portfolio_notional": "10000000",
+            "max_name_notional": "10000000", "lot_size": 1, "calculator_record_id": saved["record_id"]}).to_dict()["data"]
+        signed = {row["instrument_id"]: float(row["target_notional"])*(1 if row["side"] == "buy" else -1)/1e7
+                  for row in sized["rows"]}
+        for name, weight in weights.items():
+            self.assertAlmostEqual(signed.get(name, 0.), weight, places=6)
+
+        for change, message in (({"inputs": {"expected_returns": [1.]}}, "unbound"), ({"alpha_scale": 0}, "positive"),
+                                ({"kind": "risk-parity", "inputs": {}}, "alpha_scale applies"),
+                                ({"regime_short_bars": 20, "regime_long_bars": 60}, "regime windows")):
+            with self.assertRaisesRegex(ValueError, message):
+                self.workspace.run({**payload, **change})
+
+    def test_screen_plans_and_size_risk_bind_pinned_evidence(self):
+        from gig.service.research_strategy import ResearchStrategyWorkspace
+        request, screen, covariance = self.seeded_screen()
+        names = covariance["source"]["instruments"]
+        link = {"screen_id": screen["screen_id"], "record_id": covariance["record_id"], "operation": "from-screen"}
+        plan = self.workspace.run({**link, "kind": "multi-period-allocation", "alpha_scale": .05, "inputs": {
+            "linear_costs": [.0001]*len(names), "horizon": 3, "half_life": 2, "max_name": .2}}).to_dict()["data"]
+        self.assertGreaterEqual(plan["result"]["planning_gain"], -1e-9)
+        self.assertLessEqual(max(abs(w) for row in plan["result"]["path"] for w in row["weights"]), .2+1e-9)
+        buys = [row["instrument_id"] for row in screen["rows"] if row["research_weight"] > 0]
+        robust = {**link, "kind": "robust-allocation", "inputs": {}}
+        if len(buys) < 2:
+            with self.assertRaisesRegex(ValueError, "two research buys"):
+                self.workspace.run(robust)
+        else:
+            result = self.workspace.run(robust).to_dict()["data"]
+            self.assertEqual(set(result["source"]["instruments"]), set(buys))
+            self.assertEqual(result["inputs"]["observations"], covariance["source"]["observations"])
+
+        sized = ResearchStrategyWorkspace(self.root).size({
+            "screen_id": screen["screen_id"], "now": request["as_of"], "portfolio_notional": "1000000",
+            "max_name_notional": "200000", "lot_size": 1}).to_dict()["data"]
+        chosen = [row["instrument_id"] for row in sized["rows"]]
+        narrow = self.workspace.run({
+            "operation": "from-dataset", "dataset_id": screen["dataset_id"], "kind": "ledoit-wolf",
+            "instruments": chosen, "field": "return_1", "inputs": {}}).to_dict()["data"]
+        bind = {"operation": "from-size-record", "size_id": sized["size_id"], "record_id": narrow["record_id"]}
+        stress = self.workspace.run({**bind, "kind": "reverse-stress", "inputs": {"target_loss": .03}}).to_dict()["data"]
+        self.assertAlmostEqual(stress["result"]["achieved_loss"], .03, places=9)
+        hedge = self.workspace.run({**bind, "kind": "hedge-overlay", "inputs": {
+            "hedge_exposures": [[1.]+[0.]*(len(chosen)-1)]}}).to_dict()["data"]
+        self.assertLessEqual(hedge["result"]["hedged_volatility"], hedge["result"]["unhedged_volatility"])
+        self.assertEqual(hedge["source"]["argument"], "exposures/covariance")
+        with self.assertRaisesRegex(ValueError, "requires target_loss"):
+            self.workspace.run({**bind, "kind": "reverse-stress", "inputs": {}})
+
     def test_from_options_fits_svi_on_admitted_call_slice(self):
         from gig.options.analytics import black_scholes
         from gig.service.options_workspace import OptionsWorkspace
