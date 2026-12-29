@@ -208,7 +208,9 @@ def main():
                 ("events", "event-study-panel", {"inputs": {"events": [*events, {**events[0], "instrument_id": "SYN999"}], "replications": 200}},
                  "Chance after the event"),
                 ("event-drift", "event-drift", {"inputs": {"events": events, "holds": [1, 5], "replications": 200}}, "Chosen holding period"),
-                ("basket", "cointegrated-basket", {"inputs": {"simulations": 200}, "instruments": names[:3]}, "Is the basket established")):
+                ("basket", "cointegrated-basket", {"inputs": {"simulations": 200}, "instruments": names[:3]}, "Is the basket established"),
+                ("dispersion", "dispersion-trade", {"inputs": {"weights": [.4, .35, .25], "implied_volatilities": [.3, .3, .3], "index_volatility": .25,
+                                                               "horizon": 5}, "instruments": names[:3]}, "Which side is dear")):
             response, studied, summary = run("workspace-calculator-"+kind, {"request": window, **more})
             data = studied.get("data") or {}
             check(kind+" reads the stored bars and is drawn", response.status == 200 and data.get("kind") == analysis and label in summary
@@ -284,7 +286,8 @@ def main():
         check("local volatility record replays from its pinned grid", response.status == 200
               and replay["data"]["record_id"] == record["record_id"]
               and replay["data"]["replay_state"] == "REPRODUCED_FROM_PINNED_INPUTS")
-        for kind in ("event-study-panel", "cointegrated-basket", "volume-profile", "lead-lag"):
+        for kind in ("event-study-panel", "cointegrated-basket", "volume-profile", "lead-lag", "dispersion-trade", "volatility-target",
+                     "term-structure-carry", "variance-carry", "smile-outliers"):
             run(kind)
             page.locator("#analysis-summary").screenshot(path=str(args.evidence_dir/(kind+".png")))
         run("performance-attribution")
