@@ -71,6 +71,16 @@ def main(argv: list[str] | None = None) -> int:
     p_srv.add_argument("--trade-force", action="store_true", help="Trade outside regular hours")
     p_srv.add_argument("--trade-yes", action="store_true", help="Actually submit paper orders")
 
+    p_replay = sub.add_parser("replay-orders", help="Rebuild a local order-level file and test what passive orders would have done")
+    p_replay.add_argument("file", help="LOBSTER message file, without a header")
+    p_replay.add_argument("--every-ms", type=float, default=10_000, help="Time between hypothetical orders")
+    p_replay.add_argument("--horizon-ms", type=float, default=5_000, help="How long each one waits before crossing")
+    p_replay.add_argument("--quantity", type=int, default=100)
+    p_replay.add_argument("--warmup-ms", type=float, default=60_000)
+    p_replay.add_argument("--levels", type=int, default=5)
+    p_replay.add_argument("--tick", type=int, default=100, help="Tick size in the file's price units (100 is one cent)")
+    p_replay.add_argument("--backend", choices=("auto", "python", "native"), default="auto")
+
     p_tr = sub.add_parser("trade", help="Alpaca paper trading: plan, execute, monitor, flatten")
     tr_sub = p_tr.add_subparsers(dest="trade_cmd", required=True)
     for name, helptext in (
@@ -144,6 +154,8 @@ def main(argv: list[str] | None = None) -> int:
             trade_force=getattr(args, "trade_force", False),
             trade_yes=getattr(args, "trade_yes", False),
         )
+    if args.cmd == "replay-orders":
+        return _replay_orders(args)
     if args.cmd == "trade":
         return _trade(args)
     if args.cmd in {"backtest", "research"}:
@@ -374,6 +386,22 @@ def _trade_loop(args, broker) -> int:
         return 0
 
 
+def _replay_orders(args) -> int:
+    from gig.microstructure import order_replay
+
+    every, horizon, warmup = (round(value*1e6) for value in (args.every_ms, args.horizon_ms, args.warmup_ms))
+    try:
+        columns = order_replay.read_lobster(args.file, tick=args.tick)
+        placed, stats = order_replay.replay(*columns, every=every, horizon=horizon, quantity=args.quantity, warmup=warmup, levels=args.levels,
+                                            backend=args.backend)
+    except (OSError, ValueError, RuntimeError) as problem:
+        print(f"replay refused: {problem}")
+        return 1
+    print(json.dumps({"messages": len(columns[0]), "prices_in": "ticks", "times_in": "nanoseconds",
+                      **order_replay.passive_outcomes(placed, stats, args.quantity)}, indent=2))
+    return 0
+
+
 def _doctor() -> int:
     settings = get_settings()
     settings.ensure_dirs()
@@ -412,6 +440,9 @@ def _doctor() -> int:
         print("cpp          ok  (gig._speed)")
     except Exception:
         print("cpp          Python fallback (install a C++ compiler, then pip install -e .)")
+    from gig.microstructure import order_replay
+
+    print("replay       " + ("ok  (C++ order replay)" if order_replay.available() else "Python fallback (run scripts/build_native.py)"))
     try:
         __import__("lightgbm")
 

@@ -65,10 +65,12 @@ jobs:
           assert Path(gig.__file__).is_relative_to(root)
           assert Path(gig._speed.__file__).is_relative_to(root)
           assert available() and rolling._library_path().is_relative_to(root)
-          for library in (Path(gig._speed.__file__), rolling._library_path()):
+          from gig.microstructure import order_replay
+          assert order_replay.available()
+          for library in (Path(gig._speed.__file__), rolling._library_path(), *root.glob('gig/native/_replay*.so')):
               header = subprocess.check_output(['readelf', '-h', str(library)], text=True)
               assert 'AArch64' in header
               print(json.dumps({'native_library': str(library), 'elf_machine': 'AArch64'}))
           PY
-          python -m pytest -p no:cacheprovider --import-mode=importlib -rs "$GITHUB_WORKSPACE/tests/test_native_neutralize.py" "$GITHUB_WORKSPACE/tests/test_native_operations.py" "$GITHUB_WORKSPACE/tests/test_native_wheel_paths.py" "$GITHUB_WORKSPACE/tests/test_financial_xbrl.py" "$GITHUB_WORKSPACE/tests/test_cost_match_bounds.py" "$GITHUB_WORKSPACE/tests/test_sprint9_cost_evidence.py"
+          python -m pytest -p no:cacheprovider --import-mode=importlib -rs "$GITHUB_WORKSPACE/tests/test_native_neutralize.py" "$GITHUB_WORKSPACE/tests/test_native_operations.py" "$GITHUB_WORKSPACE/tests/test_native_wheel_paths.py" "$GITHUB_WORKSPACE/tests/test_order_replay.py" "$GITHUB_WORKSPACE/tests/test_financial_xbrl.py" "$GITHUB_WORKSPACE/tests/test_cost_match_bounds.py" "$GITHUB_WORKSPACE/tests/test_sprint9_cost_evidence.py"
           python "$GITHUB_WORKSPACE/scripts/installed_workspace_recovery.py" --installed-prefix /tmp/gig-arm-installed --evidence-dir /tmp/gig-arm-process-recovery

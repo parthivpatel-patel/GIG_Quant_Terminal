@@ -120,6 +120,8 @@ _FIGURES: dict[str, dict[str, Any]] = {
     "cointegrated-basket": _figure("line", "Basket distance from its mean on later dates", "period", (("z", "Deviations"), ("position", "Position")), rows="path",
                                    x_label="Period", y_label="Standard deviations"),
     "volume-profile": _figure("bar", "Volume at each price", "price", (("volume", "Volume"),), rows="levels", x_label="Price", y_label="Volume"),
+    "order-replay": _figure("bar", "Orders filled in full, by queue length when joining", "group", (("fill_rate", "Filled in full"),), rows="by_queue",
+                            y_label="Share of orders", percent=True),
     "lead-lag": _figure("line", "Correlation by time shift", "lag", (("correlation", "Correlation"),), rows="curve",
                         x_label="Lag, positive when the first series leads", y_label="Correlation"),
     "dispersion-trade": _figure("line", "Correlation among members and the level implied today", "period", (

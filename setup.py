@@ -31,6 +31,8 @@ ext_modules = [
     # platform-tagged filename ensures wheels never mix host architectures.
     Extension("gig.native._rolling", ["src/cpp/rolling.cpp"], language="c++",
               extra_compile_args=["-std=c++20", "-O3", "-Wall", "-Wextra", "-Werror"]),
+    Extension("gig.native._replay", ["src/cpp/order_replay.cpp"], language="c++",
+              extra_compile_args=["-std=c++20", "-O3", "-Wall", "-Wextra", "-Werror"]),
 ]
 if Pybind11Extension is not None:
     ext_modules += [

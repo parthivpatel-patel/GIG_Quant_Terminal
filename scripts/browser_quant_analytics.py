@@ -293,7 +293,7 @@ def main():
         check("local volatility record replays from its pinned grid", response.status == 200
               and replay["data"]["record_id"] == record["record_id"]
               and replay["data"]["replay_state"] == "REPRODUCED_FROM_PINNED_INPUTS")
-        for kind in ("event-study-panel", "cointegrated-basket", "volume-profile", "lead-lag", "dispersion-trade", "volatility-target",
+        for kind in ("event-study-panel", "cointegrated-basket", "volume-profile", "lead-lag", "order-replay", "dispersion-trade", "volatility-target",
                      "term-structure-carry", "variance-carry", "smile-outliers"):
             run(kind)
             page.locator("#analysis-summary").screenshot(path=str(args.evidence_dir/(kind+".png")))
