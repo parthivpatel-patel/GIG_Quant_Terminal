@@ -150,6 +150,14 @@ class TermStructureTests(unittest.TestCase):
         self.assertLessEqual(passes(0., 60), 5)
         self.assertGreaterEqual(passes(.01, 20), 15)
 
+    def test_no_signal_is_shown_without_later_support(self):
+        states = set()
+        for seed in range(12):
+            for found in (term_structure_carry(*curve(seed, .005), replications=200), variance_carry(*quoted(seed, .2), replications=200)):
+                states.add(found["state"])
+                self.assertEqual(found["latest_signal"] == "NONE", found["state"] == "NOT_CONFIRMED")
+        self.assertEqual(states, {"HELD_UP", "NOT_CONFIRMED"})
+
     def test_later_dates_do_not_change_the_threshold(self):
         spot, front, second, days = curve(7, .003)
         found = term_structure_carry(spot, front, second, days, replications=200)

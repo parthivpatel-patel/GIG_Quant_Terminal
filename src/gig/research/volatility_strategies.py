@@ -246,6 +246,7 @@ def term_structure_carry(spot, front, second, days_to_expiry, *, thresholds=None
     held = position[split:-1]
     active = held != 0
     chance = _chance_of_mean(late, 5, draws, rng)
+    held_up = chance <= .05 and late.mean() > 0
     x = slope[split:-1]-slope[split:-1].mean()
     y = change[split:]
     spread = float(x @ x)
@@ -254,12 +255,12 @@ def term_structure_carry(spot, front, second, days_to_expiry, *, thresholds=None
     wealth = np.cumprod(1+late)
     stats = _path_stats(late, year)
     return {"method": "FUTURES_CURVE_SLOPE_WITH_LATER_TEST", "later_periods": len(late), "rolls": int(rolled.sum()), "chosen_threshold": chosen,
-            "choices": choices, "state": "HELD_UP" if chance <= .05 and late.mean() > 0 else "NOT_CONFIRMED", "later_chance": chance, **stats,
+            "choices": choices, "state": "HELD_UP" if held_up else "NOT_CONFIRMED", "later_chance": chance, **stats,
             "days_short": float((held < 0).mean()), "days_long": float((held > 0).mean()),
             "hit_rate": float((late[active] > 0).mean()) if active.any() else None,
             "slope_effect": beta, "slope_effect_t": beta/beta_error if beta_error > 0 else None, "notional_share": size,
             "stress_loss": limit, "largest_later_rise": float(change[split:].max()), "stress_exceeds_history": bool(jump >= change.max()),
-            "latest_slope": float(slope[-1]), "latest_signal": "SHORT_FUTURE" if position[-1] < 0 else "LONG_FUTURE" if position[-1] > 0 else "FLAT",
+            "latest_slope": float(slope[-1]), "latest_signal": "NONE" if not held_up else "SHORT_FUTURE" if position[-1] < 0 else "LONG_FUTURE" if position[-1] > 0 else "FLAT",
             "path": [{"period": split+1+i, "slope": float(slope[split+i]), "position": float(held[i]), "value": float(wealth[i])} for i in range(len(late))][-500:],
             "assumption_limits": "CLOSE_TO_CLOSE_FILLS. FULLY_FUNDED_NOTIONAL_WITH_NO_INTEREST. A_ROLL_IS_SEEN_WHEN_DAYS_TO_EXPIRY_RISES. "
                                  "SPIKE_LOSS_IS_A_STATED_SCENARIO_NOT_A_LIMIT"}
@@ -314,6 +315,7 @@ def variance_carry(returns, implied, *, days=21, margins=None, cost_points=.005,
     # A short sample often lacks a large loss, so the later record must also absorb the worst period in the whole history.
     burdened = np.r_[late, min(float(every.min()), 0.)]
     chance = _chance_of_mean(burdened, 1, draws, rng)
+    held_up = chance <= .05 and late.mean() > 0
     wealth = np.cumprod(1+late)
     stats = _path_stats(late, max(1, round(year/span)))
     tail = np.sort(always)[:max(1, len(always)//10)]
@@ -322,11 +324,11 @@ def variance_carry(returns, implied, *, days=21, margins=None, cost_points=.005,
     now = max(float(design[-1] @ final), float(ahead[known].min()))*year
     latest = float(quoted[-1]**2/now-1)
     return {"method": "VARIANCE_SALE_AGAINST_A_FORECAST_WITH_LATER_TEST", "periods": len(starts), "later_periods": len(late), "chosen_margin": chosen,
-            "choices": choices, "state": "HELD_UP" if chance <= .05 and late.mean() > 0 else "NOT_CONFIRMED", "later_chance": chance, **stats,
+            "choices": choices, "state": "HELD_UP" if held_up else "NOT_CONFIRMED", "later_chance": chance, **stats,
             "later_trades": int(sold.sum()), "always_mean": float(always.mean()), "later_mean": float(late.mean()), "later_mean_with_worst": float(burdened.mean()), "worst_tenth_mean": float(tail.mean()),
             "average_premium": float((volatility-np.sqrt(realized)).mean()), "stress_loss": limit,
             "worst_multiple_seen": float(np.sqrt(realized/strike).max()), "stress_exceeds_history": bool(shock**2 >= (realized/strike).max()),
-            "latest_margin": latest, "latest_forecast": math.sqrt(now), "latest_signal": "SELL_VARIANCE" if latest > chosen else "STAND_ASIDE",
+            "latest_margin": latest, "latest_forecast": math.sqrt(now), "latest_signal": "NONE" if not held_up else "SELL_VARIANCE" if latest > chosen else "STAND_ASIDE",
             "path": [{"period": int(starts[split+i]), "implied": float(volatility[split+i]), "realized": float(math.sqrt(realized[split+i])),
                       "forecast": float(math.sqrt(forecast[split+i])), "sold": bool(sold[i]), "value": float(wealth[i])} for i in range(len(late))][-500:],
             "assumption_limits": "VARIANCE_SWAP_PAYOFF_AT_THE_QUOTED_VOLATILITY. HELD_TO_EXPIRY_WITH_NO_MARKS_BETWEEN. LOSSES_BEYOND_THE_STATED_STRESS_ARE_POSSIBLE"}
