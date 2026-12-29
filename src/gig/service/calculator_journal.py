@@ -14,7 +14,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-from gig.checks import integer
+from gig.checks import integer, number
 from gig.microstructure.engine_book import compare_books
 from gig.research.entry_capacity import VolumeWindow
 from gig.service.contracts import Contract, State
@@ -35,16 +35,24 @@ DATASET_BINDINGS = {
     "roll-spread": ("prices", frozenset({"close"}), "series"),
     "ledoit-wolf": ("returns", frozenset({"return_1"}), "panel"),
     "minimum-cvar": ("scenarios", frozenset({"return_1"}), "panel"),
+    "pareto-tail": ("returns", frozenset({"return_1"}), "series"),
 }
 COVARIANCE_BINDINGS = frozenset({"hierarchical-risk-parity", "maximum-diversification", "factor-neutral"})
 SIZE_BINDINGS = frozenset({
     "historical-var-components", "liquidity-var", "almgren-chriss", "participation-schedule",
     "shortfall-simulation",
 })
-SCREEN_BINDINGS = frozenset({"black-litterman", "risk-parity", "hierarchical-risk-parity"})
-SIZE_WEIGHT_KINDS = frozenset({"risk-parity", "hierarchical-risk-parity", "maximum-diversification"})
+# Optimizers that take the screen's signed research weights, scaled by the caller, as expected returns.
+SCREEN_ALPHA_BINDINGS = frozenset({"market-neutral", "multi-period-allocation", "robust-allocation"})
+SCREEN_BINDINGS = frozenset({"black-litterman", "risk-parity", "hierarchical-risk-parity"}) | SCREEN_ALPHA_BINDINGS
+SIZE_WEIGHT_KINDS = frozenset({"risk-parity", "hierarchical-risk-parity", "maximum-diversification"}) | SCREEN_ALPHA_BINDINGS
 OPTIONS_BINDINGS = frozenset({"svi-smile", "sabr-smile", "option-greeks-advanced", "heston-calibration", "dupire-local-vol"})
-SIZE_RECORD_BINDINGS = frozenset({"conditional-stress"})
+# calculator -> (argument that receives the signed weights, inputs the caller must still supply)
+SIZE_RECORD_BINDINGS = {
+    "conditional-stress": ("weights", ("shocked_assets", "shocks")),
+    "reverse-stress": ("weights", ("target_loss",)),
+    "hedge-overlay": ("exposures", ("hedge_exposures",)),
+}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS records(
     id TEXT PRIMARY KEY,
@@ -58,6 +66,10 @@ def _identity(value: str) -> str:
     if not isinstance(value, str) or len(value) != 64 or any(character not in "0123456789abcdef" for character in value):
         raise ValueError("calculator record identity must be a lowercase SHA-256")
     return value
+
+
+def bound_scale(fields: dict[str, Any]) -> float:
+    return number(fields.get("alpha_scale", 1.0), "alpha_scale", positive=True, high=1e3)
 
 
 def panel_series(rows: Any, instrument_id: str, field: str) -> tuple[list[float], int]:
@@ -295,10 +307,10 @@ class CalculatorJournalWorkspace:
     def run(self, payload: dict[str, Any]) -> Contract:
         if not isinstance(payload, dict) or payload.get("operation") not in (
                 "save", "replay", "from-dataset", "from-record", "from-size", "from-screen",
-                "from-options", "from-size-record"):
+                "from-options", "from-size-record", "from-signal"):
             raise ValueError(
                 "calculator journal operation must be save, replay, from-dataset, from-record, "
-                "from-size, from-screen, from-options or from-size-record")
+                "from-size, from-screen, from-options, from-size-record or from-signal")
         try:
             if payload["operation"] == "save":
                 fields = _fields(payload, {"operation", "kind", "inputs"}, {"operation", "kind", "inputs"})
@@ -317,6 +329,8 @@ class CalculatorJournalWorkspace:
                 return self._contract(self._from_options(payload))
             if payload["operation"] == "from-size-record":
                 return self._contract(self._from_size_record(payload))
+            if payload["operation"] == "from-signal":
+                return self._contract(self._from_signal(payload))
             fields = _fields(payload, {"operation", "record_id"}, {"operation", "record_id"})
             return self._contract(self.journal.replay(fields["record_id"]))
         except FileNotFoundError:
@@ -619,6 +633,35 @@ class CalculatorJournalWorkspace:
             "method": "DESCRIPTIVE_TRAILING_VOLATILITY_NOT_HMM",
         }
 
+    @staticmethod
+    def _screen_alphas(kind: str, inputs: dict[str, Any], fields: dict[str, Any], parent_source: dict[str, Any],
+                       by_name: dict[str, Any], instruments: list[str],
+                       covariance: list[list[float]]) -> tuple[dict[str, Any], list[str]]:
+        """Signed expected returns with stance-consistent bounds in covariance order."""
+        reserved = {"expected_returns", "covariance", "lower_bounds", "upper_bounds", "observations"}
+        if reserved & set(inputs):
+            raise ValueError("calculator inputs must leave expected_returns, covariance, bounds and observations unbound")
+        scale = bound_scale(fields)
+
+        def weight(name: str) -> float:
+            row = by_name[name]
+            return 0.0 if row.get("stance") == "RESEARCH_HOLD" else float(row.get("research_weight", 0))
+
+        if kind == "robust-allocation":
+            keep = [i for i, name in enumerate(instruments) if weight(name) > 0]
+            if len(keep) < 2:
+                raise ValueError("robust long-only allocation needs at least two research buys")
+            return ({"covariance": [[covariance[i][j] for j in keep] for i in keep],
+                     "expected_returns": [scale * weight(instruments[i]) for i in keep],
+                     "observations": parent_source["observations"]}, [instruments[i] for i in keep])
+        alphas = [weight(name) for name in instruments]
+        if not any(alphas):
+            raise ValueError("screen has no actionable research weights")
+        cap = number(inputs.get("max_name", 1.0), "max_name", positive=True, high=10.0)
+        return ({"expected_returns": [scale * value for value in alphas],
+                 "lower_bounds": [-cap if value < 0 else 0.0 for value in alphas],
+                 "upper_bounds": [cap if value > 0 else 0.0 for value in alphas]}, instruments)
+
     def _from_screen(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Bind a research screen and Ledoit-Wolf covariance into allocation research.
 
@@ -626,16 +669,22 @@ class CalculatorJournalWorkspace:
         research_weight as the uncalibrated view return. Risk parity starts from
         equal risk budgets; optional trailing-vol windows reweight those budgets
         and scale Black-Litterman view returns. Hierarchical risk parity uses the
-        pinned covariance only. Neither path approves trading.
+        pinned covariance only. The expected-return optimizers use alpha_scale
+        times research_weight and never cross a name's screen stance, so sizing
+        keeps their signs. No path approves trading.
         """
         fields = _fields(payload, {"operation", "screen_id", "record_id", "kind", "inputs",
-                                   "regime_short_bars", "regime_long_bars"},
+                                   "regime_short_bars", "regime_long_bars", "alpha_scale"},
                          {"operation", "screen_id", "record_id", "kind", "inputs"})
         if ("regime_short_bars" in fields) != ("regime_long_bars" in fields):
             raise ValueError("regime_short_bars and regime_long_bars must be provided together")
         kind = fields["kind"]
         if not isinstance(kind, str) or kind not in SCREEN_BINDINGS:
             raise ValueError("calculator cannot be bound to a research screen")
+        if kind in SCREEN_ALPHA_BINDINGS and "regime_short_bars" in fields:
+            raise ValueError("regime windows apply to risk parity and Black-Litterman only")
+        if kind not in SCREEN_ALPHA_BINDINGS and "alpha_scale" in fields:
+            raise ValueError("alpha_scale applies to the expected-return optimizers only")
         inputs = fields["inputs"]
         if not isinstance(inputs, dict):
             raise ValueError("calculator inputs must be an object")
@@ -678,6 +727,12 @@ class CalculatorJournalWorkspace:
                 budgets = [value / total for value in tilted]
             bound["budgets"] = budgets
             bound.update(inputs)
+        elif kind in SCREEN_ALPHA_BINDINGS:
+            alpha, instruments = self._screen_alphas(kind, inputs, fields, parent_source, by_name, instruments, covariance)
+            bound.update(alpha)
+            # Multi-period planning has no name limit of its own; max_name only sets its bounds.
+            bound.update({key: value for key, value in inputs.items()
+                          if key != "max_name" or kind == "market-neutral"})
         elif kind == "hierarchical-risk-parity":
             if "covariance" in inputs:
                 raise ValueError("calculator inputs must leave covariance unbound")
@@ -709,6 +764,8 @@ class CalculatorJournalWorkspace:
             })
         extraction = ("RESEARCH_SCREEN_REGIME_TILTED_LEDOIT_WOLF_COVARIANCE"
                       if regime is not None else
+                      "RESEARCH_SCREEN_SCALED_WEIGHTS_AS_ALPHA_PINNED_LEDOIT_WOLF_COVARIANCE"
+                      if kind in SCREEN_ALPHA_BINDINGS else
                       "RESEARCH_SCREEN_VIEWS_PINNED_LEDOIT_WOLF_COVARIANCE")
         source = {
             "screen_id": screen["screen_id"],
@@ -723,6 +780,9 @@ class CalculatorJournalWorkspace:
             "trading_approved": False,
             "view_count": len(bound.get("views", [])),
         }
+        if kind in SCREEN_ALPHA_BINDINGS:
+            source["alpha_scale"] = bound_scale(fields)
+            source["alpha_calibration"] = "UNCALIBRATED_RESEARCH_WEIGHTS"
         if regime is not None:
             source["regime"] = {
                 "short_bars": regime["short_bars"],
@@ -957,11 +1017,43 @@ class CalculatorJournalWorkspace:
         return self.journal.save(kind, {**inputs, "log_moneyness": log_moneyness,
                                         "total_variance": total_variance}, source=source)
 
+    def _from_signal(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Bind a saved multi-model signal's out-of-sample rank ICs into online model weighting.
+
+        A model's loss on a date is ``(1-IC)/2``. Only dates every model scored
+        are used; the signal already admits outcomes known before its decision.
+        """
+        fields = _fields(payload, {"operation", "signal_id", "kind", "inputs"}, {"operation", "signal_id", "kind", "inputs"})
+        if fields["kind"] != "online-weights":
+            raise ValueError("calculator cannot be bound to a saved signal")
+        inputs = fields["inputs"]
+        if not isinstance(inputs, dict) or {"losses", "loss_bound"} & set(inputs):
+            raise ValueError("calculator inputs must leave losses and loss_bound unbound")
+        from gig.service.signal_workspace import SignalWorkspace
+        signal = SignalWorkspace(self.directory).load(fields["signal_id"])
+        models = [row for row in signal["diagnostics"] if "run_id" in row and row.get("dates")]
+        if len(models) < 2:
+            raise ValueError("online weighting needs a saved signal with at least two scored model runs")
+        history = [{point["timestamp"]: float(point["ic"]) for point in row["dates"]} for row in models]
+        common = sorted(set.intersection(*(set(item) for item in history)), key=aware_timestamp)
+        if len(common) < 10:
+            raise ValueError("online weighting needs at least ten dates scored by every model")
+        losses = [[min(max((1-item[stamp])/2, 0.0), 1.0) for item in history] for stamp in common]
+        source = {"signal_id": signal["signal_id"], "dataset_id": signal["dataset_id"],
+                  "dataset_classification": signal["input_classification"],
+                  "models": [row["model"] for row in models], "run_ids": [row["run_id"] for row in models],
+                  "observations": len(common), "skipped_unmatched_dates": len(set.union(*(set(i) for i in history)))-len(common),
+                  "first_date": common[0], "last_date": common[-1],
+                  "loss": "ONE_MINUS_RANK_IC_OVER_TWO",
+                  "label_delay": "WITHIN_HISTORY_WEIGHTS_IGNORE_FORWARD_LABEL_DELAY_FINAL_WEIGHTS_DO_NOT",
+                  "extraction": "SAVED_SIGNAL_COMMON_DATE_OOS_RANK_IC", "trading_approved": False}
+        return self.journal.save("online-weights", {**inputs, "losses": losses, "loss_bound": 1.0}, source=source)
+
     def _from_size_record(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Bind research sizes and a Ledoit-Wolf covariance into conditional stress.
+        """Bind research sizes and a Ledoit-Wolf covariance into stress and hedging research.
 
         Weights follow signed size notionals over portfolio notional. Covariance
-        stays pinned from the parent record. Caller supplies shocked_assets/shocks.
+        stays pinned from the parent record. Caller supplies the scenario or hedges.
         """
         fields = _fields(payload, {"operation", "size_id", "record_id", "kind", "inputs"},
                          {"operation", "size_id", "record_id", "kind", "inputs"})
@@ -969,10 +1061,11 @@ class CalculatorJournalWorkspace:
         if not isinstance(kind, str) or kind not in SIZE_RECORD_BINDINGS:
             raise ValueError("calculator cannot bind research sizes with a covariance record")
         inputs = fields["inputs"]
-        if not isinstance(inputs, dict) or any(key in inputs for key in ("weights", "covariance")):
-            raise ValueError("calculator inputs must leave weights and covariance unbound")
-        if "shocked_assets" not in inputs or "shocks" not in inputs:
-            raise ValueError("conditional stress requires shocked_assets and shocks")
+        argument, needed = SIZE_RECORD_BINDINGS[kind]
+        if not isinstance(inputs, dict) or any(key in inputs for key in (argument, "covariance")):
+            raise ValueError(f"calculator inputs must leave {argument} and covariance unbound")
+        if any(key not in inputs for key in needed):
+            raise ValueError(f"{kind} requires {' and '.join(needed)}")
         from gig.service.research_strategy import ResearchStrategyWorkspace
         sized = ResearchStrategyWorkspace(self.directory).load_size(fields["size_id"])
         parent = self.journal.replay(fields["record_id"])
@@ -1007,9 +1100,9 @@ class CalculatorJournalWorkspace:
             "dataset_classification": parent_source.get("dataset_classification",
                                                        sized.get("input_classification")),
             "instruments": instruments,
-            "argument": "weights/covariance",
+            "argument": f"{argument}/covariance",
             "extraction": "RESEARCH_SIZE_WEIGHTS_PINNED_LEDOIT_WOLF_COVARIANCE",
             "trading_approved": False,
         }
-        return self.journal.save(kind, {**inputs, "weights": weights, "covariance": covariance},
+        return self.journal.save(kind, {**inputs, argument: weights, "covariance": covariance},
                                  source=source)

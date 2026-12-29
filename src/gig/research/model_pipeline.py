@@ -571,8 +571,8 @@ def saved_predict(state: dict[str, Any], dataset: dict[str, Any]) -> list[dict[s
     final = []
     for row in output:
         if aware_timestamp(row["timestamp"]) >= cutoff:
-            extra = ({k: row[k] for k in ("raw_return_target", "label_rule", "linear_predictor")}
-                     if kind == "binomial_glm" else row.get("extra", {}))
+            extra: dict[str, Any] = ({k: row[k] for k in ("raw_return_target", "label_rule", "linear_predictor")}
+                                     if kind == "binomial_glm" else row.get("extra", {}))
             final.append(_prediction(row, row["prediction"], model_id, None, kind,
                                      row.get("uncertainty", {"value": None, "state": "UNAVAILABLE"}),
                                      fit_state=state["fit_state"],

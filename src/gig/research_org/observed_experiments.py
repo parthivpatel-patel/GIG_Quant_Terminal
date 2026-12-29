@@ -156,7 +156,7 @@ def _bootstrap(records: list[dict[str, Any]]) -> dict[str, Any]:
     rng = np.random.default_rng(SEED)
     samples = []
     for _ in range(BOOTSTRAP_DRAWS):
-        sampled = []
+        sampled: list[float] = []
         for fold in range(3):
             values = differences[[row["fold"] == fold for row in records]]
             starts = rng.integers(0, len(values), math.ceil(len(values) / BLOCK_LENGTH))

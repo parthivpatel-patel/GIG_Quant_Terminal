@@ -11,14 +11,14 @@ from dataclasses import dataclass
 from typing import Any
 
 from gig.data import bars
-from gig.execution import schedule
-from gig.microstructure import spreads
+from gig.execution import adaptive, schedule
+from gig.microstructure import liquidity, spreads
 from gig.options import exotics
 from gig.options import models as option_models
-from gig.portfolio import allocation, construction, rebalance
-from gig.research import bootstrap, cross_section, overfitting
+from gig.portfolio import allocation, construction, dynamic, rebalance
+from gig.research import bootstrap, cross_section, online, overfitting
 from gig.risk import analytics as risk_analytics
-from gig.risk import stress, var_models
+from gig.risk import institutional, stress, var_models
 
 
 @dataclass(frozen=True)
@@ -64,6 +64,17 @@ _BARS = [{"timestamp_ns": 86_400_000_000_000*d, "open": o, "high": h, "low": low
          for d, o, h, low, c, v in ((1, 100, 101, 99.5, 100.5, 1000), (2, 100.5, 102, 100, 101.5, 1200),
                                     (3, 101.5, 101.8, 100.9, 101, 900), (4, 101, 103, 100.8, 102.6, 1500),
                                     (5, 102.6, 102.9, 99, 99.4, 0), (8, 99.4, 100.2, 104, 100, 1100))]
+# Fixed synthetic daily returns with power-law tails, for the tail example only.
+_RANKS = [((i*37) % 251+.5)/251 for i in range(251)]
+_TAIL = [round(.02*((1-u)**-.25-u**-.25), 6) for u in _RANKS]
+# Fixed synthetic trades: signs, sizes and prices built from known permanent and transitory costs.
+_SIGNS = [1 if (i*i*7+i*3) % 11 < 5 else -1 for i in range(80)]
+_SIZES = [100*(1+(i*13) % 7) for i in range(80)]
+_PRINTS = [round(50+.004*sum(_SIGNS[:i+1])+.006*_SIGNS[i]+.001*((i*29) % 5-2), 4) for i in range(80)]
+_ORDERS = [.002*(1+(i*17) % 40) for i in range(40)]
+_ORDER_IMPACT = [round(.02*.9*v**.55*(1+.3*((i*7) % 5-2)/2), 6) for i, v in enumerate(_ORDERS)]
+_FORECASTS = [round(.01*((i*31) % 17-8)/8, 5) for i in range(160)]
+_OUTCOMES = [round(f+.02*((i*53) % 37-18)/18*(1+(i > 90)), 5) for i, f in enumerate(_FORECASTS)]
 
 
 def _declare(*rows: Analysis) -> dict[str, Analysis]:
@@ -336,6 +347,177 @@ ANALYSES = _declare(
              "Drawdown of compounded wealth from arithmetic returns, starting from wealth one. A return below "
              "-100 percent is refused. This is path accounting, not a forecast." + RESEARCH_ONLY,
              {"returns": [.1, -.2, .05]}),
+    Analysis("multi-period-allocation", "Multi-period allocation", dynamic.multi_period_allocation,
+             ("expected_returns", "covariance", "linear_costs", "horizon"),
+             ("current_weights", "half_life", "risk_aversion", "lower_bounds", "upper_bounds", "max_gross", "max_net"),
+             (("Path utility", "utility"), ("Gain over one-period planning", "planning_gain"),
+              ("Total trading cost", "total_cost"), ("First-period turnover", "first_period_turnover")),
+             "Plan up to 24 periods of weights while expected returns decay, risk is penalized and every trade pays "
+             "a linear cost. Horizon times assets is at most 192." + RESEARCH_ONLY,
+             {"expected_returns": [.012, .009, .004, -.002], "covariance": [[v/12 for v in row] for row in _COV],
+              "linear_costs": [.002, .003, .001, .001], "horizon": 6, "half_life": 3, "risk_aversion": 4,
+              "current_weights": [0, .2, .3, .1], "lower_bounds": [-.3]*4, "upper_bounds": [.5]*4}),
+    Analysis("market-neutral", "Long-short market-neutral allocation", dynamic.market_neutral,
+             ("expected_returns", "covariance"),
+             ("factor_exposures", "linear_costs", "current_weights", "lower_bounds", "upper_bounds", "max_gross",
+              "max_name", "net_exposure", "risk_aversion"),
+             (("Expected return", "expected_return"), ("Volatility", "volatility"), ("Gross exposure", "gross"),
+              ("Neutrality error", "max_absolute_neutrality_error")),
+             "Long and short weights with exact net and factor exposure under gross and name limits. Stock borrow "
+             "availability and fees are not modelled." + RESEARCH_ONLY,
+             {"expected_returns": [.06, -.02, .03, -.04], "covariance": _COV,
+              "factor_exposures": [[1.1], [1.3], [.8], [.6]], "linear_costs": [.001]*4, "max_gross": 1.5,
+              "max_name": .5, "risk_aversion": 5}),
+    Analysis("robust-allocation", "Robust allocation under estimation error", dynamic.robust_allocation,
+             ("expected_returns", "covariance", "observations"), ("confidence", "risk_aversion", "max_weight"),
+             (("Worst-case utility", "worst_case_utility"), ("Nominal weights, worst-case utility", "nominal_worst_case_utility"),
+              ("Expected return", "expected_return"), ("Volatility", "volatility")),
+             "Long-only weights with the best risk-adjusted return at the worst mean inside the confidence region implied by the number of "
+             "observations. Covariance error is not covered." + RESEARCH_ONLY,
+             {"expected_returns": [.08, .1, .05, .03], "covariance": _COV, "observations": 60, "confidence": .9,
+              "risk_aversion": 3, "max_weight": .7}),
+    Analysis("hedge-overlay", "Minimum-variance hedge overlay", dynamic.hedge_overlay,
+             ("exposures", "covariance", "hedge_exposures"), ("hedge_costs", "max_units", "risk_aversion"),
+             (("Variance removed", "variance_removed"), ("Hedged volatility", "hedged_volatility"),
+              ("Unhedged volatility", "unhedged_volatility"), ("Hedge cost", "hedge_cost")),
+             "Units of each hedge that minimize residual variance, within unit limits and optionally net of cost. "
+             "Exposures are linear; gamma and basis risk are outside the model." + RESEARCH_ONLY,
+             {"exposures": [400000, 250000, -100000, 50000], "covariance": _COV,
+              "hedge_exposures": [[25000, 25000, 0, 0], [0, 0, 10000, 10000]], "max_units": [20, 10]}),
+    Analysis("strategy-capital", "Strategy capital with capacity decay", dynamic.capital_allocation,
+             ("expected_returns", "covariance", "capital", "breakeven_capital"), ("max_capital", "risk_aversion"),
+             (("Expected profit", "expected_profit"), ("Idle capital", "idle_capital"),
+              ("Marginal value of capital", "marginal_value_of_capital"), ("Volatility", "volatility")),
+             "Split capital across strategies whose return falls linearly to zero at a stated capacity. Capital may "
+             "stay idle." + RESEARCH_ONLY,
+             {"expected_returns": [.12, .09, .06, -.01], "covariance": _COV, "capital": 100000000,
+              "breakeven_capital": [60000000, 200000000, 500000000, 100000000], "risk_aversion": 2}),
+    Analysis("pareto-tail", "Extreme-value tail risk", institutional.generalized_pareto_tail, ("returns",),
+             ("threshold_quantile", "confidence"),
+             (("Value at risk", "var"), ("Expected shortfall", "expected_shortfall"), ("Historical VaR", "historical_var"),
+              ("Tail shape", "shape")),
+             "Fit a generalized Pareto tail to losses above a threshold (100-5,000 returns). Volatility clustering is "
+             "not modelled, and the result says when it extrapolates past the sample." + RESEARCH_ONLY,
+             {"returns": _TAIL, "threshold_quantile": .9, "confidence": .99}),
+    Analysis("reverse-stress", "Reverse stress test", institutional.reverse_stress,
+             ("weights", "covariance", "target_loss"), ("gamma",),
+             (("Distance (standard deviations)", "mahalanobis_distance"), ("Loss reached", "achieved_loss")),
+             "The most plausible joint asset move that causes a stated loss, with optional second-order exposure. "
+             "Correlations may break in a real stress." + RESEARCH_ONLY,
+             {"weights": [.5, .4, .3, -.2], "covariance": _COV, "target_loss": .25}),
+    Analysis("counterparty-exposure", "Counterparty exposure and CVA", institutional.counterparty_exposure,
+             ("netting_sets", "horizon"), ("steps", "recovery", "discount_rate", "confidence"),
+             (("Current exposure", "current_exposure"), ("Sum of peak exposures", "sum_of_peak_exposures"),
+              ("CVA", "cva"), ("Largest counterparty share", "largest_counterparty_share")),
+             "Netted exposure, potential future exposure and unilateral CVA per counterparty. Wrong-way risk and "
+             "margin calls are not modelled." + RESEARCH_ONLY,
+             {"netting_sets": [{"counterparty": "DEALER-A", "trade_values": [1200000, -450000, 300000],
+                                "annual_volatility": 900000, "hazard_rate": .015, "collateral": 500000, "haircut": .02},
+                               {"counterparty": "DEALER-B", "trade_values": [-200000, 350000],
+                                "annual_volatility": 400000, "hazard_rate": .03}], "horizon": 2, "steps": 8}),
+    Analysis("scenario-margin", "Scenario portfolio margin", institutional.scenario_margin, ("positions",),
+             ("price_scan", "volatility_scan", "short_option_minimum", "rate"),
+             (("Margin", "margin"), ("Gross value", "gross_value"), ("Margin to gross", "margin_to_gross")),
+             "Worst repriced loss over sixteen price and volatility scenarios per underlying. This is not an exchange "
+             "or broker margin." + RESEARCH_ONLY,
+             {"positions": [{"underlying": "SYN101", "kind": "UNDERLYING", "quantity": 500, "spot": 100},
+                            {"underlying": "SYN101", "kind": "PUT", "quantity": 5, "spot": 100, "strike": 95,
+                             "volatility": .28, "ttm": .25},
+                            {"underlying": "SYN102", "kind": "CALL", "quantity": -3, "spot": 50, "strike": 55,
+                             "volatility": .35, "ttm": .1}]}),
+    Analysis("margin-call", "Margin call and liquidation", institutional.margin_call, ("assets", "loan"),
+             ("cash", "shocks"),
+             (("Deficit", "deficit"), ("Liquidation cost", "liquidation_cost"), ("Fastest cure (days)", "fastest_cure_days"),
+              ("Uniform decline to a call", "uniform_decline_to_margin_call")),
+             "Lending value after a shock, the cheapest sales that cure a deficit and the fewest days they could take. "
+             "Selling has no further price impact here." + RESEARCH_ONLY,
+             {"assets": [{"name": "SYN101", "value": 6000000, "haircut": .25, "daily_sale_value": 900000, "sale_cost": .002},
+                         {"name": "SYN102", "value": 3000000, "haircut": .5, "daily_sale_value": 200000, "sale_cost": .01}],
+              "loan": 5500000, "cash": 100000, "shocks": {"SYN101": -.1, "SYN102": -.25}}),
+    Analysis("queue-fill", "Queue fill probability", liquidity.queue_fill_probability,
+             ("queue_ahead", "opposite_queue", "market_order_rate", "cancel_rate_per_order"),
+             ("opposite_market_order_rate", "opposite_cancel_rate_per_order", "limit_order_rate", "mean_patience",
+              "half_spread", "fee_to_take", "rebate_to_make", "adverse_selection"),
+             (("Fill probability", "fill_probability"), ("Price moves first", "price_moves_first_probability"),
+              ("Withdrawn first", "withdrawn_probability")),
+             "Chance that a resting order fills before the opposite best queue empties, from its queue position and "
+             "stated order rates. With a half spread it also compares resting with trading now." + RESEARCH_ONLY,
+             {"queue_ahead": 20, "opposite_queue": 15, "market_order_rate": 1.2, "cancel_rate_per_order": .05,
+              "limit_order_rate": 1.5, "mean_patience": 60, "half_spread": .005, "fee_to_take": .003,
+              "rebate_to_make": .002, "adverse_selection": .004}),
+    Analysis("spread-components", "Adverse selection in the spread", liquidity.spread_components, ("prices", "signs"),
+             ("sizes",),
+             (("Adverse-selection share", "adverse_selection_share"), ("Implied half spread", "implied_half_spread"),
+              ("Adverse-selection component", "adverse_selection_component")),
+             "Split the traded spread into a lasting information part and a temporary part from 50-20,000 signed "
+             "trades. Supplied trade signs are not verified." + RESEARCH_ONLY,
+             {"prices": _PRINTS, "signs": _SIGNS, "sizes": _SIZES}),
+    Analysis("hidden-liquidity", "Hidden liquidity estimate", liquidity.hidden_liquidity, ("displayed", "executed"),
+             ("confidence",),
+             (("Hidden volume share", "hidden_volume_share"), ("Sweeps with hidden size", "hidden_sweep_rate")),
+             "Volume executed beyond the displayed size at an unchanged price. Hidden size and fast replenishment "
+             "cannot be told apart." + RESEARCH_ONLY,
+             {"displayed": [300, 500, 200, 400, 800, 100, 600, 300, 250, 700, 400, 350],
+              "executed": [300, 900, 150, 400, 800, 400, 600, 200, 250, 1100, 400, 300]}),
+    Analysis("impact-curve", "Market impact curve", liquidity.impact_curve, ("participation", "impact", "volatility"),
+             ("confidence",),
+             (("Exponent", "exponent"), ("Coefficient", "coefficient"), ("Impact at 1% of volume", "impact_at_one_percent"),
+              ("Impact at 10% of volume", "impact_at_ten_percent")),
+             "Fit order cost as a power of its share of volume and test the square-root and linear laws. Orders that "
+             "were cancelled after moving the price are missing from completed-order data." + RESEARCH_ONLY,
+             {"participation": _ORDERS, "impact": _ORDER_IMPACT, "volatility": [.02]*40}),
+    Analysis("transient-impact", "Transient-impact execution schedule", adaptive.transient_impact_schedule,
+             ("shares", "times", "impact", "decay"), ("kernel", "permanent_impact"),
+             (("Expected cost", "expected_cost"), ("Even-schedule cost", "even_schedule_cost"),
+              ("Saving against even", "saving_against_even"), ("First trade share", "first_trade_share")),
+             "Cheapest trade sizes when each trade's impact fades at a stated rate. Price risk and fill uncertainty "
+             "are outside the model." + RESEARCH_ONLY,
+             {"shares": 100000, "times": [0, 1, 2, 3, 4, 5, 6], "impact": 2e-6, "decay": .4, "permanent_impact": 1e-7}),
+    Analysis("venue-split", "Order split across venues", adaptive.venue_order_split,
+             ("shares", "venues", "queue_outflows", "half_spread", "take_fee", "shortfall_penalty"), (),
+             (("Expected cost", "expected_cost"), ("Trade-now cost", "all_immediate_cost"),
+              ("Immediate shares", "immediate_shares"), ("Expected unfilled", "expected_unfilled_shares")),
+             "Divide an order between trading now and resting on several venues over your queue-outflow scenarios. "
+             "Nothing is routed." + RESEARCH_ONLY,
+             {"shares": 1000, "venues": [{"name": "SYN-A", "queue_ahead": 500, "rebate": .002},
+                                         {"name": "SYN-B", "queue_ahead": 200, "rebate": .001},
+                                         {"name": "SYN-C", "queue_ahead": 900, "rebate": .0025}],
+              "queue_outflows": [[900, 300, 1500], [400, 700, 1100], [1200, 500, 800], [700, 250, 2000], [1600, 900, 1200]],
+              "half_spread": .005, "take_fee": .003, "shortfall_penalty": .015}),
+    Analysis("execution-learning", "Execution policy learning", adaptive.learn_execution_policy,
+             ("units", "steps", "regime_impact", "transition", "volatility"),
+             ("risk_aversion", "initial_regime", "episodes", "seed"),
+             (("Learned policy regret", "learned_regret"), ("Even-schedule regret", "even_schedule_regret"),
+              ("Optimal cost", "optimal_cost"), ("State-action coverage", "state_action_coverage")),
+             "Train Q-learning in a simulated liquidity-regime market and score it against the exact optimum. A learned "
+             "policy is never eligible for promotion from simulation alone." + RESEARCH_ONLY,
+             {"units": 10, "steps": 6, "regime_impact": [.5, 2], "transition": [[.8, .2], [.4, .6]], "volatility": .3,
+              "risk_aversion": 1, "episodes": 8000, "seed": 7}),
+    Analysis("online-weights", "Online model weighting", online.online_weights, ("losses", "loss_bound"),
+             ("switch_rate", "learning_rate", "max_weight"),
+             (("Cumulative loss", "cumulative_loss"), ("Equal-weight loss", "equal_weight_loss"),
+              ("Regret to best model", "regret"), ("Effective models", "effective_models")),
+             "Reweight 2-32 models after each outcome using earlier losses only, with a stated regret bound. The bound "
+             "covers averaged loss, not returns." + RESEARCH_ONLY,
+             {"losses": [[.2, .5, .4], [.3, .6, .4], [.1, .4, .6], [.5, .3, .4], [.6, .2, .5], [.5, .1, .4], [.4, .2, .6],
+                         [.6, .1, .3], [.5, .3, .5], [.4, .2, .4]], "loss_bound": 1, "switch_rate": .05}),
+    Analysis("adaptive-intervals", "Adaptive prediction intervals", online.adaptive_intervals,
+             ("predictions", "outcomes"), ("coverage", "window", "step_size"),
+             (("Coverage", "coverage"), ("Rolling-interval coverage", "rolling_coverage"), ("Next radius", "next_radius"),
+              ("Worst block coverage", "worst_block_coverage")),
+             "Prediction intervals that widen after misses and tighten after hits, using earlier errors only. Coverage "
+             "holds on average over time, not for each forecast." + RESEARCH_ONLY,
+             {"predictions": _FORECASTS, "outcomes": _OUTCOMES, "coverage": .9, "window": 50, "step_size": .03}),
+    Analysis("policy-evaluation", "Offline policy evaluation", online.policy_evaluation,
+             ("rewards", "logging_probabilities", "target_probabilities"),
+             ("action_values", "logged_action_values", "confidence", "max_importance"),
+             (("Estimated value", "value"), ("Logged policy value", "logging_policy_value"),
+              ("Standard error", "standard_error"), ("Effective sample size", "effective_sample_size")),
+             "Estimate how another decision policy would have scored from logged decisions and their probabilities. "
+             "Weak overlap is flagged. It cannot support promotion by itself." + RESEARCH_ONLY,
+             {"rewards": [round(.4+.3*((i*7) % 3 == 0)-.1*((i*5) % 4), 3) for i in range(60)],
+              "logging_probabilities": [.5 if i % 2 else .25 for i in range(60)],
+              "target_probabilities": [.7 if (i*7) % 3 == 0 else .2 for i in range(60)]}),
 )
 
 
