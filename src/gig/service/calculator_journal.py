@@ -17,6 +17,7 @@ from typing import Any
 from gig.checks import integer, number
 from gig.microstructure.engine_book import compare_books
 from gig.research.entry_capacity import VolumeWindow
+from gig.research.persisted_data import DatasetUnavailable, bar_return_panel
 from gig.service.contracts import Contract, State
 from gig.service.dataset_workspace import PersistedDatasetWorkspace
 from gig.service.quant_analytics import ANALYSES, run
@@ -37,7 +38,14 @@ DATASET_BINDINGS = {
     "minimum-cvar": ("scenarios", frozenset({"return_1"}), "panel"),
     "pareto-tail": ("returns", frozenset({"return_1"}), "series"),
     "volatility-premium": ("returns", frozenset({"return_1"}), "series"),
+    "factor-discovery": ("returns", frozenset({"return_1"}), "panel"),
+    "model-tuning": ("features", frozenset({"features"}), "examples"),
+    "feature-contribution": ("features", frozenset({"features"}), "examples"),
+    "retraining-policy": ("features", frozenset({"features"}), "examples"),
+    "feature-drift": ("features", frozenset({"features"}), "examples"),
 }
+# Arguments that a set of dated training examples fills besides ``features``.
+EXAMPLE_ARGUMENTS = ("features", "target", "periods", "names", "horizon")
 COVARIANCE_BINDINGS = frozenset({"hierarchical-risk-parity", "maximum-diversification", "factor-neutral"})
 SIZE_BINDINGS = frozenset({
     "historical-var-components", "liquidity-var", "almgren-chriss", "participation-schedule",
@@ -150,6 +158,22 @@ def aligned_returns(rows: Any, instrument_ids: Any, field: str) -> tuple[list[li
     if len(matrix) < 2:
         raise ValueError("dataset series is too short")
     return matrix, skipped
+
+
+def dated_examples(document: dict[str, Any], instrument_ids: Any) -> dict[str, Any]:
+    """Training examples of the chosen names in date order, with outcomes still open at the cutoff left out."""
+    if (not isinstance(instrument_ids, list) or not 1 <= len(instrument_ids) <= 64 or len(set(map(str, instrument_ids))) != len(instrument_ids)
+            or any(not isinstance(item, str) for item in instrument_ids)):
+        raise ValueError("examples need 1 to 64 distinct instruments")
+    cutoff = aware_timestamp(document["as_of"])
+    rows = [row for row in document["rows"] if row["instrument_id"] in instrument_ids and aware_timestamp(row["label_end"]) <= cutoff]
+    if {row["instrument_id"] for row in rows} != set(instrument_ids):
+        raise ValueError("dataset has no finished examples for one of the instruments")
+    names = sorted(rows[0]["features"])
+    stamps = {stamp: i for i, stamp in enumerate(sorted({row["timestamp"] for row in rows}, key=aware_timestamp))}
+    rows.sort(key=lambda row: (stamps[row["timestamp"]], row["instrument_id"]))
+    return {"features": [[row["features"][name] for name in names] for row in rows], "target": [row["target"] for row in rows],
+            "periods": [stamps[row["timestamp"]] for row in rows], "names": names, "horizon": document["request"]["horizon"]}
 
 
 def _saved_panel_betas(parent: dict[str, Any], dataset: dict[str, Any], instruments: list[str],
@@ -309,10 +333,10 @@ class CalculatorJournalWorkspace:
     def run(self, payload: dict[str, Any]) -> Contract:
         if not isinstance(payload, dict) or payload.get("operation") not in (
                 "save", "replay", "from-dataset", "from-record", "from-size", "from-screen",
-                "from-options", "from-size-record", "from-signal"):
+                "from-options", "from-size-record", "from-signal", "from-bars"):
             raise ValueError(
                 "calculator journal operation must be save, replay, from-dataset, from-record, "
-                "from-size, from-screen, from-options, from-size-record or from-signal")
+                "from-size, from-screen, from-options, from-size-record, from-signal or from-bars")
         try:
             if payload["operation"] == "save":
                 fields = _fields(payload, {"operation", "kind", "inputs"}, {"operation", "kind", "inputs"})
@@ -331,11 +355,13 @@ class CalculatorJournalWorkspace:
                 return self._contract(self._from_options(payload))
             if payload["operation"] == "from-size-record":
                 return self._contract(self._from_size_record(payload))
+            if payload["operation"] == "from-bars":
+                return self._contract(self._from_bars(payload))
             if payload["operation"] == "from-signal":
                 return self._contract(self._from_signal(payload))
             fields = _fields(payload, {"operation", "record_id"}, {"operation", "record_id"})
             return self._contract(self.journal.replay(fields["record_id"]))
-        except FileNotFoundError:
+        except (FileNotFoundError, DatasetUnavailable):
             return self._contract(None, state=State.UNAVAILABLE)
 
     def _from_dataset(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -344,6 +370,8 @@ class CalculatorJournalWorkspace:
         kind = fields["kind"]
         if not isinstance(kind, str) or kind not in DATASET_BINDINGS:
             raise ValueError("calculator cannot be bound to a saved dataset")
+        if kind == "factor-discovery":
+            raise ValueError("a saved dataset is too short for factor discovery; use from-bars")
         argument, allowed_fields, mode = DATASET_BINDINGS[kind]
         if fields["field"] not in allowed_fields:
             raise ValueError("dataset field is not valid for that calculator")
@@ -354,7 +382,7 @@ class CalculatorJournalWorkspace:
         has_many = "instruments" in fields
         if mode == "series" and (not has_one or has_many):
             raise ValueError("this calculator binds one instrument_id")
-        if mode == "panel" and (not has_many or has_one):
+        if mode in ("panel", "examples") and (not has_many or has_one):
             raise ValueError("this calculator binds an instruments list")
         document = PersistedDatasetWorkspace(self.directory).load(fields["dataset_id"])
         if mode == "series":
@@ -364,6 +392,16 @@ class CalculatorJournalWorkspace:
                       "observations": len(series), "leading_missing_observations": skipped,
                       "extraction": "PANEL_ROWS_IN_STORED_ORDER_NO_IMPUTATION"}
             return self.journal.save(kind, {**inputs, argument: series}, source=source)
+        if mode == "examples":
+            accepted = ANALYSES[kind].required+ANALYSES[kind].optional
+            bound = {k: v for k, v in dated_examples(document, fields["instruments"]).items() if k in accepted}
+            if set(inputs) & set(EXAMPLE_ARGUMENTS):
+                raise ValueError("calculator inputs must leave the dataset arguments unbound")
+            source = {"dataset_id": document["dataset_id"], "dataset_classification": document["classification"],
+                      "instruments": list(fields["instruments"]), "field": fields["field"], "arguments": sorted(bound),
+                      "observations": len(bound["features"]), "periods": bound["periods"][-1]+1,
+                      "extraction": "FINISHED_DATED_EXAMPLES_NO_IMPUTATION"}
+            return self.journal.save(kind, {**inputs, **bound}, source=source)
         matrix, skipped = aligned_returns(document["panel_rows"], fields["instruments"], fields["field"])
         source = {"dataset_id": document["dataset_id"], "dataset_classification": document["classification"],
                   "instruments": list(fields["instruments"]), "field": fields["field"], "argument": argument,
@@ -371,6 +409,25 @@ class CalculatorJournalWorkspace:
                   "skipped_all_missing_timestamps": skipped,
                   "extraction": "ALIGNED_RETURN_PANEL_NO_IMPUTATION"}
         return self.journal.save(kind, {**inputs, argument: matrix}, source=source)
+
+    def _from_bars(self, payload: dict[str, Any]) -> dict[str, Any]:
+        fields = _fields(payload, {"operation", "kind", "request", "inputs"}, {"operation", "kind", "request", "inputs"})
+        kind, inputs = fields["kind"], fields["inputs"]
+        if not isinstance(kind, str) or DATASET_BINDINGS.get(kind, ("", (), ""))[2] != "panel":
+            raise ValueError("calculator cannot be bound to a stored bar panel")
+        argument = DATASET_BINDINGS[kind][0]
+        if not isinstance(inputs, dict) or {argument, "volumes"} & set(inputs):
+            raise ValueError("calculator inputs must leave the panel arguments unbound")
+        panel = bar_return_panel(self.directory, fields["request"])
+        bound = {argument: panel["returns"]}
+        if kind == "factor-discovery":
+            bound["volumes"] = panel["volumes"]
+        source = {**{k: panel[k] for k in ("request", "instruments", "excluded_members", "dropped_dates", "universe_sha256", "source_snapshot_sha256")},
+                  "dataset_classification": panel["request"]["classification"], "field": "return_1", "argument": argument,
+                  "observations": len(panel["returns"]), "first": panel["timestamps"][0], "last": panel["timestamps"][-1],
+                  "membership": "UNIVERSE_KNOWN_AT_START", "revisions": "LATEST_KNOWN_AT_CUTOFF",
+                  "extraction": "ALIGNED_BAR_ARCHIVE_NO_IMPUTATION"}
+        return self.journal.save(kind, {**inputs, **bound}, source=source)
 
     def _from_record(self, payload: dict[str, Any]) -> dict[str, Any]:
         fields = _fields(payload, {"operation", "record_id", "kind", "inputs", "factor_exposures_by_instrument",

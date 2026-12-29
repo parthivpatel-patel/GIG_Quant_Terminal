@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 import httpx
+import pandas as pd
 
 from gig.service.app import create_app
 from gig.service.calculator_journal import (
@@ -15,11 +16,12 @@ from gig.service.calculator_journal import (
     CalculatorJournal,
     CalculatorJournalWorkspace,
     aligned_returns,
+    dated_examples,
     panel_series,
 )
 from gig.service.dataset_workspace import PersistedDatasetWorkspace
 from gig.service.quant_analytics import ANALYSES
-from test_persisted_data import dataset_request, seed_persisted_fixture
+from test_persisted_data import INSTRUMENTS, dataset_request, seed_persisted_fixture
 
 
 class JournalTests(unittest.TestCase):
@@ -508,6 +510,96 @@ class DatasetBindingTests(unittest.TestCase):
                 self.assertFalse(saved["trading_approved"])
                 replayed = workspace.run({"operation": "replay", "record_id": saved["record_id"]}).to_dict()["data"]
                 self.assertEqual(replayed["result"], saved["result"])
+
+    def test_dated_examples_bind_model_studies_and_leave_out_open_outcomes(self):
+        from gig.timestamps import aware_timestamp
+
+        bind = {"operation": "from-dataset", "dataset_id": self.dataset["dataset_id"], "instruments": ["US:BBB", "US:AAA"], "field": "features"}
+        for kind, inputs in (("model-tuning", {"trials": 4, "outer_folds": 2, "inner_folds": 2}), ("feature-contribution", {"folds": 2}),
+                             ("retraining-policy", {"intervals": [5], "windows": [None], "replications": 200}),
+                             ("feature-drift", {"recent_periods": 5})):
+            with self.subTest(kind):
+                saved = self.workspace.run({**bind, "kind": kind, "inputs": inputs}).to_dict()["data"]
+                pinned = saved["inputs"]
+                rows = sorted(self.dataset["rows"], key=lambda row: (aware_timestamp(row["timestamp"]), row["instrument_id"]))
+                self.assertEqual(pinned["names"], sorted(rows[0]["features"]))
+                self.assertEqual(pinned["features"], [[row["features"][name] for name in pinned["names"]] for row in rows])
+                self.assertEqual(len(set(pinned["periods"])), len({row["timestamp"] for row in rows}))
+                if kind != "feature-drift":
+                    self.assertEqual(pinned["target"], [row["target"] for row in rows])
+                    self.assertEqual(pinned["horizon"], self.dataset["request"]["horizon"])
+                self.assertFalse(saved["trading_approved"])
+                self.assertEqual(saved["source"]["dataset_classification"], "SYNTHETIC")
+                replayed = self.workspace.run({"operation": "replay", "record_id": saved["record_id"]}).to_dict()["data"]
+                self.assertEqual(replayed["result"], saved["result"])
+        with self.assertRaisesRegex(ValueError, "unbound"):
+            self.workspace.run({**bind, "kind": "model-tuning", "inputs": {"target": [0.]}})
+        with self.assertRaisesRegex(ValueError, "no finished examples"):
+            self.workspace.run({**bind, "instruments": ["US:ZZZ"], "kind": "feature-contribution", "inputs": {}})
+        with self.assertRaises(ValueError):
+            self.workspace.run({**bind, "instruments": ["US:AAA", "US:AAA"], "kind": "feature-contribution", "inputs": {}})
+        last = max(aware_timestamp(row["label_end"]) for row in self.dataset["rows"])
+        early = {**self.dataset, "as_of": (last-pd.Timedelta(hours=1)).isoformat()}
+        kept = dated_examples(early, ["US:AAA", "US:BBB"])
+        dropped = sum(aware_timestamp(row["label_end"]) == last for row in self.dataset["rows"])
+        self.assertGreater(dropped, 0)
+        self.assertEqual(len(kept["target"]), len(self.dataset["rows"])-dropped)
+
+    def test_factor_discovery_reads_the_bar_archive_without_hindsight_membership(self):
+        import math
+
+        from gig.data.ingestion import UniverseStore
+        from test_persisted_data import UNIVERSE, fixture_times
+
+        names, periods, rows = [f"US:N{i}" for i in range(8)], 300, []
+        stamps = [stamp.isoformat() for stamp in fixture_times(periods)]
+        for index, stamp in enumerate(stamps):
+            for k, name in enumerate(names):
+                if (name == "US:N6" and index > 100) or (name == "US:N0" and index == 50):
+                    continue
+                close = (50+k)*math.exp(.02*math.sin(index*(.31+.07*k))+.01*math.cos(index*(1.3+.11*k)))
+                rows.append({"instrument_id": name, "timestamp": stamp, "available_at": stamp, "open": close,
+                             "high": close, "low": close, "close": close, "volume": 1000+10*index+k})
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            members = [{**INSTRUMENTS[0], "instrument_id": name, "symbol": name[3:]} for name in names]
+            window = seed_persisted_fixture(root, periods=periods, rows=rows, members=members[:7])
+            UniverseStore(root/"universe.sqlite").ingest({"universe_id": UNIVERSE, "source": "authored-universe-fixture",
+                                                          "effective_at": stamps[200], "available_at": stamps[200], "members": members})
+            for key in ("decision_delay_seconds", "horizon", "lookback"):
+                window.pop(key)
+            workspace = CalculatorJournalWorkspace(root)
+            request = {"operation": "from-bars", "kind": "factor-discovery", "request": window,
+                       "inputs": {"windows": [5, 10], "replications": 200}}
+            saved = workspace.run(request).to_dict()["data"]
+            source, pinned = saved["source"], saved["inputs"]
+            self.assertEqual(source["instruments"], names[:6])
+            self.assertEqual((source["excluded_members"], source["dropped_dates"]), (["US:N6"], 2))
+            self.assertEqual((len(pinned["returns"]), source["observations"]), (297, 297))
+            closes = {(row["instrument_id"], row["timestamp"]): row["close"] for row in rows}
+            days = [t for t in range(1, periods) if t not in (50, 51)]
+            for i in (0, 60, 296):
+                t = days[i]
+                self.assertEqual(pinned["volumes"][i], [1000+10*t+k for k in range(6)])
+                for k in range(6):
+                    self.assertAlmostEqual(pinned["returns"][i][k], closes[names[k], stamps[t]]/closes[names[k], stamps[t-1]]-1, places=12)
+            self.assertEqual(source["dataset_classification"], "SYNTHETIC")
+            self.assertFalse(saved["trading_approved"])
+            covariance = workspace.run({**request, "kind": "ledoit-wolf", "inputs": {}}).to_dict()["data"]
+            allocated = workspace.run({"operation": "from-record", "record_id": covariance["record_id"],
+                                       "kind": "hierarchical-risk-parity", "inputs": {}}).to_dict()["data"]
+            self.assertEqual(len(allocated["result"]["weights"]), 6)
+            (root/"bars.sqlite").unlink()
+            replayed = workspace.run({"operation": "replay", "record_id": saved["record_id"]}).to_dict()["data"]
+            self.assertEqual(replayed["result"], saved["result"])
+            self.assertEqual(workspace.run(request).to_dict()["state"], "UNAVAILABLE")
+            for change in ({"inputs": {"volumes": [[1.]]}}, {"kind": "model-tuning"}, {"request": {**window, "horizon": 1}},
+                           {"request": {"source": "x"}}):
+                with self.assertRaises(ValueError):
+                    workspace.run({**request, **change})
+        with self.assertRaisesRegex(ValueError, "too short"):
+            self.workspace.run({"operation": "from-dataset", "dataset_id": self.dataset["dataset_id"], "kind": "factor-discovery",
+                                "instruments": ["US:AAA", "US:BBB"], "field": "return_1", "inputs": {}})
 
     def test_from_options_fits_svi_on_admitted_call_slice(self):
         from gig.options.analytics import black_scholes

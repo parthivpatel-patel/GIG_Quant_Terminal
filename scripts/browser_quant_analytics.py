@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -101,6 +102,40 @@ def main():
             response, seeded, _ = run("workspace-" + workflow)
             check(workflow + " admitted by an explicit browser action", response.status == 200 and seeded["state"] == "AVAILABLE")
         dataset_id = seeded["data"]["dataset_id"]
+        for kind, analysis, inputs, label in (
+                ("tuning", "model-tuning", {"trials": 4, "outer_folds": 2, "inner_folds": 2}, "Effect of tuning"),
+                ("contribution", "feature-contribution", {"folds": 2}, "Top feature"),
+                ("retraining", "retraining-policy", {"intervals": [5], "windows": [None], "replications": 200}, "Does refitting help"),
+                ("drift", "feature-drift", {"recent_periods": 5}, "Features that drifted")):
+            response, studied, summary = run("workspace-calculator-" + kind, {"inputs": inputs})
+            check(kind + " runs on the saved dataset and its instruments without retyping them", response.status == 200
+                  and studied["data"]["kind"] == analysis and studied["data"]["source"]["dataset_id"] == dataset_id
+                  and studied["data"]["source"]["instruments"] == ["SYN101", "SYN102"] and label in summary
+                  and not studied["data"]["trading_approved"])
+        page.locator("#analytics-kind").select_option("workspace-calculator-factors")
+        request = json.loads(page.locator("#analytics-input").input_value())["request"]
+        check("factor discovery starts from the window of the dataset just built", request["source"] == "authored-pipeline-workbench-v1"
+              and request["universe_id"] == "authored-pipeline-universe-v1" and "horizon" not in request)
+        begin, names, bars = datetime.fromisoformat("2025-01-02T21:00:00+00:00"), [f"SYN{i}" for i in range(201, 209)], []
+        for day in range(220):
+            stamp = (begin+timedelta(days=day)).isoformat()
+            for k, name in enumerate(names):
+                close = (40+k)*math.exp(.03*math.sin(day*(.9+.05*k))+.01*math.cos(day*(1.7+.11*k)))
+                bars.append({"instrument_id": name, "timestamp": stamp, "available_at": stamp, "open": close, "high": close,
+                             "low": close, "close": close, "volume": 1000+day+k})
+        known = (begin-timedelta(days=1)).isoformat()
+        run("workspace-pipeline-bars", {"source": "authored-browser-factors", "classification": "SYNTHETIC",
+                                        "corporate_action_policy": "RAW", "currency": "USD", "rows": bars}, replace=True)
+        run("workspace-pipeline-universe", {"universe_id": "authored-browser-factors", "source": "authored-browser-factors", "effective_at": known,
+            "available_at": known, "members": [{"instrument_id": n, "symbol": n, "calendar": "XNYS", "currency": "USD"} for n in names]}, replace=True)
+        last = bars[-1]["timestamp"]
+        response, studied, summary = run("workspace-calculator-factors", {"request": {
+            "source": "authored-browser-factors", "classification": "SYNTHETIC", "currency": "USD", "universe_id": "authored-browser-factors",
+            "start": begin.isoformat(), "end": last, "as_of": last, "adjustment": "RAW"}, "inputs": {"windows": [5, 10], "replications": 200}})
+        check("factor discovery searches the stored bars of the universe known at the start", response.status == 200
+              and studied["data"]["source"]["instruments"] == names and studied["data"]["source"]["observations"] == 219
+              and "Factors that held up" in summary)
+        page.screenshot(path=args.evidence_dir/"factor-discovery.png", full_page=True)
         response, cov, _ = run("workspace-calculator-dataset", {
             "dataset_id": dataset_id, "kind": "ledoit-wolf", "instruments": ["SYN101", "SYN102"],
             "field": "return_1", "inputs": {},
