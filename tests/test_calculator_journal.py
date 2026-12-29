@@ -373,6 +373,35 @@ class DatasetBindingTests(unittest.TestCase):
                 "regime_short_bars": 20,
             })
 
+    def test_saved_signal_history_weights_models_without_future_dates(self):
+        from gig.service.persisted_research import PersistedResearchWorkspace
+        from gig.service.signal_workspace import SignalWorkspace
+        from test_persisted_flow_http import seed_flow
+
+        request = seed_flow(self.root)
+        dataset = PersistedDatasetWorkspace(self.root).build(request).to_dict()["data"]
+        runs = [PersistedResearchWorkspace(self.root).run({
+            "dataset_id": dataset["dataset_id"], "model": model, "min_train": 30, "test_size": 12,
+            "embargo": 1, "seed": 17}).to_dict()["data"]["run_id"] for model in ("lightgbm", "ridge")]
+        signal = SignalWorkspace(self.root).run({
+            "run_ids": runs, "now": request["as_of"], "lookback": 30, "min_ic_observations": 5}).to_dict()["data"]
+        payload = {"operation": "from-signal", "signal_id": signal["signal_id"], "kind": "online-weights",
+                   "inputs": {"switch_rate": .02}}
+        saved = self.workspace.run(payload).to_dict()["data"]
+        dates = {row["model"]: {p["timestamp"]: p["ic"] for p in row["dates"]} for row in signal["diagnostics"]}
+        first = saved["source"]["first_date"]
+        self.assertEqual(saved["inputs"]["losses"][0],
+                         [(1-dates[model][first])/2 for model in saved["source"]["models"]])
+        self.assertEqual(saved["source"]["run_ids"], signal["run_ids"])
+        self.assertAlmostEqual(sum(saved["result"]["weights"]), 1.)
+        self.assertEqual(self.workspace.journal.replay(saved["record_id"])["result"], saved["result"])
+        with self.assertRaisesRegex(ValueError, "unbound"):
+            self.workspace.run({**payload, "inputs": {"losses": [[0., 1.]]}})
+        single = SignalWorkspace(self.root).run({
+            "run_ids": runs[:1], "now": request["as_of"], "lookback": 30, "min_ic_observations": 5}).to_dict()["data"]
+        with self.assertRaisesRegex(ValueError, "two scored model runs"):
+            self.workspace.run({**payload, "signal_id": single["signal_id"]})
+
     def seeded_screen(self):
         from gig.service.persisted_research import PersistedResearchWorkspace
         from gig.service.research_screen import ResearchScreenWorkspace

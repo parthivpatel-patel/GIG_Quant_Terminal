@@ -307,10 +307,10 @@ class CalculatorJournalWorkspace:
     def run(self, payload: dict[str, Any]) -> Contract:
         if not isinstance(payload, dict) or payload.get("operation") not in (
                 "save", "replay", "from-dataset", "from-record", "from-size", "from-screen",
-                "from-options", "from-size-record"):
+                "from-options", "from-size-record", "from-signal"):
             raise ValueError(
                 "calculator journal operation must be save, replay, from-dataset, from-record, "
-                "from-size, from-screen, from-options or from-size-record")
+                "from-size, from-screen, from-options, from-size-record or from-signal")
         try:
             if payload["operation"] == "save":
                 fields = _fields(payload, {"operation", "kind", "inputs"}, {"operation", "kind", "inputs"})
@@ -329,6 +329,8 @@ class CalculatorJournalWorkspace:
                 return self._contract(self._from_options(payload))
             if payload["operation"] == "from-size-record":
                 return self._contract(self._from_size_record(payload))
+            if payload["operation"] == "from-signal":
+                return self._contract(self._from_signal(payload))
             fields = _fields(payload, {"operation", "record_id"}, {"operation", "record_id"})
             return self._contract(self.journal.replay(fields["record_id"]))
         except FileNotFoundError:
@@ -1014,6 +1016,38 @@ class CalculatorJournalWorkspace:
         }
         return self.journal.save(kind, {**inputs, "log_moneyness": log_moneyness,
                                         "total_variance": total_variance}, source=source)
+
+    def _from_signal(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Bind a saved multi-model signal's out-of-sample rank ICs into online model weighting.
+
+        A model's loss on a date is ``(1-IC)/2``. Only dates every model scored
+        are used; the signal already admits outcomes known before its decision.
+        """
+        fields = _fields(payload, {"operation", "signal_id", "kind", "inputs"}, {"operation", "signal_id", "kind", "inputs"})
+        if fields["kind"] != "online-weights":
+            raise ValueError("calculator cannot be bound to a saved signal")
+        inputs = fields["inputs"]
+        if not isinstance(inputs, dict) or {"losses", "loss_bound"} & set(inputs):
+            raise ValueError("calculator inputs must leave losses and loss_bound unbound")
+        from gig.service.signal_workspace import SignalWorkspace
+        signal = SignalWorkspace(self.directory).load(fields["signal_id"])
+        models = [row for row in signal["diagnostics"] if "run_id" in row and row.get("dates")]
+        if len(models) < 2:
+            raise ValueError("online weighting needs a saved signal with at least two scored model runs")
+        history = [{point["timestamp"]: float(point["ic"]) for point in row["dates"]} for row in models]
+        common = sorted(set.intersection(*(set(item) for item in history)), key=aware_timestamp)
+        if len(common) < 10:
+            raise ValueError("online weighting needs at least ten dates scored by every model")
+        losses = [[min(max((1-item[stamp])/2, 0.0), 1.0) for item in history] for stamp in common]
+        source = {"signal_id": signal["signal_id"], "dataset_id": signal["dataset_id"],
+                  "dataset_classification": signal["input_classification"],
+                  "models": [row["model"] for row in models], "run_ids": [row["run_id"] for row in models],
+                  "observations": len(common), "skipped_unmatched_dates": len(set.union(*(set(i) for i in history)))-len(common),
+                  "first_date": common[0], "last_date": common[-1],
+                  "loss": "ONE_MINUS_RANK_IC_OVER_TWO",
+                  "label_delay": "WITHIN_HISTORY_WEIGHTS_IGNORE_FORWARD_LABEL_DELAY_FINAL_WEIGHTS_DO_NOT",
+                  "extraction": "SAVED_SIGNAL_COMMON_DATE_OOS_RANK_IC", "trading_approved": False}
+        return self.journal.save("online-weights", {**inputs, "losses": losses, "loss_bound": 1.0}, source=source)
 
     def _from_size_record(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Bind research sizes and a Ledoit-Wolf covariance into stress and hedging research.
