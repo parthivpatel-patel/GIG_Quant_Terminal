@@ -13,10 +13,10 @@ from typing import Any
 from gig.data import bars
 from gig.execution import adaptive, schedule
 from gig.microstructure import liquidity, spreads
-from gig.options import exotics
+from gig.options import books, exotics
 from gig.options import models as option_models
-from gig.portfolio import allocation, construction, dynamic, rebalance
-from gig.research import bootstrap, cross_section, online, overfitting
+from gig.portfolio import allocation, construction, dynamic, fund_accounting, rebalance
+from gig.research import bootstrap, cross_section, macro, online, overfitting
 from gig.risk import analytics as risk_analytics
 from gig.risk import institutional, stress, var_models
 
@@ -75,6 +75,8 @@ _ORDERS = [.002*(1+(i*17) % 40) for i in range(40)]
 _ORDER_IMPACT = [round(.02*.9*v**.55*(1+.3*((i*7) % 5-2)/2), 6) for i, v in enumerate(_ORDERS)]
 _FORECASTS = [round(.01*((i*31) % 17-8)/8, 5) for i in range(160)]
 _OUTCOMES = [round(f+.02*((i*53) % 37-18)/18*(1+(i > 90)), 5) for i, f in enumerate(_FORECASTS)]
+# Fixed synthetic daily returns with slow volatility waves, for the volatility comparison only.
+_WAVES = [round(.012*(1+.5*(((i//40) % 3)-1))*((i*37) % 23-11)/7, 6) for i in range(420)]
 
 
 def _declare(*rows: Analysis) -> dict[str, Analysis]:
@@ -518,6 +520,121 @@ ANALYSES = _declare(
              {"rewards": [round(.4+.3*((i*7) % 3 == 0)-.1*((i*5) % 4), 3) for i in range(60)],
               "logging_probabilities": [.5 if i % 2 else .25 for i in range(60)],
               "target_probabilities": [.7 if (i*7) % 3 == 0 else .2 for i in range(60)]}),
+    Analysis("ssvi-surface", "Arbitrage-free volatility surface", books.fit_ssvi, ("slices",), (),
+             (("Volatility error (RMSE)", "volatility_rmse"), ("Largest volatility error", "largest_volatility_error"),
+              ("Expiries", "expiries")),
+             "One surface across 2-24 expiries that cannot contain calendar or butterfly arbitrage. A close fit does "
+             "not show that quotes were tradable." + RESEARCH_ONLY,
+             {"slices": [{"ttm": t, "log_moneyness": [-.3, -.15, 0, .15, .3], "total_variance": w} for t, w in (
+                 (.25, [.0225, .0151, .0102, .0089, .0112]), (.5, [.0372, .027, .0202, .0175, .019]),
+                 (1, [.0635, .0498, .0405, .0355, .0352]))]}),
+    Analysis("greek-hedge", "Whole-contract Greek hedge", books.greek_hedge, ("book", "instruments", "tolerances"), (),
+             (("Hedge cost", "hedge_cost"), ("Contracts", "total_contracts")),
+             "Cheapest whole contracts that bring each named Greek inside its tolerance. Greeks are local, so the hedge "
+             "drifts as the market moves." + RESEARCH_ONLY,
+             {"book": {"delta": -4200, "gamma": -310, "vega": -8600}, "tolerances": {"delta": 100, "gamma": 40, "vega": 500},
+              "instruments": [{"name": "SHARES-100", "greeks": {"delta": 100}, "cost": 1, "max_contracts": 200},
+                              {"name": "CALL-30D", "greeks": {"delta": 52, "gamma": 6.5, "vega": 11}, "cost": 4, "max_contracts": 150},
+                              {"name": "CALL-180D", "greeks": {"delta": 56, "gamma": 2.4, "vega": 28}, "cost": 9, "max_contracts": 400}]}),
+    Analysis("option-structure", "Option structure search", books.option_structure, ("quotes", "prices", "max_loss"),
+             ("probabilities", "max_contracts", "max_legs", "fee", "multiplier"),
+             (("Expected profit", "expected_profit"), ("Maximum loss", "max_loss"), ("Probability of profit", "probability_of_profit"),
+              ("Net premium", "net_premium")),
+             "Best whole-contract combination under your price scenarios, bought at the ask and sold at the bid. The loss "
+             "limit holds at every expiry price, not only in the scenarios." + RESEARCH_ONLY,
+             {"quotes": [{"kind": "PUT", "strike": 90, "bid": 1.1, "ask": 1.2}, {"kind": "PUT", "strike": 95, "bid": 2.3, "ask": 2.45},
+                         {"kind": "CALL", "strike": 100, "bid": 4.4, "ask": 4.6}, {"kind": "CALL", "strike": 105, "bid": 2.2, "ask": 2.35},
+                         {"kind": "CALL", "strike": 110, "bid": 1, "ask": 1.1}],
+              "prices": [88, 94, 98, 101, 104, 107, 111, 118], "max_loss": 1500, "max_contracts": 5, "max_legs": 4, "fee": .65}),
+    Analysis("volatility-premium", "Implied against forecast volatility", books.volatility_premium, ("returns", "implied"),
+             ("annualization",),
+             (("Largest premium", "largest_premium"), ("In forecast errors", "largest_premium_in_errors"),
+              ("Term (days)", "largest_premium_days"), ("State", "largest_premium_state")),
+             "Compare quoted volatility with a forecast tested on later dates. A term is called rich or cheap only when "
+             "the gap exceeds the forecast's own error. Trading costs are excluded." + RESEARCH_ONLY,
+             {"returns": _WAVES, "implied": [{"days": 5, "volatility": .3}, {"days": 21, "volatility": .27}, {"days": 42, "volatility": .2}]}),
+    Analysis("delta-hedge-simulation", "Delta-hedge simulation", books.hedge_simulation,
+             ("spot", "strike", "ttm", "implied_volatility", "realized_volatility"),
+             ("rate", "drift", "call", "quantity", "rebalances", "cost_bps", "delta_band", "hedge_volatility", "paths", "seed"),
+             (("Mean profit", "mean_profit"), ("Profit deviation", "profit_deviation"), ("Mean cost", "mean_cost"),
+              ("Worst 5% average", "worst_five_percent_mean")),
+             "Profit of holding one option to expiry while hedging at set intervals, with costs and an optional no-trade "
+             "band. Prices have no jumps here; real ones do." + RESEARCH_ONLY,
+             {"spot": 100, "strike": 100, "ttm": .25, "implied_volatility": .28, "realized_volatility": .22, "quantity": -100,
+              "rebalances": 60, "cost_bps": 2, "delta_band": .02, "paths": 5000, "seed": 7}),
+    Analysis("expiry-plan", "Expiry and assignment plan", books.expiry_plan, ("positions", "spot", "ttm", "volatility"),
+             ("shares", "cash", "rate", "pin_band", "multiplier"),
+             (("Expected shares after", "expected_shares_after"), ("Largest cash shortfall", "largest_cash_shortfall"),
+              ("Chance of a shortfall", "probability_of_cash_shortfall"), ("Largest pin probability", "largest_pin_probability")),
+             "Shares and cash after expiry in each price region, with the chance of finishing near a short strike. "
+             "Early exercise is outside the model." + RESEARCH_ONLY,
+             {"positions": [{"kind": "PUT", "strike": 95, "quantity": -10}, {"kind": "PUT", "strike": 90, "quantity": 10},
+                            {"kind": "CALL", "strike": 105, "quantity": -8}],
+              "spot": 99, "ttm": .02, "volatility": .3, "shares": 800, "cash": 60000}),
+    Analysis("lot-accounting", "Lot and currency accounting", fund_accounting.lot_accounting, ("events",), ("method", "mark"),
+             (("Total gain", "total_gain"), ("Realized gain", "realized_gain"), ("Unrealized gain", "unrealized_gain"),
+              ("Realized currency gain", "realized_currency_gain")),
+             "Exact realized and unrealized profit of one long position through purchases, sales, splits and dividends, "
+             "with currency gains separated. This is not tax advice." + RESEARCH_ONLY,
+             {"events": [{"kind": "BUY", "date": "2026-01-05", "quantity": "100", "price": "50", "fee": "5", "fx": "1.10"},
+                         {"kind": "BUY", "date": "2026-03-02", "quantity": "50", "price": "62", "fee": "5", "fx": "1.08"},
+                         {"kind": "SPLIT", "date": "2026-04-01", "ratio": "2"},
+                         {"kind": "DIVIDEND", "date": "2026-05-15", "amount_per_share": "0.25", "fx": "1.12"},
+                         {"kind": "SELL", "date": "2026-06-10", "quantity": "120", "price": "35", "fee": "6", "fx": "1.15"}],
+              "method": "FIFO", "mark": {"price": "36.5", "fx": "1.14"}}),
+    Analysis("fund-nav", "Fund NAV and fees", fund_accounting.fund_nav,
+             ("profit", "opening_nav", "opening_units", "days", "high_water_mark"),
+             ("management_fee_rate", "performance_fee_rate", "hurdle_rate", "subscriptions", "redemptions", "day_count"),
+             (("Closing NAV", "closing_nav"), ("Unit price", "unit_price"), ("Management fee", "management_fee"),
+              ("Performance fee", "performance_fee")),
+             "Roll NAV through one period with a management fee, a performance fee above the high-water mark, and "
+             "subscriptions and redemptions at the closing price. One share class without equalization." + RESEARCH_ONLY,
+             {"opening_nav": "100000000", "opening_units": "1000000", "days": 31,
+              "profit": {"realized": "1250000", "unrealized": "900000", "income": "80000", "financing": "-60000", "expenses": "-25000"},
+              "high_water_mark": "101", "management_fee_rate": "0.02", "performance_fee_rate": "0.2",
+              "subscriptions": "5000000", "redemptions": "2000000"}),
+    Analysis("fund-returns", "Time- and money-weighted returns", fund_accounting.fund_returns, ("valuations",), ("flows",),
+             (("Time-weighted return", "time_weighted_return"), ("Money-weighted, annual", "annual_money_weighted_return"),
+              ("Modified Dietz", "modified_dietz_return"), ("Gain", "gain")),
+             "Returns from dated valuations and flows. The time-weighted figure is withheld when a flow date has no "
+             "valuation. This is not a GIPS compliance claim." + RESEARCH_ONLY,
+             {"valuations": [{"date": "2025-12-31", "value": "1000000"}, {"date": "2026-03-31", "value": "1060000"},
+                             {"date": "2026-09-30", "value": "1480000"}, {"date": "2026-12-31", "value": "1510000"}],
+              "flows": [{"date": "2026-03-31", "amount": "400000"}]}),
+    Analysis("performance-attribution", "Allocation and selection attribution", fund_accounting.performance_attribution,
+             ("periods",), (),
+             (("Active return", "active_return"), ("Allocation", "allocation"), ("Selection", "selection"),
+              ("Interaction", "interaction")),
+             "Explain active return by segment weights and choices within segments, linked so that periods add up. "
+             "Currency and trading cost are not separated." + RESEARCH_ONLY,
+             {"periods": [{"segments": [
+                 {"segment": "Technology", "portfolio_weight": .5, "benchmark_weight": .4, "portfolio_return": a, "benchmark_return": .03},
+                 {"segment": "Energy", "portfolio_weight": .2, "benchmark_weight": .3, "portfolio_return": .01, "benchmark_return": b},
+                 {"segment": "Cash", "portfolio_weight": .3, "benchmark_weight": .3, "portfolio_return": .003, "benchmark_return": .003}]}
+                 for a, b in ((.04, .015), (-.01, .02))]}),
+    Analysis("yield-curve", "Yield-curve factors", macro.fit_yield_curve, ("tenors", "yields"), ("model",),
+             (("Level", "level"), ("Slope", "slope"), ("Curvature", "curvature"), ("Fit error (bp)", "rmse_bps")),
+             "Level, slope and curvature with forward rates from 5-64 zero rates. Par yields are not zero rates."
+             + RESEARCH_ONLY,
+             {"tenors": [.25, .5, 1, 2, 3, 5, 7, 10, 20, 30],
+              "yields": [.0431, .0424, .0408, .0386, .0381, .0389, .0402, .0419, .0461, .0457]}),
+    Analysis("policy-expectations", "Policy-rate expectations", macro.policy_expectations, ("current_rate", "meetings"),
+             ("move_size",),
+             (("First meeting (bp)", "first_change_bps"), ("Total priced (bp)", "total_change_bps"), ("Moves priced", "moves_priced"),
+              ("Final implied rate", "final_implied_rate")),
+             "Rate change priced at each central bank meeting by monthly average-rate futures. Prices include risk "
+             "premia, so these are not forecasts." + RESEARCH_ONLY,
+             {"current_rate": .0383, "meetings": [{"date": "2027-01-27", "price": 96.21, "contract": "NEXT_MONTH"},
+                                                  {"date": "2027-03-17", "price": 96.245}, {"date": "2027-05-05", "price": 96.36}]}),
+    Analysis("event-probability", "Event probability from markets", macro.event_probability, ("markets",), ("history", "extremize"),
+             (("Most likely outcome", "most_likely"), ("Probability", "most_likely_probability"),
+              ("Largest disagreement", "largest_disagreement"), ("Cross-market price gap", "cross_market_price_gap")),
+             "Pool several prediction markets for one event and score past forecasts. Markets are assumed to resolve on "
+             "the same rules; check that before comparing prices." + RESEARCH_ONLY,
+             {"markets": [{"name": "SYN-MARKET-A", "weight": 250000, "quotes": {"HOLD": {"bid": .61, "ask": .63}, "CUT": {"bid": .34, "ask": .36},
+                                                                               "HIKE": {"bid": .02, "ask": .04}}},
+                          {"name": "SYN-MARKET-B", "weight": 90000, "quotes": {"HOLD": {"bid": .56, "ask": .6}, "CUT": {"bid": .38, "ask": .42},
+                                                                              "HIKE": {"bid": .01, "ask": .03}}}]}),
 )
 
 

@@ -495,6 +495,20 @@ class DatasetBindingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "requires target_loss"):
             self.workspace.run({**bind, "kind": "reverse-stress", "inputs": {}})
 
+    def test_long_return_history_binds_volatility_and_tail_models(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            dataset = PersistedDatasetWorkspace(root).build(seed_persisted_fixture(root, periods=300)).to_dict()["data"]
+            workspace = CalculatorJournalWorkspace(root)
+            bind = {"operation": "from-dataset", "dataset_id": dataset["dataset_id"], "instrument_id": "US:AAA", "field": "return_1"}
+            for kind, inputs in (("volatility-premium", {"implied": [{"days": 5, "volatility": .3}]}),
+                                 ("pareto-tail", {"confidence": .97})):
+                saved = workspace.run({**bind, "kind": kind, "inputs": inputs}).to_dict()["data"]
+                self.assertEqual((saved["source"]["observations"], len(saved["inputs"]["returns"])), (299, 299))
+                self.assertFalse(saved["trading_approved"])
+                replayed = workspace.run({"operation": "replay", "record_id": saved["record_id"]}).to_dict()["data"]
+                self.assertEqual(replayed["result"], saved["result"])
+
     def test_from_options_fits_svi_on_admitted_call_slice(self):
         from gig.options.analytics import black_scholes
         from gig.service.options_workspace import OptionsWorkspace
@@ -605,6 +619,19 @@ class DatasetBindingTests(unittest.TestCase):
                 "operation": "from-options", "options_run_id": run["data"]["run_id"],
                 "kind": "heston-calibration", "contract_ids": [*contract_ids[:-1], contract_ids[0]], "inputs": {},
             })
+        surface = self.workspace.run({
+            "operation": "from-options", "options_run_id": run["data"]["run_id"], "kind": "ssvi-surface", "inputs": {},
+        }).to_dict()["data"]
+        self.assertEqual((surface["source"]["calls_used"], surface["source"]["calls_left_out"]), (13, 0))
+        self.assertEqual([len(row) for row in surface["source"]["contract_ids"]], [4, 5, 4])
+        self.assertEqual(surface["result"]["expiries"], 3)
+        self.assertLess(surface["result"]["volatility_rmse"], .01)
+        self.assertFalse(surface["trading_approved"])
+        self.assertEqual(self.workspace.run({"operation": "replay", "record_id": surface["record_id"]}).to_dict()["data"]["result"],
+                         surface["result"])
+        with self.assertRaisesRegex(ValueError, "overrides and subsets are refused"):
+            self.workspace.run({"operation": "from-options", "options_run_id": run["data"]["run_id"], "kind": "ssvi-surface",
+                                "inputs": {"slices": []}})
 
     def test_from_size_record_runs_conditional_stress(self):
         from gig.service.persisted_research import PersistedResearchWorkspace

@@ -36,6 +36,7 @@ DATASET_BINDINGS = {
     "ledoit-wolf": ("returns", frozenset({"return_1"}), "panel"),
     "minimum-cvar": ("scenarios", frozenset({"return_1"}), "panel"),
     "pareto-tail": ("returns", frozenset({"return_1"}), "series"),
+    "volatility-premium": ("returns", frozenset({"return_1"}), "series"),
 }
 COVARIANCE_BINDINGS = frozenset({"hierarchical-risk-parity", "maximum-diversification", "factor-neutral"})
 SIZE_BINDINGS = frozenset({
@@ -46,7 +47,8 @@ SIZE_BINDINGS = frozenset({
 SCREEN_ALPHA_BINDINGS = frozenset({"market-neutral", "multi-period-allocation", "robust-allocation"})
 SCREEN_BINDINGS = frozenset({"black-litterman", "risk-parity", "hierarchical-risk-parity"}) | SCREEN_ALPHA_BINDINGS
 SIZE_WEIGHT_KINDS = frozenset({"risk-parity", "hierarchical-risk-parity", "maximum-diversification"}) | SCREEN_ALPHA_BINDINGS
-OPTIONS_BINDINGS = frozenset({"svi-smile", "sabr-smile", "option-greeks-advanced", "heston-calibration", "dupire-local-vol"})
+OPTIONS_BINDINGS = frozenset({"svi-smile", "sabr-smile", "option-greeks-advanced", "heston-calibration", "dupire-local-vol",
+                              "ssvi-surface"})
 # calculator -> (argument that receives the signed weights, inputs the caller must still supply)
 SIZE_RECORD_BINDINGS = {
     "conditional-stress": ("weights", ("shocked_assets", "shocks")),
@@ -848,6 +850,35 @@ class CalculatorJournalWorkspace:
             }
             return self.journal.save(kind, {"expiries": times, "log_moneyness": coordinates,
                                             "total_variance": variance}, source=source)
+        if kind == "ssvi-surface":
+            if inputs or any(key in fields for key in ("expiry", "contract_id", "contract_ids")):
+                raise ValueError("the surface binds every admitted CALL; overrides and subsets are refused")
+            by_time: dict[float, dict[float, dict[str, Any]]] = {}
+            calls = [row for row in options.get("rows", []) if row.get("right") == "CALL"]
+            admitted = [row for row in calls if row.get("state") == "AVAILABLE" and row.get("style") == "EUROPEAN"
+                        and row.get("implied_volatility") is not None and row.get("log_forward_moneyness") is not None]
+            for row in admitted:
+                cell = by_time.setdefault(float(row["ttm"]), {})
+                if float(row["log_forward_moneyness"]) in cell:
+                    raise ValueError("options run repeats a CALL at one expiry and strike")
+                cell[float(row["log_forward_moneyness"])] = row
+            usable = {t: cell for t, cell in by_time.items() if len(cell) >= 3}
+            if len(usable) < 2:
+                raise ValueError("the surface needs at least two expiries with three admitted CALL volatilities each")
+            slices = [{"ttm": t, "log_moneyness": sorted(usable[t]),
+                       "total_variance": [float(usable[t][k]["implied_volatility"])**2*t for k in sorted(usable[t])]}
+                      for t in sorted(usable)]
+            used = sum(len(cell) for cell in usable.values())
+            source = {
+                "options_run_id": options["run_id"], "underlying_id": options["underlying_id"],
+                "options_input_classification": options["input_classification"],
+                "source_snapshot_id": options["source_snapshot_id"],
+                "contract_ids": [[usable[t][k]["contract_id"] for k in sorted(usable[t])] for t in sorted(usable)],
+                "calls_in_run": len(calls), "calls_used": used, "calls_left_out": len(calls)-used,
+                "argument": "slices", "extraction": "ADMITTED_CALL_IV_ALL_EXPIRIES_WITH_THREE_STRIKES",
+                "trading_approved": False, "options_trading_approved": False,
+            }
+            return self.journal.save(kind, {"slices": slices}, source=source)
         if kind == "heston-calibration":
             if any(key in inputs for key in ("spot", "rate", "div", "quotes")):
                 raise ValueError("calculator inputs must leave spot, rate, div and quotes unbound")
