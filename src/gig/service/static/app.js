@@ -39,7 +39,8 @@
     promote: ["Promote signal", "Make a confirmed study the current research signal for its universe. This does not trade it."],
     rollback: ["Roll back signal", "Withdraw this study. The promoted study it replaced becomes current again."],
     book: ["Size current book", "Apply the saved factors to the latest stored bars. Nothing is refitted, saved or traded."],
-    replay: ["Replay study", "Run a saved study again from its pinned bars. Any difference is an integrity failure."],
+    simulate: ["Simulate trading", "Trade a tracked study in whole shares from its decision date to the latest stored bar, with cash, volume limits, spread, impact, fees and borrow. It shows what each cost took. A study whose latest simulation hit its loss limit or lost its profit to costs cannot be promoted. No order is sent."],
+    replay: ["Replay study", "Run a saved study again from its pinned bars, and its latest simulation from the bars known at its cutoff. Any difference is an integrity failure."],
   };
   for (const step of Object.keys(alphaTeam)) workspaceActions["workspace-alpha-team-" + step] = "alpha-team";
   for (const kind of calculatorJournalKinds) workspaceActions[kind] = "calculator-journal";
@@ -1083,7 +1084,7 @@
   examples["workspace-calculator-factors"] = { operation: "from-bars", kind: "factor-discovery", request: { source: "your-admitted-source", classification: "SYNTHETIC", currency: "USD", universe_id: "your-universe", start: "2026-01-02T20:00:00+00:00", end: "2026-12-01T20:00:00+00:00", as_of: "2026-12-02T20:00:00+00:00", adjustment: "RAW" }, inputs: { windows: [5, 10, 20], max_selected: 5 } };
   for (const step of Object.keys(alphaTeam)) examples["workspace-alpha-team-" + step] = step === "study"
     ? { operation: step, request: { ...examples["workspace-calculator-factors"].request }, settings: { windows: [5, 10, 20], horizon: 1, cost_bps: 5, max_gross: 1, max_name: 0.25, shortfall_limit: 0.02, drawdown_limit: 0.1, notional: 1000000 } }
-    : ["list", "review-all"].includes(step) ? { operation: step } : { operation: step, study_id: "0".repeat(64) };
+    : ["list", "review-all"].includes(step) ? { operation: step } : { operation: step, study_id: "0".repeat(64), ...(step === "simulate" ? { terms: { capital: 1000000, max_participation: 0.05, spread_bps: 4, impact: 0.5, fee_bps: 0.5, borrow_bps: 50 } } : {}) };
   const barStudy = (kind, inputs) => ({ operation: "from-bars", kind, request: { ...examples["workspace-calculator-factors"].request }, inputs });
   const barEvents = () => [{ instrument_id: "US:AAA", timestamp: "2026-04-28T21:05:00+00:00", surprise: 0.04 }, { instrument_id: "US:BBB", timestamp: "2026-05-05T12:30:00+00:00", surprise: -0.02 }];
   examples["workspace-calculator-events"] = barStudy("event-study-panel", { events: barEvents(), before: 5, after: 10 });
@@ -3000,6 +3001,14 @@
           ["Evidence it works / it fails", `${[data.evidence_it_works, data.evidence_it_fails].map(value => value.toLocaleString("en-US", { maximumSignificantDigits: 3 })).join(" / ")} · ${data.evidence_needed} needed`],
           ["Return after costs", percent(data.net_return)], ["Largest fall", percent(data.largest_fall)]);
       }
+      if (data.operation === "alpha-team-simulate" && data.days) {
+        const money = value => value.toLocaleString("en-US", { maximumFractionDigits: 0 }), points = value => typeof value === "number" ? value.toFixed(1) : "None traded";
+        entries.push(["Study state", human(data.study_state)], ["Bars traded", `${data.days} · ${data.days_known_before_approval} already known when approved`],
+          ["Account value", `${money(data.ending_value)} from ${money(data.capital)} · ${percent(data.return)}`], ["Profit with free, instant trading", money(data.profit_without_costs)],
+          ["Largest fall / worst bar", `${percent(data.largest_fall)} / ${percent(data.worst_day)}`],
+          ["Cost per dollar traded, basis points", `${points(data.cost_per_dollar_bps)} · study assumed ${data.assumed_cost_bps}${data.costs_above_assumed ? " · use a higher cost in the next study" : ""}`],
+          ["Bars at the volume limit", data.days_volume_limit_met]);
+      }
       if (Array.isArray(data.studies)) entries.push(["Studies", data.studies.length], ["Waiting for approval", data.waiting_for_approval], ["Current signals", data.current.join("\n") || "None"]);
       if (Array.isArray(data.reviews)) entries.push(["Reviewed", data.reviewed], ["Not reviewed", data.not_reviewed]);
       if (data.restored_study) entries.push(["Current again", data.restored_study]);
@@ -3022,6 +3031,7 @@
     if (team) {
       $("analysis-summary-title").textContent = "Alpha research team";
       $("analysis-summary-note").textContent = "Research weights from fixed calculations on stored bars. Fills are assumed at the close with a fixed cost; borrow and financing are not modeled. No order or trading approval is established.";
+      if (data.operation === "alpha-team-simulate") $("analysis-summary-note").textContent = "Simulated fills at each bar's average price plus the stated costs. Real fills, borrow and locates can be worse. No order was sent and no trading approval is established.";
     }
     if (data.schema_version === "synthetic-displayed-routing-v1") {
       $("analysis-summary-title").textContent = "Offline venue comparison";
