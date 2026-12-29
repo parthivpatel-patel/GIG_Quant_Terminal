@@ -200,7 +200,7 @@ def create_app(cloud_limit: int = 220, cloud_ttl: float = 90.0, *, state_dir: Pa
                    "finbert": integrations.analyze_finbert, "execution-engine": integrations.execution,
                    "financial-intelligence": integrations.financial_intelligence,
                    "calculator-journal": integrations.calculator_journal, "alpha-team": integrations.alpha_team,
-                   "book-risk": integrations.book_risk, "options-desk": integrations.options_desk, "fund": integrations.fund, "execution-desk": integrations.execution_desk, "pairs-desk": integrations.pairs_desk, "models-desk": integrations.models_desk, "news-desk": integrations.news_desk, "markets-desk": integrations.markets_desk, "stored-data": integrations.stored_data,
+                   "book-risk": integrations.book_risk, "options-desk": integrations.options_desk, "fund": integrations.fund, "execution-desk": integrations.execution_desk, "pairs-desk": integrations.pairs_desk, "models-desk": integrations.models_desk, "news-desk": integrations.news_desk, "markets-desk": integrations.markets_desk, "research-desk": integrations.research_desk, "stored-data": integrations.stored_data,
                    "research-dataset": integrations.research_dataset, "research-model": integrations.research_model,
                    "research-predict": integrations.research_predict, "research-allocate": integrations.research_allocate,
                    "research-prepare": integrations.research_prepare, "portfolio-accounting": integrations.portfolio_accounting,
