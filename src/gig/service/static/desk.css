@@ -1,4 +1,4 @@
-/* Working desks: alpha research inside Signals, book risk inside Risk. */
+/* Working desks: alpha research inside Signals, book risk inside Risk, option structures inside Options. */
 .desk-panel{margin-bottom:24px;min-width:0}
 .desk-panel .panel-header{flex-wrap:wrap;gap:12px}
 .desk-counts,.desk-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:0;margin:0;border-bottom:1px solid var(--border)}
@@ -32,7 +32,7 @@
 .desk-state,.desk-verdict{white-space:nowrap;color:var(--subtle)}
 .desk-promoted,.desk-confirmed,.desk-passed,.desk-proposed,.desk-inside-limits{color:var(--green)}
 .desk-waiting-for-approval,.desk-reduced{color:var(--amber)}
-.desk-rolled-back,.desk-stopped,.desk-over-limits{color:var(--red)}
+.desk-rolled-back,.desk-stopped,.desk-over-limits,.desk-review{color:var(--red)}
 .desk-detail{border-left:1px solid var(--border);padding:16px 18px;min-width:0;display:grid;gap:14px}
 .desk-detail h3{margin:0;font-size:15px;overflow-wrap:anywhere}
 .desk-detail .desk-facts{border-bottom:0}.desk-detail .desk-facts>div{padding:10px 12px 0 0}
@@ -57,8 +57,21 @@
 .desk-scroll th{text-transform:none;letter-spacing:0}
 .desk-scroll tbody th{color:var(--text);font-weight:500}
 .desk-scroll tbody tr:last-child>*{border-bottom:0}
-#risk-desk .desk-body{grid-template-columns:minmax(0,1fr)}
-#risk-desk .desk-detail{border-left:0;border-top:1px solid var(--border)}
+#risk-desk .desk-body,#options-desk .desk-body{grid-template-columns:minmax(0,1fr)}
+#risk-desk .desk-detail,#options-desk .desk-detail{border-left:0;border-top:1px solid var(--border)}
 .desk-blocks{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,460px),1fr));gap:22px 32px;align-items:start}
 .desk-block{display:grid;gap:8px;min-width:0;justify-items:start}
 .desk-block .desk-scroll{width:100%}
+.desk-chain{max-height:380px;overflow:auto;border:1px solid var(--border)}
+.desk-chain .number{white-space:nowrap}
+.desk-chain th:first-child{min-width:80px!important}
+.desk-chain th,.desk-chain td{padding:6px 12px}
+.desk-chain thead th{position:sticky;top:0;background:var(--panel);z-index:1}
+.desk-add{min-height:28px;padding:3px 9px;margin-left:6px;background:none;border:1px solid var(--border);color:var(--accent);cursor:pointer;font-size:12px}
+.desk-add:disabled{color:var(--muted);cursor:not-allowed}
+.desk-quote{margin:0;padding:0 0 11px;font-size:12px;color:var(--muted)}
+.desk-priced:not(:empty){display:grid;gap:14px;padding:16px 18px;border-top:1px solid var(--border)}
+.desk-priced h3{margin:0;font-size:15px}
+.desk-body:empty{display:none}
+#options-desk .desk-body{margin-top:12px;border-top:1px solid var(--border)}
+@media(min-width:800px){#options-desk .desk-form>div:first-child{grid-column:span 2}}

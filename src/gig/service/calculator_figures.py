@@ -139,8 +139,11 @@ _FIGURES: dict[str, dict[str, Any]] = {
 }
 
 _BOOK = _figure("bar", "Research weight by name", "instrument", (("weight", "Weight"),), rows="positions", y_label="Weight", percent=True)
-# Results of the alpha research team and of saved books, keyed by the operation they carry.
+# Results of the desks, keyed by the operation they carry.
 WORKFLOW_FIGURES: dict[str, dict[str, Any]] = {
+    "options-desk-price": _figure("line", "Profit by underlying price", "price", (
+        ("today", "Today"), ("halfway", "Halfway to the first expiry"), ("first_expiry", "At the first expiry")), rows="path", x_label="Underlying price", y_label="Profit"),
+    "options-desk-history": _figure("line", "Profit if closed at each mark", None, (("exit_profit", "Profit"),), rows="history", x_label="Mark", y_label="Profit"),
     "book-risk-check": _LOSS_BY_NAME, "book-risk-replay": _LOSS_BY_NAME,
     "book-risk-history": _figure("line", "Average loss on the worst days at each check", None, (("shortfall_share", "Share of book value"),), rows="history",
                                  x_label="Check", y_label="Share of book value", percent=True),
