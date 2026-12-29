@@ -1,7 +1,7 @@
 """Write the Python registries into the static terminal shell.
 
 The terminal ships static assets with no build step, so the bounded-family
-table and the stateless calculator table, with their options, are generated
+table and the stateless calculator table, with their options and figures, are generated
 from the Python registries. ``--check`` fails when the committed assets
 differ from them.
 """
@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 from gig.ml.bounded import FAMILIES
+from gig.service.calculator_figures import figures
 from gig.service.quant_analytics import ANALYSES
 
 STATIC = Path(__file__).resolve().parents[1]/"src/gig/service/static"
@@ -32,6 +33,9 @@ def blocks() -> dict[str, list[tuple[str, str, str]]]:
                     _table("boundedFamilies", families)),
                    ("  // BEGIN GENERATED QUANT ANALYTICS\n", "  // END GENERATED QUANT ANALYTICS",
                     _table("quantAnalytics", analyses))],
+        "figures.js": [("  // BEGIN GENERATED CALCULATOR FIGURES\n", "  // END GENERATED CALCULATOR FIGURES",
+                        "  const calculatorFigures = {\n" + "".join(
+                            f"    {json.dumps(key)}: {json.dumps(figure, ensure_ascii=False)},\n" for key, figure in figures().items()) + "  };\n")],
         "index.html": [("<!-- BEGIN BOUNDED FAMILIES -->", "<!-- END BOUNDED FAMILIES -->",
                         "".join(f'<option value="{PREFIX}{f.key}">{html.escape(f.label)}</option>' for f in FAMILIES.values())),
                        ("<!-- BEGIN QUANT ANALYTICS -->", "<!-- END QUANT ANALYTICS -->",
