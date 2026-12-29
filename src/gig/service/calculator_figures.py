@@ -151,6 +151,8 @@ WORKFLOW_FIGURES: dict[str, dict[str, Any]] = {
     "models-desk-path": _figure("line", "Later-date score and the return that followed", None, (("prediction", "Score"), ("target", "Later return")),
                                 rows="path", x_label="Later date", y_label="Return"),
     "markets-desk-close": _figure("line", "Stored close", None, (("close", "Close"),), rows="path", x_label="Day", y_label="Close"),
+    "research-desk-weights": _figure("bar", "Research weight by name", "instrument", (("weight", "Weight"),), rows="ranking",
+                                     x_label="Name", y_label="Weight"),
     "fund-unit-price": _figure("line", "Value of one unit", None, (("unit_price", "Unit value"),), rows="path", x_label="Priced day", y_label="Unit value"),
     "fund-profit": _figure("bar", "Profit by source", "source", (("profit", "Profit"),), rows="profit_by_source", y_label="Profit"),
     "options-desk-price": _figure("line", "Profit by underlying price", "price", (
