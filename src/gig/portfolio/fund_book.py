@@ -405,7 +405,7 @@ def report(result: dict[str, Any]) -> dict[str, Any]:
     largest = max(names.items(), key=lambda item: (abs(item[1]), item[0]), default=("", ZERO))
     measures = {"max_gross": long+short, "max_net": abs(long-short), "max_name": abs(largest[1])}
     limits = [{"limit": key, "value": float(amount/nav) if nav > 0 else None, "bound": float(Fraction(terms[key])) if terms[key] is not None else None,
-               "state": "NOT_SET" if terms[key] is None else "OVER" if nav <= 0 or amount > Fraction(terms[key])*nav else "INSIDE"} for key, amount in measures.items()]
+               "state": "NOT_SET" if terms[key] is None else "OVER" if amount > Fraction(terms[key])*max(nav, ZERO) else "INSIDE"} for key, amount in measures.items()]
     margin = None
     if terms["margin_long"] is not None or terms["margin_short"] is not None:
         required = long*Fraction(terms["margin_long"] or "0")+short*Fraction(terms["margin_short"] or "0")
@@ -417,7 +417,8 @@ def report(result: dict[str, Any]) -> dict[str, Any]:
             "cash": [{"currency": code, "amount": _text(book.cash[code]), "value": _text(value)} for code, value in sorted(valued["cash_value"].items())],
             "investors": [{"investor": name, "units": _text(units), "value": _text(units/book.units*nav, 2), "share": float(units/book.units)} for name, units in sorted(book.holders.items())],
             "waiting": [{key: row[key] for key in ("kind", "date", "investor", "amount", "units") if key in row} for row in book.pending],
-            "profit": {key: _text(valued["lines"][key]) for key in LINES}, "flows": _text(book.flows), "largest_name": largest[0] or None,
+            "profit": {key: _text(valued["lines"][key]) for key in LINES}, "profit_by_source": [{"source": key.replace("_", " ").capitalize(), "profit": float(valued["lines"][key])} for key in LINES if valued["lines"][key]],
+            "flows": _text(book.flows), "largest_name": largest[0] or None,
             "long": _text(long), "short": _text(short), "limits": limits, "margin": margin, "path": result["path"],
             "official": [{key: value for key, value in row.items() if not key.startswith("exact_")} for row in book.struck]}
 

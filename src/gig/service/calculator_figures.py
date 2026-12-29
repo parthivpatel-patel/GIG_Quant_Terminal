@@ -141,6 +141,8 @@ _FIGURES: dict[str, dict[str, Any]] = {
 _BOOK = _figure("bar", "Research weight by name", "instrument", (("weight", "Weight"),), rows="positions", y_label="Weight", percent=True)
 # Results of the desks, keyed by the operation they carry.
 WORKFLOW_FIGURES: dict[str, dict[str, Any]] = {
+    "fund-unit-price": _figure("line", "Value of one unit", None, (("unit_price", "Unit value"),), rows="path", x_label="Priced day", y_label="Unit value"),
+    "fund-profit": _figure("bar", "Profit by source", "source", (("profit", "Profit"),), rows="profit_by_source", y_label="Profit"),
     "options-desk-price": _figure("line", "Profit by underlying price", "price", (
         ("today", "Today"), ("halfway", "Halfway to the first expiry"), ("first_expiry", "At the first expiry")), rows="path", x_label="Underlying price", y_label="Profit"),
     "options-desk-history": _figure("line", "Profit if closed at each mark", None, (("exit_profit", "Profit"),), rows="history", x_label="Mark", y_label="Profit"),
