@@ -104,7 +104,7 @@
   const block = (heading, ...content) => { const node = el("div", "desk-block"); node.append(el("h4", null, heading), ...content); return node; };
   const drawn = (kind, data) => window.GigFigures ? window.GigFigures.draw(kind, data, {}, null).filter((node) => node.matches("figure")) : [];
   const bps = (value) => known(value) ? `${number(value, 1)} bps` : "—";
-  const bind = (id, label, control, owner, key, required = true) => { const cell = field(id, label, control); control.required = required; control.value = owner[key] ?? ""; control.addEventListener("input", () => { owner[key] = control.value; }); return cell; };
+  const bind = (id, label, control, owner, key, required = true) => { const cell = field(id, label, control); control.required = required; control.value = owner[key] ?? ""; const keep = () => { owner[key] = control.value; }; control.addEventListener("input", keep); control.addEventListener("change", keep); return cell; };
   const group = (legend, ...content) => { const node = el("fieldset"), grid = el("div", "desk-limits"); grid.append(...content); node.append(el("legend", null, legend), grid); return node; };
 
   function planned(plan, decision) {
@@ -186,6 +186,8 @@
   }
 
   function render() {
+    const opened = root.querySelector("details.desk-new");
+    if (opened) fresh.open = opened.open;
     root.classList.toggle("hidden", !visible());
     if (!visible()) return;
     const held = document.activeElement && root.contains(document.activeElement) ? document.activeElement.id : "", head = el("div", "panel-header"), title = el("div"), tools = el("div", "desk-actions"), heading = el("h2", null, "Execution desk"); heading.id = "execution-desk-title";

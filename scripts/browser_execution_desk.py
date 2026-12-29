@@ -103,6 +103,7 @@ def main():
         desk.locator(".desk-new summary").click()
         check("own orders need no target fields", page.locator("#execution-book").count() == 0)
         page.locator("#execution-from").select_option("BOOK")
+        page.locator("#execution-book").wait_for(state="visible")
         page.locator("#execution-book").select_option("Target")
         page.locator("#execution-draft-fund").select_option("Alpha")
         fill(cutoff=day(DECISION), draft__strategy="Core")
