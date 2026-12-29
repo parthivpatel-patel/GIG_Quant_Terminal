@@ -147,6 +147,8 @@ class AlphaTeamWorkspaceTests(unittest.TestCase):
         self.assertEqual((found["state"], found["attempt"], found["dataset_classification"]), ("WAITING_FOR_APPROVAL", 1, "SYNTHETIC"))
         self.assertLess(found["typical_dates_to_confirm"], found["typical_dates_to_notice_failure"])
         self.assertTrue(self.study(400)["already_saved"])
+        shown = self.call("show", study_id=identity)
+        self.assertEqual({key: value for key, value in shown.items() if key != "operation"}, {key: value for key, value in found.items() if key != "operation"})
         self.assertEqual(self.call("list")["events"], 1)
         for operation in ("review", "promote", "rollback", "book"):
             with self.subTest(operation=operation), self.assertRaisesRegex(ValueError, "WAITING_FOR_APPROVAL"):
