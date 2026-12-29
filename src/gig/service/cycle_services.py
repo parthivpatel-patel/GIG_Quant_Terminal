@@ -82,6 +82,10 @@ class CycleServices:
         from gig.service.alpha_team_workspace import AlphaTeamWorkspace
         return AlphaTeamWorkspace(self.workspace.base_dir).run(payload)
 
+    def options_desk(self, payload: dict[str, Any]) -> Contract:
+        from gig.service.options_desk_workspace import OptionsDeskWorkspace
+        return OptionsDeskWorkspace(self.workspace.base_dir).run(payload)
+
     def book_risk(self, payload: dict[str, Any]) -> Contract:
         from gig.service.book_risk_workspace import BookRiskWorkspace
         return BookRiskWorkspace(self.workspace.base_dir).run(payload)
